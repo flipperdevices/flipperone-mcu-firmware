@@ -18,6 +18,8 @@ The LED registers of the I²C intercom: group brightness, the colour and animati
 | `0x0324` | Link3 pattern ID | R/W | `0` |
 | `0x0326` | Link4 pattern ID | R/W | `0` |
 
+When the MCU cuts the CPU's power, it switches the link LEDs off and stops their patterns. The colour and pattern registers keep the values last written, so they can disagree with the LEDs until the CPU writes them again.
+
 The link LEDs are the four indicators at the network connector:
 
 | Register | LED | `FuriBspLedType` |

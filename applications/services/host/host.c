@@ -10,6 +10,7 @@
 #include <furi_bsp_expander.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
+#include <led/led.h>
 #include <hardware/structs/powman.h>
 #include <furi_hal_power.h>
 
@@ -158,6 +159,10 @@ static void host_power_cut(Host* instance) {
     furi_event_loop_timer_stop(instance->cpu_app_retry_timer);
     // A pending maskrom release would hand the unpowered host the expander
     furi_event_loop_timer_stop(instance->maskrom_timer);
+    // The host drives the link LEDs: without its power nothing else switches them off
+    Led* led = furi_record_open(RECORD_LEDS);
+    led_link_off(led);
+    furi_record_close(RECORD_LEDS);
 }
 
 // The expander is the CPU's exactly while the host is powered
