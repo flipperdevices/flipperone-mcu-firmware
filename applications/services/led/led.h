@@ -1,3 +1,7 @@
+/** @file
+ * LED service: status LED colors, link LED patterns, group brightness and the display
+ * backlight timeout.
+ */
 #pragma once
 #include <furi.h>
 #include <furi_bsp_led_type.h>
@@ -65,6 +69,9 @@ void led_set_color_single(Led* instance, FuriBspLedType type, LedColor color);
 void led_set_color_batch(Led* instance, const LedBatch* batch);
 
 void led_set_pattern(Led* instance, FuriBspLedType type, LedPattern pattern);
+
+/** Sets every link LED black and stops its pattern. */
+void led_link_off(Led* instance);
 
 void led_set_brightness(Led* instance, LedGroup group, uint8_t brightness);
 

@@ -520,6 +520,16 @@ void led_set_pattern(Led* instance, FuriBspLedType type, LedPattern pattern) {
     led_send_message(instance, &msg);
 }
 
+void led_link_off(Led* instance) {
+    furi_check(instance);
+
+    for(size_t i = 0; i < COUNT_OF(leds_in_link_group); i++) {
+        // Black first, or going static would flash the old color.
+        led_set_color_single(instance, leds_in_link_group[i], LED_COLOR_BLACK);
+        led_set_pattern(instance, leds_in_link_group[i], LedPatternStaticColor);
+    }
+}
+
 void led_set_brightness(Led* instance, LedGroup group, uint8_t brightness) {
     furi_check(instance);
 
