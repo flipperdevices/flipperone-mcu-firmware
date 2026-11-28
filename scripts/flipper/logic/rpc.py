@@ -112,7 +112,10 @@ class RpcSession:
             if message is None:
                 return None
             if rpc.FIELD_FRAME in message:
-                return decode_frame(message[rpc.FIELD_FRAME])
+                try:
+                    return decode_frame(message[rpc.FIELD_FRAME])
+                except (IndexError, ValueError) as error:
+                    raise RuntimeError(f"{STREAM_BROKEN}: {error or 'truncated frame'}") from None
 
     def screenshot(self, timeout=15.0):
         """(width, height, pixels) of the current screen, as receive_frame()."""

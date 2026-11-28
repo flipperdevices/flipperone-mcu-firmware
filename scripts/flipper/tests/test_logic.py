@@ -169,6 +169,25 @@ def test_rpc_session_stream_broken():
             session.receive_frame(1.0)
 
 
+def test_rpc_broken_frame_is_stream_broken():
+    # A frame field whose own content does not parse: data length past the end
+    frame = rpc.varint((5 << 3) | 2) + rpc.varint(50) + b"xy"
+    message = rpc.field_bytes(rpc.FIELD_FRAME, frame)
+    start = rpc.varint(2) + rpc.field_bytes(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def responder(port, data):
+        if data == start:
+            port.feed(rpc.varint(len(message)) + message)
+        else:
+            console_responder(port, data)
+
+    port = FakePort(responder)
+    with RpcSession(port) as session:
+        session.start_stream()
+        with pytest.raises(RuntimeError, match="RPC stream broken"):
+            session.receive_frame(1.0)
+
+
 def test_rpc_empty_frame_rejected():
     from flipper.logic.rpc import decode_frame
 
