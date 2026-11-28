@@ -102,6 +102,7 @@ class Window:
         self.size = None
         self.held = {}  # button: {"long": bool, "timer": after id, "release": after id}
         self.touching = False
+        self.touch_at = (0, 0)
         self.last_move = 0.0
         self.frame_times = []
         self.frames_shown = 0
@@ -211,6 +212,10 @@ class Window:
         state = self.held.get(button)
         if state is None:
             return
+        if state["release"] is not None:
+            # Let go already, unless the OS is repeating the key: decide once that is known
+            state["timer"] = self.root.after(KEY_REPEAT_GAP_MS, self.hold, button)
+            return
         self.send_button(button, "repeat" if state["long"] else "long")
         state["long"] = True
         state["timer"] = self.root.after(REPEAT_MS, self.hold, button)
@@ -224,12 +229,16 @@ class Window:
     def release_all(self):
         for button in list(self.held):
             self.release(button)
+        if self.touching:
+            self.send_touch("end", *self.touch_at)
 
     def release(self, button):
         state = self.held.pop(button, None)
         if state is None:
             return
         self.root.after_cancel(state["timer"])
+        if state["release"] is not None:
+            self.root.after_cancel(state["release"])  # from this hold, not from the next one
         if not state["long"]:
             self.send_button(button, "short")
         self.send_button(button, "release")
@@ -250,13 +259,16 @@ class Window:
         width, height = self.size[0] * self.scale, self.size[1] * self.scale
         x = min(max(event.x, 0), width - 1) * rpc.TOUCH_MAX_X // (width - 1)
         y = min(max(event.y, 0), height - 1) * rpc.TOUCH_MAX_Y // (height - 1)
+        self.send_touch(kind, x, y)
+
+    def send_touch(self, kind, x, y):
+        self.touch_at = (x, y)
+        self.touching = kind != "end"
         try:
             self.session.touch(kind, x, y, 0 if kind == "end" else TOUCH_PRESSURE)
         except OSError as error:
             self.error = error
             self.root.quit()
-        if kind == "end":
-            self.touching = False
 
 
 if __name__ == "__main__":
