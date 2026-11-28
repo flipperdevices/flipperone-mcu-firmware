@@ -6,7 +6,7 @@ Keys (click the window first):
   Enter, Space, O        OK
   Esc, Backspace, B      Back
   Tab, X                 SW
-  P                      PTT
+  P, ~                   PTT
   1 2 3 4 5              Key 1, Key 2, Power, Key 4, Key 5
 
 Holding a key sends long and repeat events, as a held button does. Dragging with
@@ -35,7 +35,7 @@ KEYS = {
     "Left": "left", "a": "left", "Right": "right", "d": "right",
     "Return": "ok", "space": "ok", "o": "ok",
     "Escape": "back", "BackSpace": "back", "b": "back",
-    "Tab": "sw", "x": "sw", "p": "ptt",
+    "Tab": "sw", "x": "sw", "p": "ptt", "asciitilde": "ptt", "grave": "ptt",
     "1": "key1", "2": "key2", "3": "power", "4": "key4", "5": "key5",
 }  # fmt: skip
 
