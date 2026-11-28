@@ -20,8 +20,7 @@ _Static_assert(
 typedef enum {
     RpcScreenEventTypeNewFrame = (1 << 0),
     RpcScreenEventTypeStop = (1 << 1),
-    RpcScreenEventTypeRedrawMissed = (1 << 2), /* a redraw came while a frame was being sent */
-    RpcScreenEventTypeAll = (RpcScreenEventTypeNewFrame | RpcScreenEventTypeStop | RpcScreenEventTypeRedrawMissed),
+    RpcScreenEventTypeAll = (RpcScreenEventTypeNewFrame | RpcScreenEventTypeStop),
 } RpcScreenEventType;
 
 #define SCREEN_PIXELS (JD9853_WIDTH * JD9853_HEIGHT)
@@ -33,8 +32,6 @@ typedef struct {
     uint8_t* frame_buffer; /* room for the wire header, then the encoded pixels */
     size_t data_size; /* encoded pixel bytes after the header room */
     Flipper_One_Frame_Encoding encoding;
-    bool frame_pending; /* the buffer holds a frame not sent yet */
-    FuriMutex* mutex;
     FuriThread* thread;
     FuriSemaphore* done_sem; /* released when thread exits (replaces join) */
 } RpcScreenStream;
@@ -125,18 +122,25 @@ static void rpc_screen_send_frame(RpcScreenStream* stream) {
     rpc_send_preencoded(session, message, header_size + stream->data_size);
 }
 
-/* ── Framebuffer callback: runs in GUI thread ───────────────────────────── */
+/* ── Framebuffer callback: runs in GUI thread after every redraw ───────── */
 static void rpc_screen_fb_callback(const uint8_t* data, size_t width, size_t height, void* context) {
+    UNUSED(data);
+    UNUSED(width);
+    UNUSED(height);
     RpcScreenStream* stream = (RpcScreenStream*)context;
     if(!stream->active) return;
 
-    /* Non-blocking for the GUI thread: while a frame is being sent, ask for a
-     * the last drawn frame afterwards. A thread flag, not a variable: it stays
-     * set even when the stream thread has already looked and gone to sleep */
-    if(furi_mutex_acquire(stream->mutex, 0) != FuriStatusOk) {
-        furi_thread_flags_set(furi_thread_get_id(stream->thread), RpcScreenEventTypeRedrawMissed);
-        return;
-    }
+    /* The stream thread takes the frame itself once it is done sending, so
+     * redraws during a send cost nothing and the newest one is not lost */
+    furi_thread_flags_set(furi_thread_get_id(stream->thread), RpcScreenEventTypeNewFrame);
+}
+
+/* ── Encode the last drawn frame: stream thread, under the GUI lock ─────── */
+static void rpc_screen_encode_frame(const uint8_t* data, size_t width, size_t height, void* context) {
+    RpcScreenStream* stream = (RpcScreenStream*)context;
+
+    /* Redraws raise the flag under the same lock, so this frame covers them all */
+    furi_thread_flags_clear(RpcScreenEventTypeNewFrame);
 
     const size_t size = width * height;
     furi_check(size == SCREEN_PIXELS);
@@ -149,11 +153,6 @@ static void rpc_screen_fb_callback(const uint8_t* data, size_t width, size_t hei
         stream->data_size = size;
         stream->encoding = Flipper_One_Frame_Encoding_PLAIN;
     }
-    stream->frame_pending = true;
-    furi_mutex_release(stream->mutex);
-
-    /* Signal the stream thread to send the frame */
-    furi_thread_flags_set(furi_thread_get_id(stream->thread), RpcScreenEventTypeNewFrame);
 }
 
 /* ── Screen stream thread: runs event loop until stopped ────────────────── */
@@ -169,17 +168,8 @@ static int32_t rpc_screen_stream_thread(void* context) {
     while(true) {
         uint32_t flags = furi_thread_flags_wait(RpcScreenEventTypeAll, FuriFlagWaitAny, FuriWaitForever);
         if(flags & RpcScreenEventTypeNewFrame) {
-            if(furi_mutex_acquire(stream->mutex, FuriWaitForever) == FuriStatusOk) {
-                /* Every frame raises the flag, but one send can cover two of them */
-                if(stream->frame_pending) {
-                    rpc_screen_send_frame(stream);
-                    stream->frame_pending = false;
-                }
-                furi_mutex_release(stream->mutex);
-            }
-        }
-        if(flags & RpcScreenEventTypeRedrawMissed) {
-            gui_read_framebuffer(stream->gui, rpc_screen_fb_callback, stream);
+            gui_read_framebuffer(stream->gui, rpc_screen_encode_frame, stream);
+            rpc_screen_send_frame(stream);
         }
         if(flags & RpcScreenEventTypeStop) {
             break;
@@ -216,11 +206,9 @@ void rpc_start_virtual_display_handler(const Flipper_One_Rpc_RpcMessage* message
     stream->frame_buffer = mem_block + sizeof(RpcScreenStream);
     stream->data_size = 0;
     stream->encoding = Flipper_One_Frame_Encoding_PLAIN;
-    stream->frame_pending = false;
 
     stream->session = session;
     stream->active = true;
-    stream->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     stream->thread = NULL;
     stream->done_sem = furi_semaphore_alloc(1, 0);
 
@@ -263,7 +251,6 @@ void rpc_stop_virtual_display_handler(const Flipper_One_Rpc_RpcMessage* message,
 
     furi_semaphore_free(stream->done_sem);
 
-    furi_mutex_free(stream->mutex);
     free(stream); /* single block frees frame_buffer too */
     rpc_screen_stream = NULL;
 #ifdef SRV_RPC_DEBUG
