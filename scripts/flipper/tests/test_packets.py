@@ -81,6 +81,11 @@ def test_rpc_varint_roundtrip():
     assert rpc.varint(0) == b"\x00" and rpc.varint(300) == bytes([0xAC, 0x02])
 
 
+def test_rpc_parse_rejects_overrun():
+    with pytest.raises(ValueError, match="past the end"):
+        rpc.parse_message(rpc.varint((1 << 3) | 2) + rpc.varint(10) + b"abc")
+
+
 def test_rpc_rle_decode():
     # a run of 5 x 0xFF, then 3 bytes as they are, then a run of 4 x 0x00
     assert rpc.rle_decode(bytes([0x05, 0xFF, 0x83, 1, 2, 3, 0x04, 0x00])) == b"\xff" * 5 + b"\x01\x02\x03" + b"\x00" * 4

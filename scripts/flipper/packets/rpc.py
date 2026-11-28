@@ -96,6 +96,8 @@ def parse_message(payload):
             fields[number] = next_varint()
         elif wire_type == 2:
             size = next_varint()
+            if pos + size > len(payload):
+                raise ValueError(f"Field {number} runs past the end of the message")
             fields[number] = payload[pos : pos + size]
             pos += size
         else:

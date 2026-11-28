@@ -11,6 +11,9 @@ from .console import McuConsole
 
 # Once a message has started: a whole PLAIN frame takes 0.25 s at 1.5 Mbaud
 MESSAGE_TIMEOUT = 3.0
+# Larger than any message the MCU sends (a PLAIN frame is about 37 KB)
+MESSAGE_MAX_SIZE = 64 * 1024
+STREAM_BROKEN = "RPC stream broken, the MCU may have reset"
 
 
 def decode_frame(payload):
@@ -21,7 +24,7 @@ def decode_frame(payload):
         data = rpc.rle_decode(data)
     elif encoding != rpc.ENCODING_PLAIN:
         raise RuntimeError(f"Frame encoding {encoding} is not supported by this tool")
-    if len(data) != width * height:
+    if not width or not height or len(data) != width * height:
         raise RuntimeError(f"Frame is {len(data)} bytes, expected {width}x{height}")
     return width, height, data
 
@@ -76,14 +79,21 @@ class RpcSession:
         except TimeoutError:
             return None
         deadline = time.monotonic() + MESSAGE_TIMEOUT
-        size = shift = 0
-        while True:
-            byte = self.port.read_exact(1, max(deadline - time.monotonic(), 0.01))[0]
-            size |= (byte & 0x7F) << shift
-            shift += 7
-            if not byte & 0x80:
-                break
-        return rpc.parse_message(self.port.read_exact(size, max(deadline - time.monotonic(), 0.01)))
+        try:
+            size = shift = 0
+            while True:
+                byte = self.port.read_exact(1, max(deadline - time.monotonic(), 0.01))[0]
+                size |= (byte & 0x7F) << shift
+                shift += 7
+                if not byte & 0x80:
+                    break
+                if shift > 21:
+                    raise ValueError("no message length")
+            if size > MESSAGE_MAX_SIZE:
+                raise ValueError(f"a message of {size} bytes")
+            return rpc.parse_message(self.port.read_exact(size, max(deadline - time.monotonic(), 0.01)))
+        except (TimeoutError, IndexError, ValueError) as error:
+            raise RuntimeError(f"{STREAM_BROKEN}: {error or 'truncated message'}") from None
 
     def start_stream(self):
         """Ask for screen frames; the MCU redraws, so the first one is current."""

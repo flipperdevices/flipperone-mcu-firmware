@@ -164,10 +164,16 @@ class Window:
         except queue.Empty:
             pass
         else:
-            ppm = to_ppm(width, height, pixels, self.tables)
-            image = self.tk.PhotoImage(data=ppm, format="PPM")
-            self.image = image.zoom(self.scale) if self.scale > 1 else image
-            self.label.configure(image=self.image)
+            try:
+                ppm = to_ppm(width, height, pixels, self.tables)
+                image = self.tk.PhotoImage(data=ppm, format="PPM")
+                self.image = image.zoom(self.scale) if self.scale > 1 else image
+                self.label.configure(image=self.image)
+            except Exception as error:
+                # Raised out of a Tk callback, it would stop this loop and leave the window hanging
+                self.error = error
+                self.root.quit()
+                return
             self.size = (width, height)
             self.count_frame()
         self.root.after(10, self.show_frames)

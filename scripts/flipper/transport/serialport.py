@@ -58,9 +58,13 @@ class _PosixPort:
         if not select.select([self.fd], [], [], max(timeout, 0))[0]:
             return b""
         try:
-            return os.read(self.fd, 65536)
+            data = os.read(self.fd, 65536)
         except BlockingIOError:
             return b""
+        if not data:
+            # Readable yet empty: the device is gone (Linux hangs up an unplugged USB tty)
+            raise OSError("Serial port closed: the device was disconnected")
+        return data
 
     def close(self):
         os.close(self.fd)

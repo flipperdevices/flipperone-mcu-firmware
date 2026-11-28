@@ -152,6 +152,30 @@ def test_rpc_session_stream_frames():
         session.stop_stream()
 
 
+def test_rpc_session_stream_broken():
+    """The MCU shell talking where frames were expected: an error, not a stale window."""
+    start = rpc.varint(2) + rpc.field_bytes(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def responder(port, data):
+        if data == start:
+            port.feed(b"\r\ncontrol>: ")
+        else:
+            console_responder(port, data)
+
+    port = FakePort(responder)
+    with RpcSession(port) as session:
+        session.start_stream()
+        with pytest.raises(RuntimeError, match="RPC stream broken"):
+            session.receive_frame(1.0)
+
+
+def test_rpc_empty_frame_rejected():
+    from flipper.logic.rpc import decode_frame
+
+    with pytest.raises(RuntimeError, match="expected 0x0"):
+        decode_frame(rpc.field_varint(3, rpc.ENCODING_PLAIN))
+
+
 def test_flash_preflight_bin(tmp_path):
     from flipper import constants
     from flipper.logic import flash, swd
