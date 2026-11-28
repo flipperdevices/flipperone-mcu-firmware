@@ -11,7 +11,8 @@
 #define DESKTOP_APP_MESSAGE_QUEUE_SIZE         4
 #define DESKTOP_SCENE_EVENT_MESSAGE_QUEUE_SIZE 16
 
-#define DESKTOP_POWER_UPDATE_PERIOD_MS 5000
+// The auto power off countdown shows seconds in its last minute
+#define DESKTOP_POWER_UPDATE_PERIOD_MS 1000
 
 #define TAG "DesktopSrv"
 
@@ -499,6 +500,9 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     }
     }
 
+    if(message.event == DesktopSceneEventTypePowerUpdate) {
+        scene_event(desktop->main_scene, message.event, message.data);
+    }
     if(!consumed) {
         consumed = scene_event(desktop->header_scene, message.event, message.data);
     }

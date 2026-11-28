@@ -12,6 +12,8 @@ extern "C" {
 
 #define SETTINGS_HAPTIC_CALIB_DATA "HapticCalibrationData"
 
+#define SETTINGS_POWER_AUTO_OFF_TIME "PowerAutoOffTime"
+
 #ifdef __cplusplus
 }
 #endif

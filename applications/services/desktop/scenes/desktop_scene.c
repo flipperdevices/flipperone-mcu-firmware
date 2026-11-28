@@ -5,6 +5,7 @@
 #include <gui/modules/parallax.h>
 #include <version.h>
 #include <furi_hal_flash.h>
+#include <power/power.h>
 #include "../scene.h"
 #include "../desktop_i.h"
 
@@ -164,11 +165,75 @@ const DesktopHomeTab desktop_home_tab_help = {.index = 1, .label = "Help", .key 
 const DesktopHomeTab desktop_home_tab_power = {.index = 2, .label = "Power", .key = InputKeyPower};
 const DesktopHomeTab desktop_home_tab_settings = {.index = 3, .label = "Settings", .key = InputKey4};
 
+// The auto power off countdown in the top left corner, as the mock places it
+#define DESKTOP_AUTO_OFF_ICON_X (5 + HOME_SCENE_X)
+#define DESKTOP_AUTO_OFF_ICON_Y 4
+#define DESKTOP_AUTO_OFF_TEXT_X (22 + HOME_SCENE_X)
+#define DESKTOP_AUTO_OFF_TEXT_Y 7
+
+static const Clay_Color COLOR_AUTO_OFF = {0xAA, 0xAA, 0xAA, 0xFF};
+
 typedef struct {
     Desktop* desktop;
     Parallax* scene;
     FuriString* version_text;
+    bool auto_off_shown;
+    FuriString* auto_off_text;
 } DesktopViewModel;
+
+static void desktop_auto_off_layout(DesktopViewModel* model) {
+    if(!model->auto_off_shown) return;
+    CLAY(
+        CLAY_APP_ID("AutoOffIcon"),
+        {
+            .layout = {.sizing = {.width = CLAY_SIZING_FIXED(desktop_auto_off_icon.width), .height = CLAY_SIZING_FIXED(desktop_auto_off_icon.height)}},
+            .floating = {.offset = {DESKTOP_AUTO_OFF_ICON_X, DESKTOP_AUTO_OFF_ICON_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+            .image = {.imageData = (void*)&desktop_auto_off_icon},
+        }){};
+    CLAY(CLAY_APP_ID("AutoOffText"), {.floating = {.offset = {DESKTOP_AUTO_OFF_TEXT_X, DESKTOP_AUTO_OFF_TEXT_Y}, .attachTo = CLAY_ATTACH_TO_ROOT}}) {
+        CLAY_TEXT(
+            clay_helper_string_from(model->auto_off_text),
+            CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_AUTO_OFF, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+    }
+}
+
+// Whole hours, then minutes, then seconds in the last one, each rounded up
+static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
+    const uint32_t minutes = (remaining_s + 59) / 60;
+    if(minutes >= 60) {
+        furi_string_printf(text, "Power OFF in %luh", (unsigned long)((minutes + 59) / 60));
+    } else if(remaining_s >= 60) {
+        furi_string_printf(text, "Power OFF in %lum", (unsigned long)minutes);
+    } else {
+        furi_string_printf(text, "Power OFF in %lus", (unsigned long)remaining_s);
+    }
+}
+
+// Redraws only when the text changes
+static void desktop_update_auto_off(Scene* scene) {
+    Power* power = furi_record_open(RECORD_POWER);
+    uint32_t remaining_s = 0;
+    const bool shown = power_auto_off_get_remaining(power, &remaining_s);
+    furi_record_close(RECORD_POWER);
+
+    FuriString* text = furi_string_alloc();
+    if(shown) desktop_format_auto_off(text, remaining_s);
+    bool changed = false;
+    with_view_model(
+        scene_get_view(scene),
+        DesktopViewModel * model,
+        {
+            changed = model->auto_off_shown != shown || !furi_string_equal(model->auto_off_text, text);
+            if(changed) {
+                // The layout reads the text only while shown
+                model->auto_off_shown = false;
+                furi_string_set(model->auto_off_text, text);
+                model->auto_off_shown = shown;
+            }
+        },
+        changed);
+    furi_string_free(text);
+}
 
 static bool desktop_layout(void* _model) {
     DesktopViewModel* model = _model;
@@ -211,6 +276,8 @@ static bool desktop_layout(void* _model) {
                 clay_helper_string_from(model->version_text),
                 CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_VERSION, .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
+
+        desktop_auto_off_layout(model);
 
         elements_home_tab_element(desktop_home_tab_help.index, desktop_home_tab_help.label, false, false);
         elements_home_tab_element(desktop_home_tab_power.index, desktop_home_tab_power.label, false, false);
@@ -261,6 +328,7 @@ static void desktop_on_alloc(Scene* scene, void* context) {
             const Version* version = version_get();
             model->version_text =
                 furi_string_alloc_printf("[%c] %s %s /%s", slot, version_get_version(version), version_get_githash(version), version_get_gitbranch(version));
+            model->auto_off_text = furi_string_alloc();
         },
         false);
 
@@ -268,9 +336,21 @@ static void desktop_on_alloc(Scene* scene, void* context) {
     view_set_input_callback(view, desktop_input, scene);
 }
 
+static void desktop_on_enter(Scene* scene, void* app) {
+    UNUSED(app);
+    desktop_update_auto_off(scene);
+}
+
+static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
+    UNUSED(data);
+    if(event != DesktopSceneEventTypePowerUpdate) return false;
+    desktop_update_auto_off(scene);
+    return true;
+}
+
 const SceneCallbacks scene_desktop_callbacks = {
     .on_alloc = desktop_on_alloc,
-    .on_enter = NULL,
+    .on_enter = desktop_on_enter,
     .on_exit = NULL,
-    .on_event = NULL,
+    .on_event = desktop_on_event,
 };
