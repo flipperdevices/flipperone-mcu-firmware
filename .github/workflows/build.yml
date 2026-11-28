@@ -60,8 +60,9 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJson(needs.targets.outputs.list) }}
-        # 'recovery' is the FW_RECOVERY build and ships only recovery.uf2
-        variant: [firmware, recovery]
+        # 'recovery' is the FW_RECOVERY build and ships only recovery.uf2;
+        # 'debug' is the Debug build, only checked to build and never shipped
+        variant: [firmware, recovery, debug]
 
     # Identical across the matrix — the targets only differ in what they build
     outputs:
@@ -109,7 +110,7 @@ jobs:
       working-directory: ${{github.workspace}}/firmware
       run: >
         cmake -S . -B build -G Ninja
-        -DCMAKE_BUILD_TYPE=$BUILD_TYPE
+        -DCMAKE_BUILD_TYPE=${{ matrix.variant == 'debug' && 'Debug' || env.BUILD_TYPE }}
         -DFW_TARGET=${{ matrix.target }}
         -DFW_RECOVERY=${{ matrix.variant == 'recovery' && 'ON' || 'OFF' }}
         -DCMAKE_EXE_LINKER_FLAGS="-Wl,-Map=${{github.workspace}}/firmware/build/flipperone-mcu-firmware.elf.map"
@@ -162,7 +163,7 @@ jobs:
         api_url: ${{ vars.MEMBROWSE_API_URL }}
 
     - name: 'Make artifacts directory'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
       run: |
         rm -rf artifacts
         mkdir artifacts
@@ -182,7 +183,7 @@ jobs:
 
     # The jobs below collect 'firmware-*'; unit-tests takes firmware-<target> by name.
     - name: 'Stash artifacts for the jobs below'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
       uses: actions/upload-artifact@v4
       with:
         name: firmware-${{ matrix.target }}${{ matrix.variant == 'recovery' && '-recovery' || '' }}
