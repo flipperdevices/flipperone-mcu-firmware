@@ -7,10 +7,6 @@
 /* Redraws come at most this often, however fast something moves. */
 #define PARALLAX_MIN_FRAME_MS 33
 
-/* A pass advances the offsets by this much at most: a scene that was hidden
- * goes on from where it stopped instead of leaping. */
-#define PARALLAX_MAX_STEP_MS 100
-
 typedef struct {
     /* Accumulated motion in px, kept within one wrap period. */
     float offset;
@@ -29,6 +25,10 @@ struct Parallax {
     float requested_speed;
     float speed;
     uint32_t last_time_ms;
+    /* The redraw the last pass asked for, plus a frame of lateness: a pass
+     * advances by this much at most, so a scene that was hidden goes on from
+     * where it stopped instead of leaping. */
+    uint32_t max_step_ms;
     bool has_last_time;
 };
 
@@ -80,7 +80,7 @@ static float parallax_layer_period(const Parallax* parallax, const ParallaxLayer
 static void parallax_advance(Parallax* parallax, uint32_t now_ms) {
     uint32_t step_ms = 0;
     if(parallax->has_last_time) {
-        step_ms = MIN(now_ms - parallax->last_time_ms, (uint32_t)PARALLAX_MAX_STEP_MS);
+        step_ms = MIN(now_ms - parallax->last_time_ms, parallax->max_step_ms);
     }
     parallax->last_time_ms = now_ms;
     parallax->has_last_time = true;
@@ -195,7 +195,9 @@ static void parallax_render(Canvas* canvas, const Clay_BoundingBox* bounding_box
     }
 
     if(next_change_ms != UINT32_MAX) {
-        canvas_request_redraw(canvas, MAX(next_change_ms, (uint32_t)PARALLAX_MIN_FRAME_MS));
+        const uint32_t delay_ms = MAX(next_change_ms, (uint32_t)PARALLAX_MIN_FRAME_MS);
+        canvas_request_redraw(canvas, delay_ms);
+        parallax->max_step_ms = delay_ms + PARALLAX_MIN_FRAME_MS;
     } else {
         /* Nothing changes: the next pass starts the clock afresh. */
         parallax->has_last_time = false;
