@@ -6,11 +6,11 @@ import types
 
 import pytest
 
-from agent_tools.packets import rpc
-from agent_tools.logic.console import McuConsole
-from agent_tools.logic.device import DeviceSession
-from agent_tools.logic.linux import LinuxHost
-from agent_tools.logic.rpc import RpcSession
+from flipper.packets import rpc
+from flipper.logic.console import McuConsole
+from flipper.logic.device import DeviceSession
+from flipper.logic.linux import LinuxHost
+from flipper.logic.rpc import RpcSession
 
 from _fake import FakePort, console_responder, linux_responder
 
@@ -125,8 +125,8 @@ def test_rpc_session_screenshot_and_close():
 
 
 def test_flash_preflight_bin(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipper import constants
+    from flipper.logic import flash, swd
     from test_packets import image_def_bytes
 
     offset, size = swd.partition_bounds("A")
@@ -147,8 +147,8 @@ def test_flash_preflight_bin(tmp_path):
 
 
 def test_flash_preflight_uf2(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipper import constants
+    from flipper.logic import flash, swd
     from test_packets import image_def_bytes, make_uf2
 
     slot = constants.XIP_BASE + swd.partition_bounds("A")[0]
@@ -165,7 +165,7 @@ def test_flash_preflight_uf2(tmp_path):
 
 
 def test_board_config_owns_the_core_and_reading_helpers():
-    from agent_tools.logic import swd
+    from flipper.logic import swd
 
     text = open(swd.CONFIG).read()
     assert "source [find target/rp2350.cfg]" in text
@@ -177,8 +177,8 @@ def test_board_config_owns_the_core_and_reading_helpers():
 
 
 def test_swd_where_and_resume_go_through_the_board_config(monkeypatch):
-    from agent_tools.logic import swd
-    from agent_tools.packets import openocd_output
+    from flipper.logic import swd
+    from flipper.packets import openocd_output
 
     calls = []
 
@@ -195,8 +195,8 @@ def test_swd_where_and_resume_go_through_the_board_config(monkeypatch):
 
 
 def test_swd_read_words_goes_through_the_board_config(monkeypatch):
-    from agent_tools.logic import swd
-    from agent_tools.packets import openocd_output
+    from flipper.logic import swd
+    from flipper.packets import openocd_output
 
     calls = []
 
@@ -210,7 +210,7 @@ def test_swd_read_words_goes_through_the_board_config(monkeypatch):
 
 
 def test_flash_stages_a_tbyb_image_through_the_board_config(tmp_path, monkeypatch):
-    from agent_tools.logic import flash, swd
+    from flipper.logic import flash, swd
     from test_packets import image_def_bytes
 
     commands = []
@@ -233,8 +233,8 @@ def test_flash_stages_a_tbyb_image_through_the_board_config(tmp_path, monkeypatc
 
 
 def test_wait_for_buy_polls_until_the_bootrom_buys(monkeypatch):
-    from agent_tools import constants
-    from agent_tools.logic import flash
+    from flipper import constants
+    from flipper.logic import flash
 
     # The image definition is at byte 312 of current builds, not at the start
     assert flash.HEADER_WORDS * 4 == constants.SECTOR
@@ -250,8 +250,8 @@ def test_wait_for_buy_polls_until_the_bootrom_buys(monkeypatch):
 
 
 def test_uf2_payload_sections_must_be_complete(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipper import constants
+    from flipper.logic import flash, swd
     from test_packets import image_def_bytes, uf2_block
 
     slot = constants.XIP_BASE + swd.partition_bounds("A")[0]
@@ -268,8 +268,8 @@ def test_uf2_payload_sections_must_be_complete(tmp_path):
 
 
 def test_uf2_sections_outside_the_slot_are_refused(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipper import constants
+    from flipper.logic import flash, swd
     from test_packets import image_def_bytes, uf2_block
 
     slot_a = constants.XIP_BASE + swd.partition_bounds("A")[0]
@@ -282,7 +282,7 @@ def test_uf2_sections_outside_the_slot_are_refused(tmp_path):
 
 
 def test_flash_writes_the_bytes_preflight_checked(tmp_path, monkeypatch):
-    from agent_tools.logic import flash, swd
+    from flipper.logic import flash, swd
     from test_packets import image_def_bytes
 
     source = tmp_path / "fw.bin"
@@ -305,7 +305,7 @@ def test_flash_writes_the_bytes_preflight_checked(tmp_path, monkeypatch):
 
 
 def test_freeze_host_releases_when_arming_fails(monkeypatch):
-    from agent_tools.logic import flash
+    from flipper.logic import flash
 
     calls = []
 
@@ -329,7 +329,7 @@ def test_freeze_host_releases_when_arming_fails(monkeypatch):
 
 
 def test_freeze_host_reports_a_failed_release_and_keeps_the_write_failure(monkeypatch):
-    from agent_tools.logic import flash
+    from flipper.logic import flash
 
     class Probe:
         def __enter__(self):
@@ -359,7 +359,7 @@ def test_console_send_raw_writes_bytes_as_they_are():
 
 
 def test_openocd_of_the_toolchain_bundle_comes_before_the_pico_sdk_one(tmp_path, monkeypatch):
-    from agent_tools.logic import swd
+    from flipper.logic import swd
 
     def fake_openocd(base):
         (base / "scripts" / "target").mkdir(parents=True)
@@ -381,7 +381,7 @@ def test_openocd_of_the_toolchain_bundle_comes_before_the_pico_sdk_one(tmp_path,
 def test_symbols_come_from_the_newest_elf_of_any_build_directory(tmp_path, monkeypatch):
     import os
 
-    from agent_tools.logic import swd
+    from flipper.logic import swd
 
     monkeypatch.setattr(swd, "REPO", str(tmp_path))
     assert swd.find_elf() is None

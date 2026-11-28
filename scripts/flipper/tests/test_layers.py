@@ -1,5 +1,6 @@
-"""Architecture test: packets -> stdlib only, transport may use packets, logic may
-use both, cli anything. Run with pytest.
+"""Architecture test for the flipper package: packets -> stdlib only, transport
+may use packets, logic may use both; nothing in it imports the scripts built on it
+(agent_tools and the others). Run with pytest.
 """
 
 import ast
@@ -13,12 +14,11 @@ ALLOWED = {
     "packets": {"constants", "errors", "packets"},
     "transport": {"constants", "errors", "transport"},
     "logic": {"constants", "errors", "packets", "transport", "logic"},
-    "cli": {"constants", "errors", "packets", "transport", "logic", "cli"},
 }
 
 
 def imported_modules(path):
-    """Internal agent_tools modules (dotted, relative to the package) imported by a file."""
+    """Internal flipper modules (dotted, relative to the package) imported by a file."""
     tree = ast.parse(path.read_text(), filename=str(path))
     package_parts = list(path.relative_to(PACKAGE).parts[:-1])
     found = set()
@@ -26,7 +26,9 @@ def imported_modules(path):
     def resolve(module, level):
         if level == 0:
             parts = (module or "").split(".")
-            return ".".join(parts[1:]) if parts[0] == "agent_tools" else None
+            if parts[0] == "agent_tools":
+                return "agent_tools"
+            return ".".join(parts[1:]) if parts[0] == "flipper" else None
         base = package_parts
         for _ in range(level - 1):
             base = base[:-1]
@@ -48,8 +50,10 @@ def imported_modules(path):
                 found.add(target)
         elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.startswith("agent_tools."):
-                    found.add(alias.name[len("agent_tools.") :])
+                if alias.name.split(".")[0] == "agent_tools":
+                    found.add("agent_tools")
+                elif alias.name.startswith("flipper."):
+                    found.add(alias.name[len("flipper.") :])
     return found
 
 
@@ -58,7 +62,7 @@ def test_layer_direction():
     for path in PACKAGE.rglob("*.py"):
         parts = path.relative_to(PACKAGE).parts
         if parts[0] in {"tests", "__pycache__"} or len(parts) == 1:
-            continue  # tests and package-root modules (constants, errors, f1)
+            continue  # tests and package-root modules (constants, errors, app)
         layer = parts[0]
         if layer not in ALLOWED:
             violations.append(f"{path.relative_to(PACKAGE)}: unknown layer '{layer}'")
@@ -71,17 +75,16 @@ def test_layer_direction():
 
 
 def test_package_imports():
-    import agent_tools.cli.main  # noqa: F401
-    import agent_tools.logic.console  # noqa: F401
-    import agent_tools.logic.device  # noqa: F401
-    import agent_tools.logic.flash  # noqa: F401
-    import agent_tools.logic.linux  # noqa: F401
-    import agent_tools.logic.rpc  # noqa: F401
-    import agent_tools.logic.swd  # noqa: F401
-    import agent_tools.packets.picobin  # noqa: F401
-    import agent_tools.packets.rpc  # noqa: F401
-    import agent_tools.packets.uf2  # noqa: F401
-    import agent_tools.transport.ports  # noqa: F401
+    import flipper.logic.console  # noqa: F401
+    import flipper.logic.device  # noqa: F401
+    import flipper.logic.flash  # noqa: F401
+    import flipper.logic.linux  # noqa: F401
+    import flipper.logic.rpc  # noqa: F401
+    import flipper.logic.swd  # noqa: F401
+    import flipper.packets.picobin  # noqa: F401
+    import flipper.packets.rpc  # noqa: F401
+    import flipper.packets.uf2  # noqa: F401
+    import flipper.transport.ports  # noqa: F401
 
 
 if __name__ == "__main__":

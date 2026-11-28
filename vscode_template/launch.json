@@ -14,7 +14,7 @@
             "device": "RP2350",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "${workspaceFolder}/scripts/agent_tools/openocd/flipperone-mcu.cfg"
+                "${workspaceFolder}/scripts/flipper/openocd/flipperone-mcu.cfg"
             ],
             "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "runToEntryPoint": "main",
@@ -95,7 +95,7 @@
             "device": "RP2350",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "${workspaceFolder}/scripts/agent_tools/openocd/flipperone-mcu.cfg"
+                "${workspaceFolder}/scripts/flipper/openocd/flipperone-mcu.cfg"
             ],
             "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "rtos": "FreeRTOS",

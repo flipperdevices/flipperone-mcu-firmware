@@ -23,7 +23,7 @@ FIRST_PARTITION_OFFSET = constants.FIRST_PARTITION_OFFSET
 
 REPO = str(constants.REPO_ROOT)
 # The SDK RP2350 target plus the board helpers; see the file.
-CONFIG = str(constants.REPO_ROOT / "scripts" / "agent_tools" / "openocd" / "flipperone-mcu.cfg")
+CONFIG = str(constants.REPO_ROOT / "scripts" / "flipper" / "openocd" / "flipperone-mcu.cfg")
 
 
 def _bundle_tool(*parts):

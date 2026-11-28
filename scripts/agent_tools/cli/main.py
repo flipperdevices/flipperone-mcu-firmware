@@ -16,14 +16,14 @@ import sys
 import time
 import warnings
 
-from .. import constants
-from ..logic import flash, swd
-from ..logic.device import DeviceSession
-from ..logic.linux import LinuxHost
-from ..logic.rpc import write_png
-from ..packets import host_shell, mcu_console, rpc, uboot
-from ..transport import ports
-from ..transport.serialport import SerialPort
+from flipper import constants
+from flipper.logic import flash, swd
+from flipper.logic.device import DeviceSession
+from flipper.logic.linux import LinuxHost
+from flipper.logic.rpc import write_png
+from flipper.packets import host_shell, mcu_console, rpc, uboot
+from flipper.transport import ports
+from flipper.transport.serialport import SerialPort
 
 
 def open_role(role):
