@@ -14,7 +14,7 @@ static inline void furi_hal_i2c_check_handle_is_acquired_master(const FuriHalI2c
     furi_check(handle->bus->mode == FuriHalI2cModeMaster);
 }
 
-static __always_inline void furi_hal_i2c_check_handle_is_acquired_slave(const FuriHalI2cBusHandle* handle) {
+static FURI_ALWAYS_INLINE void furi_hal_i2c_check_handle_is_acquired_slave(const FuriHalI2cBusHandle* handle) {
     furi_check(handle);
     furi_check(handle->bus->current_handle == handle);
     furi_check(handle->bus->mode == FuriHalI2cModeSlave);
