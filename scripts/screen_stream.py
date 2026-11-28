@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show the Flipper One screen in a window and drive it with the keyboard and mouse.
+r"""Show the Flipper One screen in a window and drive it with the keyboard and mouse.
 
 Keys (click the window first):
   arrows, W A S D        up, left, down, right
@@ -12,7 +12,10 @@ Keys (click the window first):
 Holding a key sends long and repeat events, as a held button does. Dragging with
 the mouse over the screen is a touch on the touchpad.
 
-Needs Tk: on macOS with Homebrew Python, `brew install python-tk@<version>`.
+Run it with the toolchain's Python, which has Tk:
+
+  source scripts/toolchain/fbtenv.sh     # PowerShell: . .\scripts\toolchain\fbtenv.ps1
+  python3 scripts/screen_stream.py
 """
 
 import os
@@ -72,7 +75,7 @@ class Main(App):
         try:
             import tkinter
         except ImportError:
-            raise RuntimeError("This Python has no Tk; on macOS with Homebrew Python: brew install python-tk") from None
+            raise RuntimeError("This Python has no Tk: source scripts/toolchain/fbtenv.sh and run the toolchain's python3") from None
 
         with self.device_session() as device, device.rpc() as session:
             window = Window(tkinter, session, self.args.scale, self.logger)
