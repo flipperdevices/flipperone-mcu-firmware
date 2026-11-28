@@ -124,6 +124,34 @@ def test_rpc_session_screenshot_and_close():
     assert not session.port_lost
 
 
+def test_rpc_session_stream_frames():
+    # 2x3 frame as RUN_LENGTH: four 0xFF, then 0x01 0x02 as they are
+    frame = (
+        rpc.field_varint(1, 2)
+        + rpc.field_varint(2, 3)
+        + rpc.field_varint(3, rpc.ENCODING_RUN_LENGTH)
+        + rpc.field_bytes(5, bytes([0x04, 0xFF, 0x82, 0x01, 0x02]))
+    )
+    message = rpc.field_bytes(rpc.FIELD_FRAME, frame)
+    reply = rpc.varint(len(message)) + message
+    start = rpc.varint(2) + rpc.field_bytes(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def responder(port, data):
+        if data == start:
+            port.feed(reply + reply)
+        else:
+            console_responder(port, data)
+
+    port = FakePort(responder)
+    with RpcSession(port) as session:
+        session.start_stream()
+        expected = (2, 3, b"\xff" * 4 + b"\x01\x02")
+        assert session.receive_frame(1.0) == expected
+        assert session.receive_frame(1.0) == expected
+        assert session.receive_frame(0.05) is None
+        session.stop_stream()
+
+
 def test_flash_preflight_bin(tmp_path):
     from flipper import constants
     from flipper.logic import flash, swd

@@ -9,6 +9,23 @@ from ..packets.mcu_console import at_prompt, clean
 from .console import McuConsole
 
 
+# Once a message has started: a whole PLAIN frame takes 0.25 s at 1.5 Mbaud
+MESSAGE_TIMEOUT = 3.0
+
+
+def decode_frame(payload):
+    """(width, height, pixels) from a Frame message, pixels decoded to 8-bit grayscale."""
+    frame = rpc.parse_message(payload)
+    width, height, encoding, data = frame.get(1, 0), frame.get(2, 0), frame.get(3, 0), frame.get(5, b"")
+    if encoding == rpc.ENCODING_RUN_LENGTH:
+        data = rpc.rle_decode(data)
+    elif encoding != rpc.ENCODING_PLAIN:
+        raise RuntimeError(f"Frame encoding {encoding} is not supported by this tool")
+    if len(data) != width * height:
+        raise RuntimeError(f"Frame is {len(data)} bytes, expected {width}x{height}")
+    return width, height, data
+
+
 class RpcSession:
     """Use as a context manager so the session is always closed."""
 
@@ -49,7 +66,16 @@ class RpcSession:
         self.port.write(rpc.varint(len(message)) + message)
 
     def _receive(self, timeout):
-        deadline = time.monotonic() + timeout
+        """The next message, or None when none starts within `timeout` seconds.
+
+        A message that has started is read to its end: giving up halfway would
+        leave the rest to be taken for the next message.
+        """
+        try:
+            self.port.unread(self.port.read_exact(1, timeout))
+        except TimeoutError:
+            return None
+        deadline = time.monotonic() + MESSAGE_TIMEOUT
         size = shift = 0
         while True:
             byte = self.port.read_exact(1, max(deadline - time.monotonic(), 0.01))[0]
@@ -59,29 +85,35 @@ class RpcSession:
                 break
         return rpc.parse_message(self.port.read_exact(size, max(deadline - time.monotonic(), 0.01)))
 
-    def screenshot(self, timeout=15.0):
-        """(width, height, pixels): 8-bit grayscale, row by row.
-
-        The MCU redraws when the stream starts, so the frame is current.
-        """
+    def start_stream(self):
+        """Ask for screen frames; the MCU redraws, so the first one is current."""
         self._send(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def stop_stream(self):
+        self._send(rpc.FIELD_STOP_VIRTUAL_DISPLAY, b"")
+
+    def receive_frame(self, timeout):
+        """The next streamed frame as (width, height, pixels), or None when none
+        comes within `timeout` seconds. Pixels are 8-bit grayscale, row by row.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            message = self._receive(max(deadline - time.monotonic(), 0))
+            if message is None:
+                return None
+            if rpc.FIELD_FRAME in message:
+                return decode_frame(message[rpc.FIELD_FRAME])
+
+    def screenshot(self, timeout=15.0):
+        """(width, height, pixels) of the current screen, as receive_frame()."""
+        self.start_stream()
         try:
-            deadline = time.monotonic() + timeout
-            while True:
-                message = self._receive(max(deadline - time.monotonic(), 0.01))
-                if rpc.FIELD_FRAME in message:
-                    break
+            frame = self.receive_frame(timeout)
         finally:
-            self._send(rpc.FIELD_STOP_VIRTUAL_DISPLAY, b"")
-        frame = rpc.parse_message(message[rpc.FIELD_FRAME])
-        width, height, encoding, data = frame.get(1, 0), frame.get(2, 0), frame.get(3, 0), frame.get(5, b"")
-        if encoding == rpc.ENCODING_RUN_LENGTH:
-            data = rpc.rle_decode(data)
-        elif encoding != rpc.ENCODING_PLAIN:
-            raise RuntimeError(f"Frame encoding {encoding} is not supported by this tool")
-        if len(data) != width * height:
-            raise RuntimeError(f"Frame is {len(data)} bytes, expected {width}x{height}")
-        return width, height, data
+            self.stop_stream()
+        if frame is None:
+            raise TimeoutError(f"No screen frame in {timeout:.0f}s")
+        return frame
 
     def button(self, button, action):
         payload = rpc.field_varint(1, rpc.BUTTONS[button]) + rpc.field_varint(2, rpc.ACTIONS[action])
