@@ -115,6 +115,8 @@ class Window:
         self.image = None
         self.root.bind("<KeyPress>", self.key_press)
         self.root.bind("<KeyRelease>", self.key_release)
+        # A key let go in another window never reaches this one
+        self.root.bind("<FocusOut>", lambda event: self.release_all())
         self.label.bind("<ButtonPress-1>", lambda event: self.touch("start", event))
         self.label.bind("<B1-Motion>", lambda event: self.touch("move", event))
         self.label.bind("<ButtonRelease-1>", lambda event: self.touch("end", event))
@@ -123,12 +125,14 @@ class Window:
 
     def run(self):
         # Ctrl+C in the terminal closes the window, so the session still ends cleanly
-        signal.signal(signal.SIGINT, lambda *_: setattr(self, "quit_requested", True))
-        self.reader.start()
-        self.root.after(10, self.show_frames)
-        self.root.mainloop()
-        for button in list(self.held):
-            self.release(button)
+        previous = signal.signal(signal.SIGINT, lambda *_: setattr(self, "quit_requested", True))
+        try:
+            self.reader.start()
+            self.root.after(10, self.show_frames)
+            self.root.mainloop()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        self.release_all()
         self.root.destroy()
 
     def stop_reader(self):
@@ -210,6 +214,10 @@ class Window:
         state = self.held.get(button)
         if state is not None and state["release"] is None:
             state["release"] = self.root.after(KEY_REPEAT_GAP_MS, self.release, button)
+
+    def release_all(self):
+        for button in list(self.held):
+            self.release(button)
 
     def release(self, button):
         state = self.held.pop(button, None)
