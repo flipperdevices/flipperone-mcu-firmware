@@ -350,7 +350,7 @@ FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void) {
         return expander_main->control_state;
     } else {
         furi_bsp_show_error_message_main_expander();
-        return FuriBspControlExpanderMainCpu; // Return a default value or handle error appropriately
+        return FuriBspControlExpanderMainMcu; // Cpu would mean a powered host
     }
 }
 
