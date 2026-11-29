@@ -150,12 +150,17 @@ static void furi_bsp_expander_main_init(void) {
 
     if(expander_main->handle) {
         FURI_LOG_I(TAG, "Initializing Main Expander");
-        pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
-        expander_main->control_state = FuriBspControlExpanderMainMcu;
-
         uint32_t output_mask = furi_bsp_expander_main_read_output();
-        furi_bsp_expander_main_write_output(output_mask | OutputExpMainNMuxEn);
-        pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        if((output_mask & FURI_BSP_EXPANDER_MAIN_HOST_POWER) == FURI_BSP_EXPANDER_MAIN_HOST_POWER) {
+            // A host powered across an MCU reset keeps driving the expander: its outputs stay as they are
+            FURI_LOG_I(TAG, "Host is powered: the CPU keeps the main expander");
+            expander_main->control_state = FuriBspControlExpanderMainCpu;
+        } else {
+            pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
+            expander_main->control_state = FuriBspControlExpanderMainMcu;
+            furi_bsp_expander_main_write_output(output_mask | OutputExpMainNMuxEn);
+            pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        }
 
         expander_main->input_mask_old = ~pcal6416_read_input(expander_main->handle) & InputExpMainInputMask;
         expander_main->thread_id = furi_thread_alloc_ex("ExpanderMainWorker", 1024, furi_bsp_expander_callback_thread, expander_main);
@@ -180,9 +185,8 @@ void furi_bsp_main_reset(void) {
         pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
         expander_main->control_state = FuriBspControlExpanderMainMcu;
 
-        const bool ok =
-            pcal6416_write_output(expander_main->handle, OutputExpMainNMuxEn & OutputExpMainMask) &&
-            pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        const bool ok = pcal6416_write_output(expander_main->handle, OutputExpMainNMuxEn & OutputExpMainMask) &&
+                        pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
         if(!ok) {
             furi_bsp_show_error_message_main_expander();
         } else {

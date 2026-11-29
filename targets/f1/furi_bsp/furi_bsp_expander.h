@@ -3,10 +3,14 @@
 #include <toolbox/furi_callback.h>
 #include <furi_hal_resources.h>
 
+/** Who drives the main expander: the MCU, or the CPU (Linux) while the host is powered */
 typedef enum {
     FuriBspControlExpanderMainMcu,
     FuriBspControlExpanderMainCpu,
 } FuriBspControlExpanderMain;
+
+/** Main expander outputs that power the host: all set while it is powered */
+#define FURI_BSP_EXPANDER_MAIN_HOST_POWER (OutputExpMainUsb20Sel | OutputExpMainVcc5v0SysS5En)
 
 typedef enum {
     FuriBspDeviceExpanderControl = (1 << 0),
@@ -17,8 +21,6 @@ typedef enum {
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-
 
 /** Init all expander related hardware
  */

@@ -10,12 +10,6 @@ extern "C" {
  */
 void furi_bsp_linux_reset(void);
 
-/** Check if Linux booting is allowed. 
- * This checks if the expander is set to allow Linux booting.
- * @return true if Linux booting is allowed, false otherwise.
-*/
-bool furi_bsp_linux_is_load(void);
-
 /** Start Linux booting via the expander. */
 void furi_bsp_linux_start(void);
 
