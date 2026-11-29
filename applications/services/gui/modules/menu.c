@@ -34,6 +34,16 @@
 #define MENU_SELECTOR_HEIGHT 23
 #define MENU_SCROLLBAR_X     (MENU_X + 252)
 #define MENU_LIST_HEIGHT     (144 - MENU_LIST_Y) // To the bottom of the screen
+#define MENU_SCROLL_STEP     15 // Pixels a frame
+
+/* The list's box takes in the selection frame around any line, so the frame
+ * is cut where the list scrolls and shows whole at either end of it */
+#define MENU_LINE_X     (MENU_LIST_X + 1)
+#define MENU_LINE_WIDTH (MENU_LIST_WIDTH - 2)
+#define MENU_BOX_LEFT   (-MENU_SELECTOR_X)
+#define MENU_BOX_RIGHT  (MENU_SELECTOR_WIDTH + MENU_SELECTOR_X - MENU_LINE_WIDTH)
+#define MENU_BOX_TOP    (-MENU_SELECTOR_Y)
+#define MENU_BOX_BOTTOM (MENU_SELECTOR_HEIGHT + MENU_SELECTOR_Y - MENU_LINE_HEIGHT)
 
 /* The help of a line: a key at the bottom while the line is selected, and a
  * window over the menu while it is open, as the mock places them */
@@ -157,8 +167,9 @@ static void menu_draw_item(MenuViewModel* model, MenuItem* item, size_t line_ind
                         {
                             .offset = {MENU_SELECTOR_X, MENU_SELECTOR_Y},
                             .attachTo = CLAY_ATTACH_TO_PARENT,
-                            // Over the dividers; it reaches out of the line, the selected one is always in view
+                            // Over the dividers
                             .zIndex = 1,
+                            .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT,
                         },
                     .custom = {.customData = &model->selector},
                 }){};
@@ -237,10 +248,12 @@ static bool menu_layout_callback(void* _model) {
                 .layout =
                     {
                         .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                        .sizing = {.width = CLAY_SIZING_FIXED(MENU_LIST_WIDTH), .height = CLAY_SIZING_FIXED(MENU_LIST_HEIGHT)},
-                        .padding = {.left = 1, .right = 1},
+                        .sizing =
+                            {.width = CLAY_SIZING_FIXED(MENU_BOX_LEFT + MENU_LINE_WIDTH + MENU_BOX_RIGHT),
+                             .height = CLAY_SIZING_FIXED(MENU_LIST_HEIGHT + MENU_BOX_TOP)},
+                        .padding = {.left = MENU_BOX_LEFT, .right = MENU_BOX_RIGHT, .top = MENU_BOX_TOP, .bottom = MENU_BOX_BOTTOM},
                     },
-                .floating = {.offset = {MENU_LIST_X, MENU_LIST_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+                .floating = {.offset = {MENU_LINE_X - MENU_BOX_LEFT, MENU_LIST_Y - MENU_BOX_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT},
                 .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()},
             }) {
             size_t line_index = 0;
@@ -283,13 +296,29 @@ static bool menu_post_layout_callback(void* _model) {
     bool need_redraw = false;
 
     Clay_ElementId scrollable_container = MENU_ITEMS_ID(model);
-    Clay_ElementId scroll_target = MENU_ID(model->position);
-
-    if(clay_helper_scroll_to_child(scrollable_container, scroll_target, 0, 0, 15)) {
-        need_redraw = true;
+    Clay_ScrollContainerData scroll_data = Clay_GetScrollContainerData(scrollable_container);
+    Clay_ElementData box = Clay_GetElementData(scrollable_container);
+    Clay_ElementData line = Clay_GetElementData(MENU_ID(model->position));
+    if(scroll_data.found && box.found && line.found) {
+        /* Toward the selected line's frame in view. The box's padding holds the
+         * frame of the first and the last line, so this stays within the
+         * scroll Clay allows. */
+        const float offset = -scroll_data.scrollPosition->y;
+        const float frame_top = line.boundingBox.y - box.boundingBox.y + offset + MENU_SELECTOR_Y;
+        const float frame_bottom = frame_top + MENU_SELECTOR_HEIGHT;
+        float target = offset;
+        if(frame_top < offset) {
+            target = frame_top;
+        } else if(frame_bottom > offset + box.boundingBox.height) {
+            target = frame_bottom - box.boundingBox.height;
+        }
+        if(target != offset) {
+            const float step = CLAY__MAX(-MENU_SCROLL_STEP, CLAY__MIN(MENU_SCROLL_STEP, target - offset));
+            scroll_data.scrollPosition->y = -(offset + step);
+            need_redraw = true;
+        }
     }
 
-    Clay_ScrollContainerData scroll_data = Clay_GetScrollContainerData(scrollable_container);
     if(scroll_data.found) {
         const float container_height = scroll_data.scrollContainerDimensions.height;
         const float content_height = scroll_data.contentDimensions.height;
