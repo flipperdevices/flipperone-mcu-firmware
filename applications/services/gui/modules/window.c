@@ -13,7 +13,7 @@
 #define WINDOW_SCROLLBAR_X     5 // From the window's right edge, the shadow not included
 #define WINDOW_SCROLLBAR_WIDTH 3
 
-// Each window has its own IDs: one module lays out all of them
+// The frame's IDs carry the window: one module lays out every window
 #define WINDOW_ID(window, label) CLAY_IDI(label, (uint32_t)(uintptr_t)(window))
 
 static const ColorA WINDOW_BLACK = {.color = 0x00, .alpha = 0xFF};

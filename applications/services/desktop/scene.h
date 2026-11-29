@@ -24,7 +24,8 @@ View* scene_get_view(Scene* scene);
  * scene_exit() disables it. */
 View* scene_add_layer(Scene* scene);
 
-/** Register the scene's view at this priority and its layers right over it */
+/** Register the scene's view at this priority and its layers right over it:
+ * the layers take the next priorities, keep them free */
 void scene_add_to_gui(Scene* scene, Gui* gui, GuiViewPriority priority);
 
 void scene_enter(Scene* scene, void* app);
