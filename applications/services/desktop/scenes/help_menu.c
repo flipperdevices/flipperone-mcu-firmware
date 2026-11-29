@@ -1,5 +1,4 @@
 #include <assets.h>
-#include <gui/gui.h>
 #include <gui/modules/popup_menu.h>
 #include <gui/modules/text_page.h>
 #include "../scene.h"
@@ -29,12 +28,11 @@ typedef struct {
     PopupMenu* menu;
 } HelpSubmenu;
 
-/* Over the home screen, each over the one it opens from: the menu, a submenu,
- * a page. Only the one in front shows: the menu and a submenu hide while
- * something opened from them is up. */
+/* Over the home screen, each over the one it opens from: the menu in the
+ * scene's view, the submenus and the page in its layers. Only the one in front
+ * shows: the menu and a submenu hide while something opened from them is up. */
 typedef struct HelpMenuData {
     Desktop* desktop;
-    Gui* gui;
     PopupMenu* menu;
     HelpSubmenu submenus[HelpSubmenuCount];
     HelpSubmenu* open_submenu; // The page's way back, or NULL for the menu
@@ -134,7 +132,6 @@ static PopupMenu* help_menu_alloc_menu(View* view, const char* title) {
 static void help_menu_on_alloc(Scene* scene, void* context) {
     HelpMenuData* help = malloc(sizeof(HelpMenuData));
     help->desktop = context;
-    help->gui = furi_record_open(RECORD_GUI);
     scene_set_data(scene, help);
 
     View* view = scene_get_view(scene);
@@ -149,23 +146,19 @@ static void help_menu_on_alloc(Scene* scene, void* context) {
         HelpSubmenu* submenu = &help->submenus[i];
         submenu->help = help;
         submenu->section = help_sections[i];
-        submenu->view = view_alloc();
-        view_set_enabled(submenu->view, false);
+        submenu->view = scene_add_layer(scene);
         submenu->menu = help_menu_alloc_menu(submenu->view, submenu->section->title);
         popup_menu_set_callback(submenu->menu, help_menu_submenu_selected, submenu);
         for(size_t item = 0; item < submenu->section->count; item++) {
             popup_menu_add_item(submenu->menu, submenu->section->labels[item], item);
         }
-        gui_add_view(help->gui, submenu->view, DESKTOP_VIEW_PRIORITY_HELP_SUBMENU);
     }
 
-    help->page_view = view_alloc();
-    view_set_enabled(help->page_view, false);
+    help->page_view = scene_add_layer(scene);
     help->page = text_page_alloc(help->page_view);
     text_page_set_icon(help->page, &popup_menu_help_icon);
     text_page_set_key(help->page, desktop_home_tab_help.key);
     text_page_set_callback(help->page, help_menu_page_closed, help);
-    gui_add_view(help->gui, help->page_view, DESKTOP_VIEW_PRIORITY_HELP_PAGE);
 }
 
 static void help_menu_on_enter(Scene* scene, void* app) {
@@ -173,6 +166,8 @@ static void help_menu_on_enter(Scene* scene, void* app) {
     HelpMenuData* help = scene_get_data(scene);
     furi_check(help);
 
+    // From the menu: scene_exit() has disabled whatever was open in the layers
+    help->open_submenu = NULL;
     popup_menu_set_position(help->menu, HelpMenuItemQuickStart);
     popup_menu_show(help->menu, true);
 }

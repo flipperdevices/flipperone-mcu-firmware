@@ -553,19 +553,20 @@ static Desktop* desktop_alloc(void) {
     desktop->leds_menu_scene = scene_alloc(&scene_leds_menu_callbacks, desktop);
     desktop->debug_menu_scene = scene_alloc(&scene_debug_menu_callbacks, desktop);
 
-    gui_add_view(desktop->gui, scene_get_view(desktop->header_scene), GuiViewPriorityStatusBar);
+    scene_add_to_gui(desktop->header_scene, desktop->gui, GuiViewPriorityStatusBar);
 
-    gui_add_view(desktop->gui, scene_get_view(desktop->main_scene), GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->main_scene, desktop->gui, GuiViewPriorityDesktop);
 
-    gui_add_view(desktop->gui, scene_get_view(desktop->settings_menu_scene), GuiViewPriorityDesktop);
-    gui_add_view(desktop->gui, scene_get_view(desktop->display_settings_scene), GuiViewPriorityDesktop);
-    gui_add_view(desktop->gui, scene_get_view(desktop->power_settings_scene), GuiViewPriorityDesktop);
-    gui_add_view(desktop->gui, scene_get_view(desktop->testing_menu_scene), GuiViewPriorityDesktop);
-    gui_add_view(desktop->gui, scene_get_view(desktop->leds_menu_scene), GuiViewPriorityDesktop);
-    gui_add_view(desktop->gui, scene_get_view(desktop->help_menu_scene), DESKTOP_VIEW_PRIORITY_HELP_MENU);
+    scene_add_to_gui(desktop->settings_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->display_settings_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->power_settings_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->testing_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    // Over the home screen it opens from
+    scene_add_to_gui(desktop->help_menu_scene, desktop->gui, GuiViewPriorityDesktop + 1);
 
-    gui_add_view(desktop->gui, scene_get_view(desktop->debug_menu_scene), GuiViewPriorityApplication - 1);
-    gui_add_view(desktop->gui, scene_get_view(desktop->power_menu_scene), GuiViewPriorityPowerMenu);
+    scene_add_to_gui(desktop->debug_menu_scene, desktop->gui, GuiViewPriorityApplication - 1);
+    scene_add_to_gui(desktop->power_menu_scene, desktop->gui, GuiViewPriorityPowerMenu);
 
     scene_enter(desktop->main_scene, desktop);
     desktop_update_header(desktop);

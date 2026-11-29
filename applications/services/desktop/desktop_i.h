@@ -1,15 +1,8 @@
 #pragma once
 #include "desktop.h"
 #include <input/input.h>
-#include <gui/gui.h>
 
 typedef struct Desktop Desktop;
-
-/* The help menu over the home screen it opens from, and its own views over it:
- * a submenu, then a page opened from the menu or a submenu */
-#define DESKTOP_VIEW_PRIORITY_HELP_MENU    (GuiViewPriorityDesktop + 1)
-#define DESKTOP_VIEW_PRIORITY_HELP_SUBMENU (GuiViewPriorityDesktop + 2)
-#define DESKTOP_VIEW_PRIORITY_HELP_PAGE    (GuiViewPriorityDesktop + 3)
 
 #ifdef __cplusplus
 extern "C" {

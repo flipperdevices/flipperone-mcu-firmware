@@ -1,4 +1,5 @@
 #pragma once
+#include <gui/gui.h>
 #include <gui/view.h>
 
 #ifdef __cplusplus
@@ -17,6 +18,14 @@ typedef struct {
 Scene* scene_alloc(const SceneCallbacks* callbacks, void* context);
 
 View* scene_get_view(Scene* scene);
+
+/** Another view of the scene, over its view and the layers added before; for
+ * on_alloc. It starts disabled, the scene enables it while it shows, and
+ * scene_exit() disables it. */
+View* scene_add_layer(Scene* scene);
+
+/** Register the scene's view at this priority and its layers right over it */
+void scene_add_to_gui(Scene* scene, Gui* gui, GuiViewPriority priority);
 
 void scene_enter(Scene* scene, void* app);
 
