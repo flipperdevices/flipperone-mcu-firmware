@@ -8,7 +8,7 @@
 
 #define TAG "UsbMux"
 
-/* VCC5V0_DEVICE_S0 on to the HD3SS3220 answering on I2C: about 61 ms on the
+/* Up ports power on to the HD3SS3220 answering on I2C: about 61 ms on the
  * bench, the datasheet gives no such time. With a margin. */
 #define USB_MUX_POWER_UP_MS 100
 
@@ -77,10 +77,10 @@ static UsbMux* usb_mux_alloc(void) {
     // Powered for the probe only: the self check wants to know it is there.
     // Not under a running host, whose own transactions share the bus.
     if(furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainMcu) {
-        furi_bsp_expander_main_dev_s0_acquire();
+        furi_bsp_expander_up_ports_power_acquire();
         furi_delay_ms(USB_MUX_POWER_UP_MS);
         instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
-        furi_bsp_expander_main_dev_s0_release();
+        furi_bsp_expander_up_ports_power_release();
         if(instance->usb_mux_header) {
             instance->device |= UsbMuxDeviceHd3ss3220;
         } else {
