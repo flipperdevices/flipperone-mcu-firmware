@@ -10,7 +10,9 @@ typedef enum {
     TestingMenuItemKeypad,
     TestingMenuItemTouchpad,
     TestingMenuItemHaptic,
+    TestingMenuItemTouchpadV2,
     TestingMenuItemDisplay,
+    TestingMenuItemFont,
 } TestingMenuItem;
 
 typedef struct {
@@ -33,8 +35,12 @@ static void testing_menu_callback(MenuItem* item, size_t item_id, void* context)
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartTouchpadApp, scene);
     } else if(item_id == TestingMenuItemHaptic) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartHapticApp, scene);
+    } else if(item_id == TestingMenuItemTouchpadV2) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartAppById, (void*)"touchpad_test_v2");
     } else if(item_id == TestingMenuItemDisplay) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartDisplayTestApp, scene);
+    } else if(item_id == TestingMenuItemFont) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartAppById, (void*)"font_test");
     }
 }
 
@@ -52,6 +58,10 @@ static void testing_menu_on_enter(Scene* scene, void* context) {
     menu_add_item(scene_data->menu, "Keypad Test", TestingMenuItemKeypad, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "Touchpad Test", TestingMenuItemTouchpad, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "Haptic Test", TestingMenuItemHaptic, MenuItemSubTypeNone);
+    // Not in the mock: the tests that had only the debug menu
+    menu_add_item(scene_data->menu, "Touchpad Test V2", TestingMenuItemTouchpadV2, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Display Test", TestingMenuItemDisplay, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Font Test", TestingMenuItemFont, MenuItemSubTypeNone);
 }
 
 static void testing_menu_on_exit(Scene* scene, void* context) {

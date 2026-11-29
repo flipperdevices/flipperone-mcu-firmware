@@ -392,8 +392,6 @@ static bool desktop_input(InputEvent* event, void* context) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, NULL);
         } else if(event->key == desktop_home_tab_settings.key) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeEnterSettingsMenu, context);
-        } else if(event->key == InputKeySw) {
-            desktop_send_scene_event(desktop, DesktopSceneEventTypeOpenDebugMenu, NULL);
         } else {
             consumed = false;
         }

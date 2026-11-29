@@ -70,7 +70,6 @@ struct Desktop {
     Scene* cpu_recovery_menu_scene;
     Scene* testing_menu_scene;
     Scene* leds_menu_scene;
-    Scene* debug_menu_scene;
 
     FuriEventLoop* event_loop;
     DesktopApp app;
@@ -361,7 +360,7 @@ static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
 // The home screen gets the keys: no menu over it and no app in front of it
 static bool desktop_home_is_foreground(Desktop* desktop) {
     return scene_is_active(desktop->main_scene) && !scene_is_active(desktop->power_menu_scene) && !scene_is_active(desktop->help_menu_scene) &&
-           !scene_is_active(desktop->debug_menu_scene) && !desktop->app.running;
+           !desktop->app.running;
 }
 
 /* Scenes only queue their events, and keys keep coming until this thread
@@ -373,8 +372,6 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
         return message->data ? scene_is_active(desktop->power_menu_scene) : desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeToggleHelpMenu:
         return message->data ? scene_is_active(desktop->help_menu_scene) : desktop_home_is_foreground(desktop);
-    case DesktopSceneEventTypeOpenDebugMenu:
-        return desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeReturnToDesktop:
     case DesktopSceneEventTypeEnterSettingsMenu:
     case DesktopSceneEventTypeEnterDisplaySettings:
@@ -498,10 +495,6 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         scene_enter(desktop->leds_menu_scene, desktop);
         consumed = true;
         break;
-    case DesktopSceneEventTypeOpenDebugMenu:
-        scene_enter(desktop->debug_menu_scene, desktop);
-        consumed = true;
-        break;
     case DesktopSceneEventTypeStartSelfCheckApp:
         desktop_start_app_by_id(desktop, "self_check");
         consumed = true;
@@ -583,7 +576,6 @@ static Desktop* desktop_alloc(void) {
     desktop->cpu_recovery_menu_scene = scene_alloc(&scene_cpu_recovery_menu_callbacks, desktop);
     desktop->testing_menu_scene = scene_alloc(&scene_testing_menu_callbacks, desktop);
     desktop->leds_menu_scene = scene_alloc(&scene_leds_menu_callbacks, desktop);
-    desktop->debug_menu_scene = scene_alloc(&scene_debug_menu_callbacks, desktop);
 
     scene_add_to_gui(desktop->header_scene, desktop->gui, GuiViewPriorityStatusBar);
 
@@ -601,7 +593,6 @@ static Desktop* desktop_alloc(void) {
     // Over the home screen it opens from
     scene_add_to_gui(desktop->help_menu_scene, desktop->gui, GuiViewPriorityDesktop + 1);
 
-    scene_add_to_gui(desktop->debug_menu_scene, desktop->gui, GuiViewPriorityApplication - 1);
     scene_add_to_gui(desktop->power_menu_scene, desktop->gui, GuiViewPriorityPowerMenu);
 
     scene_enter(desktop->main_scene, desktop);

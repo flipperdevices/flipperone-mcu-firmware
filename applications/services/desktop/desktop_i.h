@@ -23,7 +23,6 @@ typedef enum {
     DesktopSceneEventTypeEnterTestingMenu,
     DesktopSceneEventTypeEnterLedsMenu,
 
-    DesktopSceneEventTypeOpenDebugMenu,
 
     DesktopSceneEventTypePowerUpdate,
 
