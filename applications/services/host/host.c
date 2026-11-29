@@ -5,6 +5,7 @@
 #include <power/power.h>
 #include <updater/updater.h>
 #include <pd/pd.h>
+#include <usb_mux/usb_mux.h>
 #include <furi_bsp_linux.h>
 #include <furi_bsp_expander.h>
 #include <i2c_intercom/i2c_registers.h>
@@ -492,6 +493,10 @@ static Host* host_alloc(void) {
     // raises the system interrupt.
     host_i2c_setup(instance);
     furi_record_create(RECORD_HOST, instance);
+
+    // Wait for the mux probe: powering the host resets the expander, cutting its power
+    furi_record_open(RECORD_USBMUX);
+    furi_record_close(RECORD_USBMUX);
 
     host_boot_start(instance);
 
