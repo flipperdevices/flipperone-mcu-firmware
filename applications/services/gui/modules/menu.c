@@ -7,7 +7,9 @@
 
 #define TAG "GuiMenu"
 
-#define MENU_ID(x) CLAY_SIDI(CLAY_STRING("Menu"), x)
+#define MENU_ID(x)           CLAY_SIDI(CLAY_STRING("Menu"), x)
+// Clay keeps a scroll by its container's ID: one per view, or a menu opens scrolled as the last one was
+#define MENU_ITEMS_ID(model) CLAY_IDI("MenuItems", (model)->view_id)
 
 /* The settings style from the mock, which starts at the screen's x 1: the
  * path in gray, then lines 16 pixels tall, 21 apart, gray dividers between
@@ -78,6 +80,7 @@ ARRAY_DEF(MenuItemArray, MenuItem, M_POD_OPLIST); // TODO: dict, use id as key, 
 
 typedef struct {
     char* title;
+    uint32_t view_id;
     MenuItemArray_t items;
     size_t position;
     bool help_open;
@@ -229,7 +232,7 @@ static bool menu_layout_callback(void* _model) {
             }
         }
         CLAY(
-            CLAY_ID("MenuItems"),
+            MENU_ITEMS_ID(model),
             {
                 .layout =
                     {
@@ -279,7 +282,7 @@ static bool menu_post_layout_callback(void* _model) {
 
     bool need_redraw = false;
 
-    Clay_ElementId scrollable_container = CLAY_ID("MenuItems");
+    Clay_ElementId scrollable_container = MENU_ITEMS_ID(model);
     Clay_ElementId scroll_target = MENU_ID(model->position);
 
     if(clay_helper_scroll_to_child(scrollable_container, scroll_target, 0, 0, 15)) {
@@ -426,6 +429,7 @@ Menu* menu_alloc(View* view) {
         menu->view,
         MenuViewModel * model,
         {
+            model->view_id = (uint32_t)(uintptr_t)view;
             MenuItemArray_init(model->items);
             model->selector.render = window_render_selector;
             model->scrollbar.render = window_render_scrollbar;
