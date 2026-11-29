@@ -8,7 +8,7 @@
 typedef struct Haptic Haptic;
 
 typedef enum {
-   HapticDeviceDrv2605l = (1 << 0),
+    HapticDeviceDrv2605l = (1 << 0),
 } HapticDevice;
 
 #define HAPTIC_MIN_PLAYBACK_DURATION_MS 2
@@ -37,6 +37,14 @@ bool haptic_is_device_initialized(Haptic* instance, HapticDevice* device);
 bool haptic_play_effect(Haptic* instance, Drv2605lEffect effect_index, uint32_t time_ms);
 
 /**
+ * @brief Turns the haptics on or off: while off, effects do not play and
+ * haptic_play_effect() and haptic_start() return false. Kept in NVM, on by default.
+ */
+void haptic_set_enabled(Haptic* instance, bool enabled);
+
+bool haptic_is_enabled(Haptic* instance);
+
+/**
  * @brief Starts previously played effect.
  * 
  * @param instance The Haptic instance.
@@ -51,7 +59,6 @@ bool haptic_start(Haptic* instance);
  * @return true if the effect was successfully stopped, false otherwise.
  */
 bool haptic_stop(Haptic* instance);
-
 
 /**
  * @brief Forces the haptic device to perform auto-calibration.

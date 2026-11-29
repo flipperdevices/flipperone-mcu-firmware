@@ -11,6 +11,7 @@ extern "C" {
 #define SETTINGS_LED_BACKLIGHT_TIME  "LedBacklightTime"
 
 #define SETTINGS_HAPTIC_CALIB_DATA "HapticCalibrationData"
+#define SETTINGS_HAPTIC_ENABLED    "HapticEnabled"
 
 #define SETTINGS_POWER_AUTO_OFF_TIME "PowerAutoOffTime"
 
