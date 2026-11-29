@@ -18,7 +18,7 @@ struct Haptic {
     FuriMessageQueue* message_queue;
     FuriEventLoopTimer* timer;
     HapticDevice device;
-    bool enabled; // The user's setting, kept in NVM
+    bool enabled; // The user's setting, kept in NVM: written by the service thread, read by any
 };
 
 typedef enum {
@@ -26,6 +26,7 @@ typedef enum {
     HapticMessageTypeStart,
     HapticMessageTypeStop,
     HapticMessageTypeCalibrate,
+    HapticMessageTypeSetEnabled,
 } HapticMessageType;
 
 typedef struct {
@@ -37,6 +38,7 @@ typedef struct {
             Drv2605lEffect effect_index;
             uint32_t time_ms;
         } play_effect;
+        bool enabled;
     } as;
 } HapticMessage;
 
@@ -130,11 +132,14 @@ static void haptic_message_queue_callback(FuriEventLoopObject* object, void* con
 
     switch(msg.type) {
     case HapticMessageTypePlayEffect:
+        // Queued before the haptics were turned off
+        if(!instance->enabled) break;
         haptic_start_off_timer(instance, msg.as.play_effect.time_ms);
         drv2605l_trigger_set_effect_and_play(instance->haptic_header, msg.as.play_effect.effect_index);
         result = true;
         break;
     case HapticMessageTypeStart:
+        if(!instance->enabled) break;
         haptic_start_off_timer(instance, HAPTIC_TIMEOUT_OFF_MS);
         drv2605l_trigger_go(instance->haptic_header, true);
         result = true;
@@ -147,6 +152,14 @@ static void haptic_message_queue_callback(FuriEventLoopObject* object, void* con
     case HapticMessageTypeCalibrate:
         haptic_stop_playback(instance);
         result = haptic_calibration(instance, true);
+        break;
+    case HapticMessageTypeSetEnabled:
+        __atomic_store_n(&instance->enabled, msg.as.enabled, __ATOMIC_RELAXED);
+        if(furi_hal_nvm_set_bool(SETTINGS_HAPTIC_ENABLED, msg.as.enabled) != FuriHalNvmStorageOK) {
+            FURI_LOG_E(TAG, "Failed to save %s", SETTINGS_HAPTIC_ENABLED);
+        }
+        if(!msg.as.enabled && instance->haptic_header) haptic_stop_playback(instance);
+        result = true;
         break;
     default:
         furi_crash("Invalid message type");
@@ -292,12 +305,12 @@ bool haptic_force_auto_calibrate(Haptic* instance) {
 
 void haptic_set_enabled(Haptic* instance, bool enabled) {
     furi_check(instance);
-    // A word read by any thread: the setting only, the effects go through the queue
-    __atomic_store_n(&instance->enabled, enabled, __ATOMIC_RELAXED);
-    if(furi_hal_nvm_set_bool(SETTINGS_HAPTIC_ENABLED, enabled) != FuriHalNvmStorageOK) {
-        FURI_LOG_E(TAG, "Failed to save %s", SETTINGS_HAPTIC_ENABLED);
-    }
-    if(!enabled) haptic_stop(instance);
+    HapticMessage msg = {
+        .type = HapticMessageTypeSetEnabled,
+        .lock = api_lock_alloc_locked(),
+        .as.enabled = enabled,
+    };
+    haptic_send_message(instance, &msg);
 }
 
 bool haptic_is_enabled(Haptic* instance) {
