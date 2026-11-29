@@ -7,9 +7,9 @@
 extern "C" {
 #endif
 
-/** A blocking confirmation window over the screen: a title, a few centered
- * lines, Cancel and Continue. Cancel is chosen when it opens; Left and Right
- * choose, OK answers, Back cancels. */
+/** A confirmation window over the screen, which takes every key while it is
+ * open: a title, a few centered lines, Cancel and Continue. Cancel is chosen
+ * when it opens; Left and Right choose, OK answers, Back cancels. */
 typedef struct Confirm Confirm;
 
 typedef struct {
