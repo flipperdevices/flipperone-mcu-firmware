@@ -1,8 +1,10 @@
 #include <assets.h>
 #include <gui/gui.h>
 #include <gui/modules/popup_menu.h>
+#include <gui/modules/text_page.h>
 #include "../scene.h"
 #include "../desktop_i.h"
+#include "help_pages.h"
 
 #define TAG "DesktopHelpMenu"
 
@@ -12,54 +14,171 @@ typedef enum {
     HelpMenuItemTroubleshooting,
 } HelpMenuItem;
 
+typedef enum {
+    HelpSubmenuPorts,
+    HelpSubmenuTroubleshooting,
+    HelpSubmenuCount,
+} HelpSubmenuId;
+
+struct HelpMenuData;
+
 typedef struct {
-    Desktop* desktop;
+    struct HelpMenuData* help;
+    const HelpSection* section;
+    View* view;
     PopupMenu* menu;
+} HelpSubmenu;
+
+/* Over the home screen, each over the one it opens from: the menu, a submenu,
+ * a page. Only the one in front shows: the menu and a submenu hide while
+ * something opened from them is up. */
+typedef struct HelpMenuData {
+    Desktop* desktop;
+    Gui* gui;
+    PopupMenu* menu;
+    HelpSubmenu submenus[HelpSubmenuCount];
+    HelpSubmenu* open_submenu; // The page's way back, or NULL for the menu
+    View* page_view;
+    TextPage* page;
 } HelpMenuData;
 
-static void help_menu_item_selected(size_t item_id, void* context) {
-    Desktop* desktop = context;
-    if(item_id == POPUP_MENU_EXIT_ID) {
-        desktop_send_scene_event(desktop, DesktopSceneEventTypeToggleHelpMenu, desktop);
+static const HelpSection* const help_sections[HelpSubmenuCount] = {
+    [HelpSubmenuPorts] = &help_ports,
+    [HelpSubmenuTroubleshooting] = &help_troubleshooting,
+};
+
+// The callbacks below run in the GUI thread, from the menus' and the page's input
+
+// Shown again or first by another key than Help: its tab drawn lifted
+static void help_menu_show(PopupMenu* menu) {
+    popup_menu_set_visible(menu, true);
+    popup_menu_set_key_pressed(menu, false);
+}
+
+static void help_menu_open_page(HelpMenuData* help, const TextPageContent* content) {
+    text_page_set_content(help->page, content);
+    view_set_enabled(help->page_view, true);
+    if(help->open_submenu) {
+        popup_menu_set_visible(help->open_submenu->menu, false);
     } else {
-        // TODO: the help pages
-        FURI_LOG_I(TAG, "Item %zu", item_id);
+        popup_menu_set_visible(help->menu, false);
     }
 }
 
+static void help_menu_page_closed(void* context) {
+    HelpMenuData* help = context;
+    view_set_enabled(help->page_view, false);
+    help_menu_show(help->open_submenu ? help->open_submenu->menu : help->menu);
+}
+
+static void help_menu_close_submenu(HelpMenuData* help) {
+    if(!help->open_submenu) return;
+    popup_menu_set_visible(help->open_submenu->menu, false);
+    view_set_enabled(help->open_submenu->view, false);
+    help->open_submenu = NULL;
+}
+
+static void help_menu_submenu_selected(size_t item_id, void* context) {
+    HelpSubmenu* submenu = context;
+    HelpMenuData* help = submenu->help;
+    if(item_id == POPUP_MENU_EXIT_ID) {
+        help_menu_close_submenu(help);
+        help_menu_show(help->menu);
+    } else {
+        help_menu_open_page(help, &submenu->section->pages[item_id]);
+    }
+}
+
+static void help_menu_open_submenu(HelpMenuData* help, HelpSubmenuId id) {
+    HelpSubmenu* submenu = &help->submenus[id];
+    help->open_submenu = submenu;
+    popup_menu_set_position(submenu->menu, 0);
+    help_menu_show(submenu->menu);
+    view_set_enabled(submenu->view, true);
+    popup_menu_set_visible(help->menu, false);
+}
+
+static void help_menu_item_selected(size_t item_id, void* context) {
+    HelpMenuData* help = context;
+    if(item_id == POPUP_MENU_EXIT_ID) {
+        desktop_send_scene_event(help->desktop, DesktopSceneEventTypeToggleHelpMenu, help->desktop);
+    } else if(item_id == HelpMenuItemQuickStart) {
+        help_menu_open_page(help, &help_quick_start);
+    } else if(item_id == HelpMenuItemPorts) {
+        help_menu_open_submenu(help, HelpSubmenuPorts);
+    } else if(item_id == HelpMenuItemTroubleshooting) {
+        help_menu_open_submenu(help, HelpSubmenuTroubleshooting);
+    }
+}
+
+// The menus here open over the home screen, whose keys are the tabs
+static PopupMenu* help_menu_alloc_menu(View* view, const char* title) {
+    PopupMenu* menu = popup_menu_alloc(view);
+    const DesktopHomeTab* tab = &desktop_home_tab_help;
+    popup_menu_set_softkey(menu, PopupMenuSoftkeyStyleHomeTab, tab->index, tab->label, tab->key);
+    popup_menu_set_title(menu, title);
+    popup_menu_set_icon(menu, &popup_menu_help_icon);
+    popup_menu_set_align(menu, PopupMenuAlignLeft);
+    return menu;
+}
+
 static void help_menu_on_alloc(Scene* scene, void* context) {
-    HelpMenuData* scene_data = malloc(sizeof(HelpMenuData));
-    scene_data->desktop = context;
-    scene_set_data(scene, scene_data);
+    HelpMenuData* help = malloc(sizeof(HelpMenuData));
+    help->desktop = context;
+    help->gui = furi_record_open(RECORD_GUI);
+    scene_set_data(scene, help);
 
     View* view = scene_get_view(scene);
     furi_check(view);
+    help->menu = help_menu_alloc_menu(view, "Flipper One - Help");
+    popup_menu_set_callback(help->menu, help_menu_item_selected, help);
+    popup_menu_add_item(help->menu, "Quick start", HelpMenuItemQuickStart);
+    popup_menu_add_item(help->menu, "Ports", HelpMenuItemPorts);
+    popup_menu_add_item(help->menu, "Troubleshooting", HelpMenuItemTroubleshooting);
 
-    scene_data->menu = popup_menu_alloc(view);
-    // It opens over the home screen, whose keys are the tabs
-    const DesktopHomeTab* tab = &desktop_home_tab_help;
-    popup_menu_set_softkey(scene_data->menu, PopupMenuSoftkeyStyleHomeTab, tab->index, tab->label, tab->key);
-    popup_menu_set_title(scene_data->menu, "Flipper One - Help");
-    popup_menu_set_icon(scene_data->menu, &popup_menu_help_icon);
-    popup_menu_set_align(scene_data->menu, PopupMenuAlignLeft);
-    popup_menu_set_callback(scene_data->menu, help_menu_item_selected, scene_data->desktop);
-    popup_menu_add_item(scene_data->menu, "TBD Quick start", HelpMenuItemQuickStart);
-    popup_menu_add_item(scene_data->menu, "TBD Ports", HelpMenuItemPorts);
-    popup_menu_add_item(scene_data->menu, "TBD Troubleshooting", HelpMenuItemTroubleshooting);
+    for(size_t i = 0; i < HelpSubmenuCount; i++) {
+        HelpSubmenu* submenu = &help->submenus[i];
+        submenu->help = help;
+        submenu->section = help_sections[i];
+        submenu->view = view_alloc();
+        view_set_enabled(submenu->view, false);
+        submenu->menu = help_menu_alloc_menu(submenu->view, submenu->section->title);
+        popup_menu_set_callback(submenu->menu, help_menu_submenu_selected, submenu);
+        for(size_t item = 0; item < submenu->section->count; item++) {
+            popup_menu_add_item(submenu->menu, submenu->section->labels[item], item);
+        }
+        gui_add_view(help->gui, submenu->view, GuiViewPriorityDesktop + 2);
+    }
+
+    help->page_view = view_alloc();
+    view_set_enabled(help->page_view, false);
+    help->page = text_page_alloc(help->page_view);
+    text_page_set_icon(help->page, &popup_menu_help_icon);
+    text_page_set_callback(help->page, help_menu_page_closed, help);
+    gui_add_view(help->gui, help->page_view, GuiViewPriorityDesktop + 3);
 }
 
 static void help_menu_on_enter(Scene* scene, void* app) {
     UNUSED(app);
-    HelpMenuData* scene_data = scene_get_data(scene);
-    furi_check(scene_data);
+    HelpMenuData* help = scene_get_data(scene);
+    furi_check(help);
 
-    popup_menu_set_position(scene_data->menu, HelpMenuItemQuickStart);
-    popup_menu_set_visible(scene_data->menu, true);
+    popup_menu_set_position(help->menu, HelpMenuItemQuickStart);
+    popup_menu_set_visible(help->menu, true);
+}
+
+static void help_menu_on_exit(Scene* scene, void* app) {
+    UNUSED(app);
+    HelpMenuData* help = scene_get_data(scene);
+    furi_check(help);
+
+    view_set_enabled(help->page_view, false);
+    help_menu_close_submenu(help);
 }
 
 const SceneCallbacks scene_help_menu_callbacks = {
     .on_alloc = help_menu_on_alloc,
     .on_enter = help_menu_on_enter,
-    .on_exit = NULL,
+    .on_exit = help_menu_on_exit,
     .on_event = NULL,
 };
