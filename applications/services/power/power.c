@@ -47,6 +47,7 @@ struct Power {
     uint32_t auto_off_time_s; // 0: never
     bool auto_off_held;
     uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
+    uint32_t auto_off_expiry; // The same tick unmarked, for the power thread only
 
     // Read once at start: the gauge shares its bus with a running host
     bool battery_charge_known;
@@ -332,8 +333,9 @@ static void power_auto_off_restart(Power* instance) {
     if(instance->auto_off_time_s && !instance->auto_off_held) {
         const uint32_t timeout = furi_ms_to_ticks(instance->auto_off_time_s * 1000);
         furi_event_loop_timer_start(instance->auto_off_timer, timeout);
+        instance->auto_off_expiry = furi_get_tick() + timeout;
         // 0 means not counting down
-        deadline = (furi_get_tick() + timeout) | 1;
+        deadline = instance->auto_off_expiry | 1;
     } else {
         furi_event_loop_timer_stop(instance->auto_off_timer);
     }
@@ -351,6 +353,8 @@ static bool power_off_impl(Power* instance) {
 
 static void power_auto_off_timer_callback(void* context) {
     Power* instance = context;
+    // A restart queued in the same event loop pass does not stop the old expiry from firing
+    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) return;
     FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
     power_off_impl(instance);
     // Still here when external power keeps the system up: no countdown until the next key press or touch
