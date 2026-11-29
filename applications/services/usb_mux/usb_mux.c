@@ -4,8 +4,13 @@
 #include <furi_hal_i2c_config.h>
 #include <furi_hal_resources.h>
 #include <api_lock.h>
+#include <furi_bsp_expander.h>
 
 #define TAG "UsbMux"
+
+/* VCC5V0_DEVICE_S0 on to the HD3SS3220 answering on I2C: about 61 ms on the
+ * bench, the datasheet gives no such time. With a margin. */
+#define USB_MUX_POWER_UP_MS 100
 
 #define USB_MUX_MAX_MESSAGES (8)
 
@@ -69,12 +74,20 @@ static UsbMux* usb_mux_alloc(void) {
     instance->event_loop = furi_event_loop_alloc();
     instance->message_queue = furi_message_queue_alloc(USB_MUX_MAX_MESSAGES, sizeof(UsbMuxMessage));
 
-    // TODO: control of the device's power supply
-    instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
-    if(instance->usb_mux_header) {
-        instance->device |= UsbMuxDeviceHd3ss3220;
+    // Powered for the probe only: the self check wants to know it is there.
+    // Not under a running host, whose own transactions share the bus.
+    if(furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainMcu) {
+        furi_bsp_expander_main_dev_s0_acquire();
+        furi_delay_ms(USB_MUX_POWER_UP_MS);
+        instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
+        furi_bsp_expander_main_dev_s0_release();
+        if(instance->usb_mux_header) {
+            instance->device |= UsbMuxDeviceHd3ss3220;
+        } else {
+            FURI_LOG_E(TAG, "Failed to initialize HD3SS3220");
+        }
     } else {
-        FURI_LOG_E(TAG, "Failed to initialize HD3SS3220");
+        FURI_LOG_I(TAG, "Host is powered: HD3SS3220 not probed");
     }
 
     if(instance->usb_mux_header) {

@@ -313,6 +313,13 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
 }
 
+// On this board the rail stays on from init: the I2C erratum needs it
+void furi_bsp_expander_main_dev_s0_acquire(void) {
+}
+
+void furi_bsp_expander_main_dev_s0_release(void) {
+}
+
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void) {
     furi_check(expander_main != NULL);
     if(expander_main->handle) {

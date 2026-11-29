@@ -23,6 +23,7 @@ typedef struct {
     FuriThreadId thread_id;
     InputExpMain input_mask_old;
     FuriBspControlExpanderMain control_state;
+    uint8_t dev_s0_holds;
 
     ExpanderCallbackStorage gpio_5v0_flt;
     ExpanderCallbackStorage gpio_3v3_flt;
@@ -145,6 +146,7 @@ static void furi_bsp_expander_main_init(void) {
     furi_check(expander_main == NULL);
 
     expander_main = malloc(sizeof(ExpanderMain));
+    expander_main->dev_s0_holds = 0;
     expander_main->handle_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     expander_main->handle = pcal6416_init(&furi_hal_i2c_handle_main, &gpio_main_board_reset, &gpio_main_expander_int, PCAL6416_ADDRESS_A0);
 
@@ -170,6 +172,18 @@ static void furi_bsp_expander_main_init(void) {
     }
 }
 
+// Under the handle mutex: VCC5V0_DEVICE_S0 as its holds want it, while the MCU controls the expander
+static void furi_bsp_expander_main_apply_dev_s0(void) {
+    if(expander_main->control_state != FuriBspControlExpanderMainMcu) return;
+    uint16_t output = pcal6416_read_input(expander_main->handle) & OutputExpMainMask;
+    if(expander_main->dev_s0_holds) {
+        output |= OutputExpMainVcc5v0DevS0En;
+    } else {
+        output &= ~OutputExpMainVcc5v0DevS0En;
+    }
+    pcal6416_write_output(expander_main->handle, output);
+}
+
 void furi_bsp_main_reset(void) {
     furi_check(expander_main != NULL);
     bool cpu_released = false;
@@ -191,6 +205,7 @@ void furi_bsp_main_reset(void) {
             furi_bsp_show_error_message_main_expander();
         } else {
             expander_main->input_mask_old = ~pcal6416_read_input(expander_main->handle) & InputExpMainInputMask;
+            furi_bsp_expander_main_apply_dev_s0();
         }
     } else {
         furi_bsp_show_error_message_main_expander();
@@ -301,6 +316,7 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
             if(control == FuriBspControlExpanderMainMcu) {
                 pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
                 expander_main->control_state = FuriBspControlExpanderMainMcu;
+                furi_bsp_expander_main_apply_dev_s0();
             } else {
                 pcal6416_set_input_callback(expander_main->handle, NULL, NULL);
                 expander_main->control_state = FuriBspControlExpanderMainCpu;
@@ -309,6 +325,22 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
     } else {
         furi_bsp_show_error_message_main_expander();
     }
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+}
+
+void furi_bsp_expander_main_dev_s0_acquire(void) {
+    furi_check(expander_main != NULL);
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    furi_check(expander_main->dev_s0_holds < UINT8_MAX);
+    if(expander_main->handle && expander_main->dev_s0_holds++ == 0) furi_bsp_expander_main_apply_dev_s0();
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+}
+
+void furi_bsp_expander_main_dev_s0_release(void) {
+    furi_check(expander_main != NULL);
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    furi_check(expander_main->dev_s0_holds > 0);
+    if(expander_main->handle && --expander_main->dev_s0_holds == 0) furi_bsp_expander_main_apply_dev_s0();
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
 }
 

@@ -73,6 +73,14 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control);
  */
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void);
 
+/** Hold VCC5V0_DEVICE_S0 on: it is on while anyone holds it. While the CPU
+ * controls the main expander the MCU leaves its outputs alone, and the holds
+ * apply once the MCU has control again. */
+void furi_bsp_expander_main_dev_s0_acquire(void);
+
+/** Release a hold taken with furi_bsp_expander_main_dev_s0_acquire() */
+void furi_bsp_expander_main_dev_s0_release(void);
+
 /** Attach callbacks for main expander input events
  * @param callback - function to call on GPIO 5V0 fault events
  * @param context - context to pass to the callback
