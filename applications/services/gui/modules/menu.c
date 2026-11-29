@@ -7,9 +7,7 @@
 
 #define TAG "GuiMenu"
 
-#define MENU_ID(x)           CLAY_SIDI(CLAY_STRING("Menu"), x)
-// Clay keeps a scroll by its container's ID: one per view, or a menu opens scrolled as the last one was
-#define MENU_ITEMS_ID(model) CLAY_IDI("MenuItems", (model)->view_id)
+#define MENU_ID(x) CLAY_SIDI(CLAY_STRING("Menu"), x)
 
 /* The settings style from the mock, which starts at the screen's x 1: the
  * path in gray, then lines 16 pixels tall, 21 apart, gray dividers between
@@ -44,6 +42,7 @@
 #define MENU_BOX_RIGHT  (MENU_SELECTOR_WIDTH + MENU_SELECTOR_X - MENU_LINE_WIDTH)
 #define MENU_BOX_TOP    (-MENU_SELECTOR_Y)
 #define MENU_BOX_BOTTOM (MENU_SELECTOR_HEIGHT + MENU_SELECTOR_Y - MENU_LINE_HEIGHT)
+#define MENU_BOX_HEIGHT (MENU_LIST_HEIGHT + MENU_BOX_TOP)
 
 /* The help of a line: a key at the bottom while the line is selected, and a
  * window over the menu while it is open, as the mock places them */
@@ -90,13 +89,17 @@ ARRAY_DEF(MenuItemArray, MenuItem, M_POD_OPLIST); // TODO: dict, use id as key, 
 
 typedef struct {
     char* title;
-    uint32_t view_id;
     MenuItemArray_t items;
     size_t position;
     bool help_open;
 
-    // What the scrollbar shows, written after a layout and read by the next one's render
-    bool show_scrollbar;
+    /* The list's scroll is the menu's own, not Clay's: Clay finds a scroll by
+     * its element's slot in the frame, which every menu's list takes, so a
+     * menu would open scrolled as the one before it */
+    int32_t scroll_y; // Pixels of the list above the box
+    bool scroll_jump; // To the selected line at once: the menu opened or was set
+
+    // What the scrollbar shows, written by the layout for its render
     WindowScroll scroll;
     ClayCustomElement selector;
     ClayCustomElement scrollbar;
@@ -227,9 +230,33 @@ static void menu_draw_help(MenuItem* item, Window* window) {
     window_layout_end();
 }
 
+// The lines are all as tall, so the list's content is known without a layout
+static int32_t menu_content_height(MenuViewModel* model) {
+    const int32_t count = MenuItemArray_size(model->items);
+    return MENU_BOX_TOP + count * (MENU_LINE_HEIGHT + MENU_LINE_GAP) - MENU_LINE_GAP + MENU_BOX_BOTTOM;
+}
+
+// The scroll that shows the selected line's frame whole; the box's padding holds
+// the frame of the first and the last line, so it is never out of the list
+static int32_t menu_scroll_target(MenuViewModel* model) {
+    const int32_t frame_top = MENU_BOX_TOP + (int32_t)model->position * (MENU_LINE_HEIGHT + MENU_LINE_GAP) + MENU_SELECTOR_Y;
+    const int32_t frame_bottom = frame_top + MENU_SELECTOR_HEIGHT;
+    if(frame_top < model->scroll_y) return frame_top;
+    if(frame_bottom > model->scroll_y + MENU_BOX_HEIGHT) return frame_bottom - MENU_BOX_HEIGHT;
+    return model->scroll_y;
+}
+
 static bool menu_layout_callback(void* _model) {
     MenuViewModel* model = _model;
     furi_assert(model);
+
+    if(model->scroll_jump) {
+        model->scroll_y = menu_scroll_target(model);
+        model->scroll_jump = false;
+    }
+    const int32_t content_height = menu_content_height(model);
+    const bool show_scrollbar = content_height > MENU_BOX_HEIGHT;
+    model->scroll = (WindowScroll){.first = model->scroll_y, .visible = MENU_BOX_HEIGHT, .total = content_height};
 
     CLAY(
         CLAY_APP_ID("Root"),
@@ -243,18 +270,16 @@ static bool menu_layout_callback(void* _model) {
             }
         }
         CLAY(
-            MENU_ITEMS_ID(model),
+            CLAY_ID("MenuItems"),
             {
                 .layout =
                     {
                         .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                        .sizing =
-                            {.width = CLAY_SIZING_FIXED(MENU_BOX_LEFT + MENU_LINE_WIDTH + MENU_BOX_RIGHT),
-                             .height = CLAY_SIZING_FIXED(MENU_LIST_HEIGHT + MENU_BOX_TOP)},
+                        .sizing = {.width = CLAY_SIZING_FIXED(MENU_BOX_LEFT + MENU_LINE_WIDTH + MENU_BOX_RIGHT), .height = CLAY_SIZING_FIXED(MENU_BOX_HEIGHT)},
                         .padding = {.left = MENU_BOX_LEFT, .right = MENU_BOX_RIGHT, .top = MENU_BOX_TOP, .bottom = MENU_BOX_BOTTOM},
                     },
                 .floating = {.offset = {MENU_LINE_X - MENU_BOX_LEFT, MENU_LIST_Y - MENU_BOX_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT},
-                .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()},
+                .clip = {.vertical = true, .childOffset = {0, -model->scroll_y}},
             }) {
             size_t line_index = 0;
             MenuItemArray_it_t it;
@@ -275,7 +300,7 @@ static bool menu_layout_callback(void* _model) {
                 }){};
             if(model->help_open) menu_draw_help(selected, &model->help_window);
         }
-        if(model->show_scrollbar) {
+        if(show_scrollbar) {
             CLAY(
                 CLAY_ID("Scrollbar"),
                 {
@@ -289,52 +314,15 @@ static bool menu_layout_callback(void* _model) {
     return false;
 }
 
+// A step a frame toward the selected line
 static bool menu_post_layout_callback(void* _model) {
     MenuViewModel* model = _model;
     furi_check(model);
 
-    bool need_redraw = false;
-
-    Clay_ElementId scrollable_container = MENU_ITEMS_ID(model);
-    Clay_ScrollContainerData scroll_data = Clay_GetScrollContainerData(scrollable_container);
-    Clay_ElementData box = Clay_GetElementData(scrollable_container);
-    Clay_ElementData line = Clay_GetElementData(MENU_ID(model->position));
-    if(scroll_data.found && box.found && line.found) {
-        /* Toward the selected line's frame in view. The box's padding holds the
-         * frame of the first and the last line, so this stays within the
-         * scroll Clay allows. */
-        const float offset = -scroll_data.scrollPosition->y;
-        const float frame_top = line.boundingBox.y - box.boundingBox.y + offset + MENU_SELECTOR_Y;
-        const float frame_bottom = frame_top + MENU_SELECTOR_HEIGHT;
-        float target = offset;
-        if(frame_top < offset) {
-            target = frame_top;
-        } else if(frame_bottom > offset + box.boundingBox.height) {
-            target = frame_bottom - box.boundingBox.height;
-        }
-        if(target != offset) {
-            const float step = CLAY__MAX(-MENU_SCROLL_STEP, CLAY__MIN(MENU_SCROLL_STEP, target - offset));
-            scroll_data.scrollPosition->y = -(offset + step);
-            need_redraw = true;
-        }
-    }
-
-    if(scroll_data.found) {
-        const float container_height = scroll_data.scrollContainerDimensions.height;
-        const float content_height = scroll_data.contentDimensions.height;
-        const bool show = content_height > container_height;
-        if(show != model->show_scrollbar) need_redraw = true;
-        model->show_scrollbar = show;
-        if(show) {
-            model->scroll = (WindowScroll){
-                .first = (size_t)(-scroll_data.scrollPosition->y),
-                .visible = (size_t)container_height,
-                .total = (size_t)content_height,
-            };
-        }
-    }
-
-    return need_redraw;
+    const int32_t target = menu_scroll_target(model);
+    if(target == model->scroll_y) return false;
+    model->scroll_y += CLAY__MAX(-MENU_SCROLL_STEP, CLAY__MIN(MENU_SCROLL_STEP, target - model->scroll_y));
+    return true;
 }
 
 static void menu_process_up_down(Menu* menu, int8_t delta) {
@@ -458,7 +446,7 @@ Menu* menu_alloc(View* view) {
         menu->view,
         MenuViewModel * model,
         {
-            model->view_id = (uint32_t)(uintptr_t)view;
+            model->scroll_jump = true;
             MenuItemArray_init(model->items);
             model->selector.render = window_render_selector;
             model->scrollbar.render = window_render_scrollbar;
@@ -528,6 +516,7 @@ void menu_set_position(Menu* menu, size_t item_id) {
                 MenuItem* item = MenuItemArray_ref(it);
                 if(item->id == item_id) {
                     model->position = position;
+                    model->scroll_jump = true;
                     break;
                 }
                 position++;
