@@ -7,7 +7,6 @@
 
 typedef enum {
     CpuRecoveryMenuItemStartRecovery = 0,
-    CpuRecoveryMenuItemMaskrom,
 } CpuRecoveryMenuItem;
 
 typedef struct {
@@ -47,9 +46,6 @@ static void cpu_recovery_menu_callback(MenuItem* item, size_t item_id, void* con
     if(item == NULL) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSystemMenu, scene);
     } else if(item_id == CpuRecoveryMenuItemStartRecovery) {
-        // TODO: boot the recovery image
-        FURI_LOG_I(TAG, "Start Recovery");
-    } else if(item_id == CpuRecoveryMenuItemMaskrom) {
         confirm_set_content(scene_data->confirm, &cpu_recovery_menu_confirm_content);
         view_set_enabled(scene_data->confirm_view, true);
     }
@@ -75,7 +71,6 @@ static void cpu_recovery_menu_on_enter(Scene* scene, void* context) {
     menu_set_title(scene_data->menu, "> Settings > System > CPU Recovery");
 
     menu_add_item(scene_data->menu, "Start Recovery", CpuRecoveryMenuItemStartRecovery, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "MaskROM Mode", CpuRecoveryMenuItemMaskrom, MenuItemSubTypeNone);
 }
 
 static void cpu_recovery_menu_on_exit(Scene* scene, void* context) {
