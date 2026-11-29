@@ -62,8 +62,9 @@ static void help_menu_close_submenu(HelpMenuData* help) {
     help->open_submenu = NULL;
 }
 
-/* Everything closes here at once, before the scene exits in the desktop thread:
- * a key pressed in between finds no menu or page to open more from */
+/* The only way out of the scene. Everything closes here at once, before the
+ * scene exits in the desktop thread: a key pressed in between finds no menu or
+ * page to open more from. */
 static void help_menu_close(HelpMenuData* help) {
     view_set_enabled(help->page_view, false);
     help_menu_close_submenu(help);
@@ -176,18 +177,9 @@ static void help_menu_on_enter(Scene* scene, void* app) {
     popup_menu_show(help->menu, true);
 }
 
-static void help_menu_on_exit(Scene* scene, void* app) {
-    UNUSED(app);
-    HelpMenuData* help = scene_get_data(scene);
-    furi_check(help);
-
-    view_set_enabled(help->page_view, false);
-    help_menu_close_submenu(help);
-}
-
 const SceneCallbacks scene_help_menu_callbacks = {
     .on_alloc = help_menu_on_alloc,
     .on_enter = help_menu_on_enter,
-    .on_exit = help_menu_on_exit,
+    .on_exit = NULL,
     .on_event = NULL,
 };

@@ -167,7 +167,7 @@ static void text_page_text(const char* text, size_t length, uint16_t font) {
     CLAY_TEXT(((Clay_String){.length = length, .chars = text}), CLAY_TEXT_CONFIG({.fontId = font, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
 }
 
-// An image in the line's flow, raised by its offset
+// An image in the line's flow, moved by its offset
 static void text_page_inline_image(size_t row, size_t index, const TextPageSpan* span) {
     CLAY(
         CLAY_SIDI(CLAY_STRING("TextPageSpan"), row * TEXT_PAGE_MAX_SPANS + index),

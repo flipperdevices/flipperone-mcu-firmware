@@ -14,7 +14,7 @@ extern "C" {
  * Down or a swipe on the touchpad. At most 48 rows, the wrapped lines counted. */
 typedef struct TextPage TextPage;
 
-/** A piece of a line: text, or an image raised by image_y over the line's top */
+/** A piece of a line: text, or an image offset by image_y from the line's top, a negative one raises it */
 typedef struct {
     const char* text;
     const Image* image;
