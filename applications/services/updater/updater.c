@@ -415,11 +415,12 @@ static void updater_write_block_done(Updater* updater, const UpdaterMessage* msg
     }
 }
 
-// Once an update has started, the other slot holds a part of the new image or
-// all of it, aborted or not, never the previous one
+// The previous image is the bought one in the other slot: an update started in
+// this boot leaves a part of the new image there or all of it, and one written
+// before stays pending, which a normal boot does not start
 static bool updater_rollback_allowed(Updater* updater) {
     if(!updater->update_supported || updater->other_slot_rewritten) return false;
-    return furi_hal_flash_fw_partition_is_valid(updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
+    return furi_hal_flash_fw_partition_is_bought(updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
 }
 
 // In the updater thread, so no update starts between the check and the reset
@@ -645,6 +646,8 @@ bool updater_can_rollback(Updater* updater) {
 
 bool updater_rollback(Updater* updater) {
     furi_check(updater);
+    // Refused at once: an update erasing the slot keeps the queue busy for long
+    if(!updater_rollback_allowed(updater)) return false;
     bool result = false;
     const UpdaterMessage msg = {
         .type = UpdaterMessageRollback,

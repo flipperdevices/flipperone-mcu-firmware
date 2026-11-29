@@ -93,8 +93,8 @@ bool updater_has_staged_image(Updater* updater);
 void updater_activate(Updater* updater);
 
 /**
- * @brief Whether the other slot holds the previous image: valid, and no update
- *        has rewritten it since this boot.
+ * @brief Whether the other slot holds the previous image: bought, so a normal
+ *        boot starts it, and not rewritten by an update since this boot.
  *
  * @param updater Updater instance.
  * @return true if updater_rollback() would go back to it now.

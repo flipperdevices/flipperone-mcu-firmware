@@ -111,6 +111,19 @@ bool furi_hal_flash_fw_partition_is_valid(FlashPartitionId partition_id) {
     return (picobin_ptr != NULL);
 }
 
+bool furi_hal_flash_fw_partition_is_bought(FlashPartitionId partition_id) {
+    size_t part_base;
+    if(!furi_hal_flash_get_partition_info(partition_id, &part_base, NULL)) return false;
+
+    uint8_t* picobin_ptr = find_picobin_block(furi_hal_flash_get_read_ptr(part_base), 4096 - PICOBIN_MAX_BLOCK_SIZE);
+    if(!picobin_ptr) return false;
+    uint8_t* image_type_ptr = find_picobin_item(picobin_ptr, PICOBIN_MAX_BLOCK_SIZE, PICOBIN_BLOCK_ITEM_1BS_IMAGE_TYPE, NULL);
+    if(!image_type_ptr) return false;
+    // The buy clears the flag in flash
+    const uint16_t image_type = *(uint16_t*)&image_type_ptr[2];
+    return (image_type & PICOBIN_IMAGE_TYPE_EXE_TBYB_BITS) == 0;
+}
+
 bool furi_hal_flash_fw_partition_invalidate(FlashPartitionId partition_id) {
     size_t part_base;
     bool ret = furi_hal_flash_get_partition_info(partition_id, &part_base, NULL);
