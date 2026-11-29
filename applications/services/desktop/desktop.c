@@ -65,6 +65,7 @@ struct Desktop {
     Scene* display_settings_scene;
     Scene* power_settings_scene;
     Scene* system_menu_scene;
+    Scene* about_scene;
     Scene* cpu_recovery_menu_scene;
     Scene* testing_menu_scene;
     Scene* leds_menu_scene;
@@ -378,6 +379,7 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     case DesktopSceneEventTypeEnterDisplaySettings:
     case DesktopSceneEventTypeEnterPowerSettings:
     case DesktopSceneEventTypeEnterSystemMenu:
+    case DesktopSceneEventTypeEnterAbout:
     case DesktopSceneEventTypeEnterCpuRecovery:
     case DesktopSceneEventTypeEnterTestingMenu:
     case DesktopSceneEventTypeEnterLedsMenu:
@@ -467,6 +469,11 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     case DesktopSceneEventTypeEnterSystemMenu:
         if(message.data) scene_exit(message.data, desktop);
         scene_enter(desktop->system_menu_scene, desktop);
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeEnterAbout:
+        if(message.data) scene_exit(message.data, desktop);
+        scene_enter(desktop->about_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterCpuRecovery:
@@ -564,6 +571,7 @@ static Desktop* desktop_alloc(void) {
     desktop->display_settings_scene = scene_alloc(&scene_display_settings_callbacks, desktop);
     desktop->power_settings_scene = scene_alloc(&scene_power_settings_callbacks, desktop);
     desktop->system_menu_scene = scene_alloc(&scene_system_menu_callbacks, desktop);
+    desktop->about_scene = scene_alloc(&scene_about_callbacks, desktop);
     desktop->cpu_recovery_menu_scene = scene_alloc(&scene_cpu_recovery_menu_callbacks, desktop);
     desktop->testing_menu_scene = scene_alloc(&scene_testing_menu_callbacks, desktop);
     desktop->leds_menu_scene = scene_alloc(&scene_leds_menu_callbacks, desktop);
@@ -577,6 +585,7 @@ static Desktop* desktop_alloc(void) {
     scene_add_to_gui(desktop->display_settings_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->power_settings_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->system_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->about_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->cpu_recovery_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->testing_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);

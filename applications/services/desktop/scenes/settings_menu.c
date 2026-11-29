@@ -36,8 +36,7 @@ static void settings_menu_item_callback(MenuItem* item, size_t item_id, void* co
     } else if(item_id == SettingsMenuItemSystem) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSystemMenu, scene);
     } else if(item_id == SettingsMenuItemAbout) {
-        // TODO: the About pages
-        FURI_LOG_I(TAG, "About");
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterAbout, scene);
     }
 }
 
