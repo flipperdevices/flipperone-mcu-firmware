@@ -86,7 +86,7 @@ static void system_menu_callback(MenuItem* item, size_t item_id, void* context) 
     } else if(item_id == SystemMenuItemSelfCheck) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartSelfCheckApp, scene);
     } else if(item_id == SystemMenuItemCpuRecovery) {
-        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterCpuRecovery, scene);
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterCpuRecoveryMenu, scene);
     } else if(item_id == SystemMenuItemMcuRecovery || item_id == SystemMenuItemMcuRollback) {
         scene_data->confirming = item_id;
         confirm_set_content(scene_data->confirm, item_id == SystemMenuItemMcuRecovery ? &mcu_recovery_content : &mcu_rollback_content);

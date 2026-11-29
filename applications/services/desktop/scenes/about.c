@@ -174,7 +174,7 @@ static void about_on_alloc(Scene* scene, void* context) {
         AboutModel * model,
         {
             model->number = furi_string_alloc();
-            model->name = furi_string_alloc_set(furi_hal_version_get_name_ptr() ? furi_hal_version_get_name_ptr() : "Unknown");
+            model->name = furi_string_alloc_set(furi_hal_version_get_name_ptr());
             model->serial = furi_string_alloc();
             furi_hal_version_get_uid_str(model->serial);
             if(furi_hal_version_is_otp_valid(FuriHalOtpBlock1)) {

@@ -84,7 +84,7 @@ void furi_hal_power_reboot_to_partition(uint32_t partition_storage_offset) {
 
 void furi_hal_power_enter_bootsel(void) {
     // The display keeps the last frame through the bootloader: hold it in
-    // reset, which blanks it; the reboot releases the pin
+    // reset, which blanks it, until the next firmware starts it again
     furi_hal_gpio_init_simple(&gpio_display_reset, GpioModeOutputOpenDrain);
     furi_hal_gpio_write_open_drain(&gpio_display_reset, false);
     furi_delay_us(100);

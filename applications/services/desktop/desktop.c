@@ -378,8 +378,8 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     case DesktopSceneEventTypeEnterPowerSettings:
     case DesktopSceneEventTypeEnterSystemMenu:
     case DesktopSceneEventTypeEnterAbout:
-    case DesktopSceneEventTypeEnterHapticsLeds:
-    case DesktopSceneEventTypeEnterCpuRecovery:
+    case DesktopSceneEventTypeEnterHapticsLedsMenu:
+    case DesktopSceneEventTypeEnterCpuRecoveryMenu:
     case DesktopSceneEventTypeEnterTestingMenu:
     case DesktopSceneEventTypeEnterLedsMenu:
         // Their data is the scene they leave
@@ -488,7 +488,7 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         scene_enter(desktop->system_menu_scene, desktop);
         consumed = true;
         break;
-    case DesktopSceneEventTypeEnterHapticsLeds:
+    case DesktopSceneEventTypeEnterHapticsLedsMenu:
         if(message.data) scene_exit(message.data, desktop);
         scene_enter(desktop->haptics_leds_menu_scene, desktop);
         consumed = true;
@@ -498,7 +498,7 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         scene_enter(desktop->about_scene, desktop);
         consumed = true;
         break;
-    case DesktopSceneEventTypeEnterCpuRecovery:
+    case DesktopSceneEventTypeEnterCpuRecoveryMenu:
         if(message.data) scene_exit(message.data, desktop);
         scene_enter(desktop->cpu_recovery_menu_scene, desktop);
         consumed = true;

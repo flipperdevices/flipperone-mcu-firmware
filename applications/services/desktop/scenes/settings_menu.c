@@ -31,7 +31,7 @@ static void settings_menu_item_callback(MenuItem* item, size_t item_id, void* co
     } else if(item_id == SettingsMenuItemPower) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterPowerSettings, scene);
     } else if(item_id == SettingsMenuItemHapticsLeds) {
-        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterHapticsLeds, scene);
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterHapticsLedsMenu, scene);
     } else if(item_id == SettingsMenuItemSystem) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSystemMenu, scene);
     } else if(item_id == SettingsMenuItemAbout) {

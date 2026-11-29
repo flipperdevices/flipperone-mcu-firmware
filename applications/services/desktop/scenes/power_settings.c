@@ -31,12 +31,12 @@ typedef struct {
 } PowerSettingsData;
 
 static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* context) {
+    UNUSED(item_id);
     furi_check(context);
     Scene* scene = context;
     PowerSettingsData* scene_data = scene_get_data(scene);
 
     if(item == NULL) {
-        FURI_LOG_I(TAG, "Exit");
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSettingsMenu, scene);
     }
 }
