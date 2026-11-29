@@ -174,12 +174,6 @@ static void gui_redraw(Gui* gui) {
         furi_event_loop_timer_stop(gui->animation_timer);
     } else {
         Clay_ResetMeasureTextCache();
-        /* Clay keeps a scroll per container and Clay_GetScrollOffset() finds
-         * it by the element's slot in the frame. This drops the scrolls of
-         * containers gone from the screen, a frame or two late, so a stale one
-         * is not found for another container for long; and keeps the rest
-         * within their content. */
-        Clay_UpdateScrollContainers(false, (Clay_Vector2){0, 0}, 0);
         Clay_BeginLayout();
 
         ViewHandleArray_it_t it;
