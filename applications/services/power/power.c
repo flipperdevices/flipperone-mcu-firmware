@@ -340,10 +340,19 @@ static void power_auto_off_restart(Power* instance) {
     __atomic_store_n(&instance->auto_off_deadline, deadline, __ATOMIC_RELAXED);
 }
 
+// Ship mode: only the power button brings the device back
+static bool power_off_impl(Power* instance) {
+    if(!instance->bq2579x_header) {
+        FURI_LOG_E(TAG, "No charger: cannot power off");
+        return false;
+    }
+    return bq2579x_set_power_switch(instance->bq2579x_header, Bq2579xPowerShipMode) == Bq2579xStatusOk;
+}
+
 static void power_auto_off_timer_callback(void* context) {
     Power* instance = context;
     FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
-    if(instance->bq2579x_header) bq2579x_set_power_switch(instance->bq2579x_header, Bq2579xPowerShipMode);
+    power_off_impl(instance);
     // Still here when external power keeps the system up: no countdown until the next key press or touch
     __atomic_store_n(&instance->auto_off_deadline, 0, __ATOMIC_RELAXED);
 }
@@ -370,6 +379,7 @@ static void power_auto_off_input_callback(const void* value, void* context) {
     furi_event_loop_set_custom_event(instance->event_loop, PowerEventTypeActivity);
 }
 
+API_WRAPPER(power_off_impl, bool, Power*);
 API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
 API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
 
@@ -971,4 +981,11 @@ bool power_get_battery_charge(Power* instance, uint8_t* percent) {
     // Both written before the record exists, never after
     if(instance->battery_charge_known) *percent = instance->battery_charge;
     return instance->battery_charge_known;
+}
+
+bool power_off(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_off_impl, instance, result);
+    return result;
 }

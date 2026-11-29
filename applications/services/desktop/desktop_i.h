@@ -48,8 +48,6 @@ extern const DesktopHomeTab desktop_home_tab_help;
 extern const DesktopHomeTab desktop_home_tab_power;
 extern const DesktopHomeTab desktop_home_tab_settings;
 
-void desktop_power_off(void);
-
 #ifdef __cplusplus
 }
 #endif
