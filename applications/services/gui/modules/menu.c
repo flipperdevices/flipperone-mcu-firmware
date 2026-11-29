@@ -171,7 +171,8 @@ static void menu_draw_divider(size_t line_index) {
             {
                 .backgroundColor = COLOR_DIVIDER,
                 .layout = {.sizing = {.width = CLAY_SIZING_FIXED(MENU_LIST_WIDTH), .height = CLAY_SIZING_FIXED(1)}},
-                .floating = {.offset = {-1, MENU_DIVIDER_Y}, .attachTo = CLAY_ATTACH_TO_PARENT},
+                // Out of the list's padding, cut where the list scrolls
+                .floating = {.offset = {-1, MENU_DIVIDER_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT},
             }){};
     }
 }
