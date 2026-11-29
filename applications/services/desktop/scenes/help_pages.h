@@ -2,7 +2,8 @@
 
 #include <gui/modules/text_page.h>
 
-/** The pages of the Help menu: texts from the mock, broken into lines where the mock breaks them */
+/** The pages of the Help menu: texts from the mock, with \n where the mock
+ * breaks a line that the page would wrap elsewhere */
 
 extern const TextPageContent help_quick_start;
 

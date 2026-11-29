@@ -115,6 +115,8 @@ static const TextPageContent ports_pages[] = {
     {.title = PORTS_TITLE, .heading = "3.5 Audio", BLOCKS(audio_blocks)},
 };
 
+static_assert(COUNT_OF(ports_labels) == COUNT_OF(ports_pages), "A label per page");
+
 const HelpSection help_ports = {
     .title = "Help > Ports",
     .labels = ports_labels,
@@ -140,7 +142,7 @@ static const TextPageBlock doesnt_charge_blocks[] = {
 };
 
 static const TextPageBlock additional_help_blocks[] = {
-    {.type = TextPageBlockImage, .image = &help_docs_qr, .text = "For docs and support\ngo to docs.flipper.net/one"},
+    {.type = TextPageBlockImage, .image = &help_docs_qr, .text = "For docs and support\ngo to docs.flipper.net/one", .text_y = 20},
 };
 
 static const char* const troubleshooting_labels[] = {
@@ -154,6 +156,8 @@ static const TextPageContent troubleshooting_pages[] = {
     {.title = TROUBLESHOOTING_TITLE, .heading = "Doesn't charge", BLOCKS(doesnt_charge_blocks)},
     {.title = TROUBLESHOOTING_TITLE, .heading = "Need additional help?", BLOCKS(additional_help_blocks)},
 };
+
+static_assert(COUNT_OF(troubleshooting_labels) == COUNT_OF(troubleshooting_pages), "A label per page");
 
 const HelpSection help_troubleshooting = {
     .title = "Help > Troubleshooting",

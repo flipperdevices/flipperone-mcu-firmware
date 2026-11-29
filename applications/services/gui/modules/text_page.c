@@ -1,6 +1,5 @@
 #include "text_page.h"
 #include <gui/clay_helper.h>
-#include <gui/modules/popup_menu.h>
 #include <gui/modules/window.h>
 
 #define TAG "GuiTextPage"
@@ -27,8 +26,7 @@
 #define TEXT_PAGE_SPAN_GAP       3 // Between a piece of text and an image, ink to ink
 #define TEXT_PAGE_IMAGE_TOP      4
 #define TEXT_PAGE_IMAGE_BOTTOM   2
-#define TEXT_PAGE_IMAGE_TEXT_X   66
-#define TEXT_PAGE_IMAGE_TEXT_Y   20
+#define TEXT_PAGE_IMAGE_TEXT_GAP 8 // From the image to the text beside it
 
 // The scrollbar from 2 pixels above the text to 3 pixels above the bottom edge
 #define TEXT_PAGE_SCROLLBAR_TOP    (TEXT_PAGE_TEXT_Y - 2)
@@ -58,6 +56,7 @@ typedef struct {
 
 struct TextPage {
     View* view;
+    InputKey key;
     TextPageCallback callback;
     void* context;
 };
@@ -71,9 +70,8 @@ typedef struct {
     uint16_t height; // The window without its shadow
     int32_t scroll;
     int32_t scroll_max;
-    WindowScroll scrollbar_state;
-    ClayCustomElement window;
-    ClayCustomElement scrollbar;
+    Window window;
+    bool touching; // A touch started on the page: a touch that started under it moves nothing
     int32_t touch_y;
     int32_t touch_remainder;
 } TextPageModel;
@@ -122,11 +120,22 @@ static void text_page_wrap(TextPageModel* model, const char* text, const TextPag
     }
 }
 
+// The lines beside the image, one per \n
+static size_t text_page_line_count(const char* text) {
+    size_t count = 0;
+    for(; *text; count++) {
+        const char* end = strchr(text, '\n');
+        text = end ? end + 1 : text + strlen(text);
+    }
+    return count;
+}
+
 static void text_page_lay_out(TextPageModel* model, const TextPageContent* content) {
     model->content = content;
     model->row_count = 0;
     model->text_height = 0;
     model->scroll = 0;
+    model->touching = false;
 
     text_page_add_row(model, TextPageRowHeading, TEXT_PAGE_HEADING_HEIGHT, content->heading, strlen(content->heading), NULL);
     for(size_t i = 0; i < content->block_count; i++) {
@@ -138,9 +147,12 @@ static void text_page_lay_out(TextPageModel* model, const TextPageContent* conte
         case TextPageBlockLine:
             text_page_add_row(model, TextPageRowSpans, TEXT_PAGE_LINE_HEIGHT, NULL, 0, block);
             break;
-        case TextPageBlockImage:
-            text_page_add_row(model, TextPageRowImage, TEXT_PAGE_IMAGE_TOP + block->image->height + TEXT_PAGE_IMAGE_BOTTOM, NULL, 0, block);
+        case TextPageBlockImage: {
+            const uint16_t text_bottom = block->text_y + text_page_line_count(block->text) * TEXT_PAGE_LINE_HEIGHT;
+            const uint16_t height = MAX((uint16_t)block->image->height, text_bottom);
+            text_page_add_row(model, TextPageRowImage, TEXT_PAGE_IMAGE_TOP + height + TEXT_PAGE_IMAGE_BOTTOM, NULL, 0, block);
             break;
+        }
         }
     }
 
@@ -160,7 +172,7 @@ static void text_page_inline_image(size_t row, size_t index, const TextPageSpan*
         {.layout = {.sizing = {.width = CLAY_SIZING_FIXED(span->image->width), .height = CLAY_SIZING_FIXED(TEXT_PAGE_LINE_HEIGHT)}}}) {
         CLAY_AUTO_ID({
             .layout = {.sizing = {.width = CLAY_SIZING_FIXED(span->image->width), .height = CLAY_SIZING_FIXED(span->image->height)}},
-            .floating = {.offset = {0, span->image_y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX, .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT},
+            .floating = {.offset = {0, span->image_y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX, .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT},
             .image = {.imageData = (void*)span->image},
         }){};
     }
@@ -203,23 +215,16 @@ static void text_page_row(const TextPageRow* row, size_t index) {
             CLAY_AUTO_ID({
                 .layout = {.sizing = {.width = CLAY_SIZING_FIXED(image->width), .height = CLAY_SIZING_FIXED(image->height)}},
                 .floating =
-                    {.offset = {0, TEXT_PAGE_IMAGE_TOP},
-                     .attachTo = CLAY_ATTACH_TO_PARENT,
-                     .zIndex = POPUP_MENU_Z_INDEX,
-                     .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT},
+                    {.offset = {0, TEXT_PAGE_IMAGE_TOP}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX, .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT},
                 .image = {.imageData = (void*)image},
             }){};
-            // The lines beside it, one per \n
             const char* text = row->block->text;
-            for(uint16_t y = TEXT_PAGE_IMAGE_TOP + TEXT_PAGE_IMAGE_TEXT_Y; *text; y += TEXT_PAGE_LINE_HEIGHT) {
+            const uint16_t x = image->width + TEXT_PAGE_IMAGE_TEXT_GAP;
+            for(uint16_t y = TEXT_PAGE_IMAGE_TOP + row->block->text_y; *text; y += TEXT_PAGE_LINE_HEIGHT) {
                 const char* end = strchr(text, '\n');
                 const size_t length = end ? (size_t)(end - text) : strlen(text);
                 CLAY_AUTO_ID(
-                    {.floating = {
-                         .offset = {TEXT_PAGE_IMAGE_TEXT_X, y},
-                         .attachTo = CLAY_ATTACH_TO_PARENT,
-                         .zIndex = POPUP_MENU_Z_INDEX,
-                         .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT}}) {
+                    {.floating = {.offset = {x, y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX, .clipTo = CLAY_CLIP_TO_ATTACHED_PARENT}}) {
                     text_page_text(text, length, FontBody);
                 }
                 text += length;
@@ -237,102 +242,59 @@ static bool text_page_layout_callback(void* _model) {
     if(!model->content) return false;
 
     const uint16_t outer_height = model->height + WINDOW_SHADOW;
-    const float y = model->scroll_max ? TEXT_PAGE_TALL_Y : (TEXT_PAGE_AREA_HEIGHT - outer_height) / 2;
+    // A window too tall for the space over the tabs covers them
+    const float y = outer_height > TEXT_PAGE_AREA_HEIGHT ? TEXT_PAGE_TALL_Y : (TEXT_PAGE_AREA_HEIGHT - outer_height) / 2;
     // Between the header and the bottom border
     const uint16_t view_top = WINDOW_HEADER_BOTTOM;
     const uint16_t view_height = model->height - TEXT_PAGE_BOTTOM - view_top;
 
+    const WindowLayout window = {
+        .icon = model->icon,
+        .title = model->content->title,
+        .title_x = TEXT_PAGE_TITLE_X,
+        .layout = {.sizing = {.width = CLAY_SIZING_FIXED(TEXT_PAGE_WIDTH + WINDOW_SHADOW), .height = CLAY_SIZING_FIXED(outer_height)}},
+        .offset = {TEXT_PAGE_X, y},
+    };
+    window_layout_begin(&model->window, &window);
     CLAY(
-        CLAY_APP_ID("Overlay"),
+        CLAY_APP_ID("Text"),
         {
-            .backgroundColor = (Clay_Color){0xFF, 0xFF, 0xFF, 0xFF / 2},
-            .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)}},
-            .floating = {.attachTo = CLAY_ATTACH_TO_ROOT, .zIndex = POPUP_MENU_Z_INDEX},
-        }) {
-        CLAY(
-            CLAY_APP_ID("Window"),
-            {
-                .layout = {.sizing = {.width = CLAY_SIZING_FIXED(TEXT_PAGE_WIDTH + WINDOW_SHADOW), .height = CLAY_SIZING_FIXED(outer_height)}},
-                .floating = {.offset = {TEXT_PAGE_X, y}, .attachTo = CLAY_ATTACH_TO_ROOT, .zIndex = POPUP_MENU_Z_INDEX},
-                .custom = {.customData = &model->window},
-            }) {
-            if(model->icon) {
-                CLAY(
-                    CLAY_APP_ID("Icon"),
-                    {
-                        .layout = {.sizing = {.width = CLAY_SIZING_FIXED(model->icon->width), .height = CLAY_SIZING_FIXED(model->icon->height)}},
-                        .floating = {.offset = {WINDOW_ICON_X, WINDOW_ICON_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX},
-                        .image = {.imageData = (void*)model->icon},
-                    }){};
-            }
-            CLAY(
-                CLAY_APP_ID("Title"),
-                {.floating = {.offset = {TEXT_PAGE_TITLE_X, WINDOW_TITLE_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX}}) {
-                text_page_text(model->content->title, strlen(model->content->title), FontBody);
-            }
-
-            CLAY(
-                CLAY_APP_ID("Text"),
+            .layout =
                 {
-                    .layout =
-                        {
-                            .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                            .sizing = {.width = CLAY_SIZING_FIXED(TEXT_PAGE_WIDTH - 2), .height = CLAY_SIZING_FIXED(view_height)},
-                            .padding = {.left = TEXT_PAGE_TEXT_X - 1},
-                        },
-                    .floating = {.offset = {1, view_top}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX},
-                    .clip = {.vertical = true, .childOffset = {0, -model->scroll}},
-                }) {
-                // Only the rows in view, after a gap for those above it
-                const int32_t top = model->scroll - (TEXT_PAGE_TEXT_Y - view_top);
-                size_t first = 0;
-                while(first < model->row_count && model->rows[first].y + model->rows[first].height <= top)
-                    first++;
-                CLAY(
-                    CLAY_APP_ID("TextGap"),
-                    {.layout = {
-                         .sizing = {.height = CLAY_SIZING_FIXED(TEXT_PAGE_TEXT_Y - view_top + (first < model->row_count ? model->rows[first].y : 0))}}}){};
-                for(size_t i = first; i < model->row_count && (int32_t)model->rows[i].y < top + view_height; i++) {
-                    text_page_row(&model->rows[i], i);
-                }
-            }
-
-            if(model->scroll_max) {
-                model->scrollbar_state = (WindowScroll){
-                    .first = model->scroll,
-                    .visible = view_height,
-                    .total = view_height + model->scroll_max,
-                };
-                CLAY(
-                    CLAY_APP_ID("Scrollbar"),
-                    {
-                        .layout =
-                            {.sizing =
-                                 {.width = CLAY_SIZING_FIXED(WINDOW_SCROLLBAR_WIDTH),
-                                  .height = CLAY_SIZING_FIXED(model->height - TEXT_PAGE_SCROLLBAR_TOP - TEXT_PAGE_SCROLLBAR_BOTTOM + 1)}},
-                        .floating =
-                            {.offset = {TEXT_PAGE_WIDTH - WINDOW_SCROLLBAR_X, TEXT_PAGE_SCROLLBAR_TOP},
-                             .attachTo = CLAY_ATTACH_TO_PARENT,
-                             .zIndex = POPUP_MENU_Z_INDEX},
-                        .custom = {.customData = &model->scrollbar},
-                    }){};
-            }
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                    .sizing = {.width = CLAY_SIZING_FIXED(TEXT_PAGE_WIDTH - 2), .height = CLAY_SIZING_FIXED(view_height)},
+                    .padding = {.left = TEXT_PAGE_TEXT_X - 1},
+                },
+            .floating = {.offset = {1, view_top}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX},
+            .clip = {.vertical = true, .childOffset = {0, -model->scroll}},
+        }) {
+        // Only the rows in view, after a gap for those above it
+        const int32_t top = model->scroll - (TEXT_PAGE_TEXT_Y - view_top);
+        size_t first = 0;
+        while(first < model->row_count && model->rows[first].y + model->rows[first].height <= top)
+            first++;
+        CLAY(
+            CLAY_APP_ID("TextGap"),
+            {.layout = {.sizing = {.height = CLAY_SIZING_FIXED(TEXT_PAGE_TEXT_Y - view_top + (first < model->row_count ? model->rows[first].y : 0))}}}){};
+        for(size_t i = first; i < model->row_count && (int32_t)model->rows[i].y < top + view_height; i++) {
+            text_page_row(&model->rows[i], i);
         }
     }
+    if(model->scroll_max) {
+        window_layout_scrollbar(
+            &model->window,
+            (WindowScroll){.first = model->scroll, .visible = view_height, .total = view_height + model->scroll_max},
+            TEXT_PAGE_WIDTH,
+            model->height,
+            TEXT_PAGE_SCROLLBAR_TOP,
+            TEXT_PAGE_SCROLLBAR_BOTTOM);
+    }
+    window_layout_end();
     return false;
 }
 
 static void text_page_scroll_by(TextPage* page, int32_t delta) {
-    with_view_model(
-        page->view,
-        TextPageModel * model,
-        {
-            const int32_t scroll = CLAMP(model->scroll + delta, model->scroll_max, 0);
-            if(scroll != model->scroll) {
-                model->scroll = scroll;
-            }
-        },
-        true);
+    with_view_model(page->view, TextPageModel * model, { model->scroll = CLAMP(model->scroll + delta, model->scroll_max, 0); }, true);
 }
 
 static bool text_page_input_callback(InputEvent* event, void* context) {
@@ -342,8 +304,8 @@ static bool text_page_input_callback(InputEvent* event, void* context) {
         text_page_scroll_by(page, -TEXT_PAGE_LINE_HEIGHT);
     } else if(event->key == InputKeyDown) {
         text_page_scroll_by(page, TEXT_PAGE_LINE_HEIGHT);
-    } else if(event->key == InputKeyBack && event->type == InputTypePress) {
-        if(page->callback) page->callback(page->context);
+    } else if((event->key == InputKeyBack || event->key == page->key) && event->type == InputTypePress) {
+        if(page->callback) page->callback(event->key == InputKeyBack ? TextPageExitBack : TextPageExitKey, page->context);
     }
     // The page has all the keys while it is open
     return true;
@@ -358,9 +320,12 @@ static bool text_page_input_touch_callback(InputTouchEvent* event, void* context
         TextPageModel * model,
         {
             if(event->type == InputTouchTypeStart) {
+                model->touching = true;
                 model->touch_y = event->y;
                 model->touch_remainder = 0;
-            } else if(event->type == InputTouchTypeMove) {
+            } else if(event->type == InputTouchTypeEnd) {
+                model->touching = false;
+            } else if(event->type == InputTouchTypeMove && model->touching) {
                 const int32_t moved = (model->touch_y - event->y) * TEXT_PAGE_TOUCH_SCROLL + model->touch_remainder;
                 model->touch_y = event->y;
                 delta = moved / TOUCHPAD_RESOLUTION_Y;
@@ -376,17 +341,10 @@ TextPage* text_page_alloc(View* view) {
     furi_check(view);
     TextPage* page = malloc(sizeof(TextPage));
     page->view = view;
+    page->key = InputKeyBack; // None but Back
 
     view_allocate_model(view, ViewModelTypeLocking, sizeof(TextPageModel));
-    with_view_model(
-        view,
-        TextPageModel * model,
-        {
-            model->window.render = window_render;
-            model->scrollbar.render = window_render_scrollbar;
-            model->scrollbar.context = &model->scrollbar_state;
-        },
-        false);
+    with_view_model(view, TextPageModel * model, { window_init(&model->window); }, false);
     view_set_layout_callback(view, text_page_layout_callback);
     view_set_input_callback(view, text_page_input_callback, page);
     view_set_input_touch_callback(view, text_page_input_touch_callback, page);
@@ -412,6 +370,11 @@ void text_page_set_content(TextPage* page, const TextPageContent* content) {
     furi_check(page);
     furi_check(content);
     with_view_model(page->view, TextPageModel * model, { text_page_lay_out(model, content); }, true);
+}
+
+void text_page_set_key(TextPage* page, InputKey key) {
+    furi_check(page);
+    page->key = key;
 }
 
 void text_page_set_callback(TextPage* page, TextPageCallback callback, void* context) {

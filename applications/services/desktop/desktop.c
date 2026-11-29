@@ -562,8 +562,7 @@ static Desktop* desktop_alloc(void) {
     gui_add_view(desktop->gui, scene_get_view(desktop->power_settings_scene), GuiViewPriorityDesktop);
     gui_add_view(desktop->gui, scene_get_view(desktop->testing_menu_scene), GuiViewPriorityDesktop);
     gui_add_view(desktop->gui, scene_get_view(desktop->leds_menu_scene), GuiViewPriorityDesktop);
-    // Over the home screen it opens from
-    gui_add_view(desktop->gui, scene_get_view(desktop->help_menu_scene), GuiViewPriorityDesktop + 1);
+    gui_add_view(desktop->gui, scene_get_view(desktop->help_menu_scene), DESKTOP_VIEW_PRIORITY_HELP_MENU);
 
     gui_add_view(desktop->gui, scene_get_view(desktop->debug_menu_scene), GuiViewPriorityApplication - 1);
     gui_add_view(desktop->gui, scene_get_view(desktop->power_menu_scene), GuiViewPriorityPowerMenu);

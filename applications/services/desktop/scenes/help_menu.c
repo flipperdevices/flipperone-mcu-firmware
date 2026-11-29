@@ -49,31 +49,30 @@ static const HelpSection* const help_sections[HelpSubmenuCount] = {
 
 // The callbacks below run in the GUI thread, from the menus' and the page's input
 
-// Shown again or first by another key than Help: its tab drawn lifted
-static void help_menu_show(PopupMenu* menu) {
-    popup_menu_set_visible(menu, true);
-    popup_menu_set_key_pressed(menu, false);
+static void help_menu_close(HelpMenuData* help) {
+    desktop_send_scene_event(help->desktop, DesktopSceneEventTypeToggleHelpMenu, help->desktop);
 }
 
 static void help_menu_open_page(HelpMenuData* help, const TextPageContent* content) {
     text_page_set_content(help->page, content);
     view_set_enabled(help->page_view, true);
-    if(help->open_submenu) {
-        popup_menu_set_visible(help->open_submenu->menu, false);
-    } else {
-        popup_menu_set_visible(help->menu, false);
-    }
+    popup_menu_hide(help->open_submenu ? help->open_submenu->menu : help->menu);
 }
 
-static void help_menu_page_closed(void* context) {
+// Help closes it all, Back goes back to the menu the page opened from
+static void help_menu_page_closed(TextPageExit exit, void* context) {
     HelpMenuData* help = context;
-    view_set_enabled(help->page_view, false);
-    help_menu_show(help->open_submenu ? help->open_submenu->menu : help->menu);
+    if(exit == TextPageExitKey) {
+        help_menu_close(help);
+    } else {
+        view_set_enabled(help->page_view, false);
+        popup_menu_show(help->open_submenu ? help->open_submenu->menu : help->menu, false);
+    }
 }
 
 static void help_menu_close_submenu(HelpMenuData* help) {
     if(!help->open_submenu) return;
-    popup_menu_set_visible(help->open_submenu->menu, false);
+    popup_menu_hide(help->open_submenu->menu);
     view_set_enabled(help->open_submenu->view, false);
     help->open_submenu = NULL;
 }
@@ -81,9 +80,11 @@ static void help_menu_close_submenu(HelpMenuData* help) {
 static void help_menu_submenu_selected(size_t item_id, void* context) {
     HelpSubmenu* submenu = context;
     HelpMenuData* help = submenu->help;
-    if(item_id == POPUP_MENU_EXIT_ID) {
+    if(item_id == POPUP_MENU_KEY_ID) {
+        help_menu_close(help);
+    } else if(item_id == POPUP_MENU_EXIT_ID) {
         help_menu_close_submenu(help);
-        help_menu_show(help->menu);
+        popup_menu_show(help->menu, false);
     } else {
         help_menu_open_page(help, &submenu->section->pages[item_id]);
     }
@@ -93,15 +94,15 @@ static void help_menu_open_submenu(HelpMenuData* help, HelpSubmenuId id) {
     HelpSubmenu* submenu = &help->submenus[id];
     help->open_submenu = submenu;
     popup_menu_set_position(submenu->menu, 0);
-    help_menu_show(submenu->menu);
+    popup_menu_show(submenu->menu, false);
     view_set_enabled(submenu->view, true);
-    popup_menu_set_visible(help->menu, false);
+    popup_menu_hide(help->menu);
 }
 
 static void help_menu_item_selected(size_t item_id, void* context) {
     HelpMenuData* help = context;
-    if(item_id == POPUP_MENU_EXIT_ID) {
-        desktop_send_scene_event(help->desktop, DesktopSceneEventTypeToggleHelpMenu, help->desktop);
+    if(item_id == POPUP_MENU_EXIT_ID || item_id == POPUP_MENU_KEY_ID) {
+        help_menu_close(help);
     } else if(item_id == HelpMenuItemQuickStart) {
         help_menu_open_page(help, &help_quick_start);
     } else if(item_id == HelpMenuItemPorts) {
@@ -147,15 +148,16 @@ static void help_menu_on_alloc(Scene* scene, void* context) {
         for(size_t item = 0; item < submenu->section->count; item++) {
             popup_menu_add_item(submenu->menu, submenu->section->labels[item], item);
         }
-        gui_add_view(help->gui, submenu->view, GuiViewPriorityDesktop + 2);
+        gui_add_view(help->gui, submenu->view, DESKTOP_VIEW_PRIORITY_HELP_SUBMENU);
     }
 
     help->page_view = view_alloc();
     view_set_enabled(help->page_view, false);
     help->page = text_page_alloc(help->page_view);
     text_page_set_icon(help->page, &popup_menu_help_icon);
+    text_page_set_key(help->page, desktop_home_tab_help.key);
     text_page_set_callback(help->page, help_menu_page_closed, help);
-    gui_add_view(help->gui, help->page_view, GuiViewPriorityDesktop + 3);
+    gui_add_view(help->gui, help->page_view, DESKTOP_VIEW_PRIORITY_HELP_PAGE);
 }
 
 static void help_menu_on_enter(Scene* scene, void* app) {
@@ -164,7 +166,7 @@ static void help_menu_on_enter(Scene* scene, void* app) {
     furi_check(help);
 
     popup_menu_set_position(help->menu, HelpMenuItemQuickStart);
-    popup_menu_set_visible(help->menu, true);
+    popup_menu_show(help->menu, true);
 }
 
 static void help_menu_on_exit(Scene* scene, void* app) {

@@ -1,8 +1,20 @@
 #include "window.h"
 #include <furi.h>
+#include <gui/clay_helper.h>
 
 #define WINDOW_CORNER       3
 #define WINDOW_HEADER_COLOR 0xE4
+#define WINDOW_ICON_X       5
+#define WINDOW_ICON_Y       4
+#define WINDOW_TITLE_Y      7
+
+/* The scrollbar from the mock: a dotted track and a 3 pixel wide thumb over
+ * it, a pixel inside the track at both ends */
+#define WINDOW_SCROLLBAR_X     5 // From the window's right edge, the shadow not included
+#define WINDOW_SCROLLBAR_WIDTH 3
+
+// Two windows can be up at once, the power menu over a help page
+#define WINDOW_ID(window, label) CLAY_IDI(label, (uint32_t)(uintptr_t)(window))
 
 static const ColorA WINDOW_BLACK = {.color = 0x00, .alpha = 0xFF};
 static const ColorA WINDOW_WHITE = {.color = 0xFF, .alpha = 0xFF};
@@ -28,7 +40,7 @@ static void window_fill_cut_box(Canvas* canvas, int32_t x, int32_t y, int32_t wi
     }
 }
 
-void window_render(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
+static void window_render(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
     UNUSED(context);
     const int32_t x = box->x;
     const int32_t y = box->y;
@@ -47,7 +59,7 @@ void window_render(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
     }
 }
 
-void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
+static void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
     const WindowScroll* scroll = context;
     const int32_t x = box->x;
     const int32_t y = box->y;
@@ -63,4 +75,71 @@ void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* 
     for(int32_t row = thumb_y0; row < thumb_y1; row++) {
         render_draw_line(canvas, x, y + row, x + WINDOW_SCROLLBAR_WIDTH - 1, y + row, WINDOW_BLACK);
     }
+}
+
+void window_init(Window* window) {
+    furi_check(window);
+    window->frame = (ClayCustomElement){.render = window_render};
+    window->scrollbar = (ClayCustomElement){.render = window_render_scrollbar, .context = &window->scroll};
+}
+
+void window_layout_begin(Window* window, const WindowLayout* layout) {
+    furi_check(window);
+    furi_check(layout);
+
+    Clay__OpenElementWithId(WINDOW_ID(window, "WindowOverlay"));
+    Clay__ConfigureOpenElement((Clay_ElementDeclaration){
+        .backgroundColor = (Clay_Color){0xFF, 0xFF, 0xFF, 0xFF / 2},
+        .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)}},
+        .floating = {.attachTo = CLAY_ATTACH_TO_ROOT, .zIndex = WINDOW_Z_INDEX},
+    });
+
+    Clay__OpenElementWithId(WINDOW_ID(window, "Window"));
+    Clay__ConfigureOpenElement((Clay_ElementDeclaration){
+        .layout = layout->layout,
+        .floating =
+            {
+                .offset = layout->offset,
+                .attachPoints = layout->attach_points,
+                .attachTo = CLAY_ATTACH_TO_ROOT,
+                .zIndex = WINDOW_Z_INDEX,
+            },
+        .custom = {.customData = &window->frame},
+    });
+
+    if(layout->icon) {
+        CLAY(
+            WINDOW_ID(window, "WindowIcon"),
+            {
+                .layout = {.sizing = {.width = CLAY_SIZING_FIXED(layout->icon->width), .height = CLAY_SIZING_FIXED(layout->icon->height)}},
+                .floating = {.offset = {WINDOW_ICON_X, WINDOW_ICON_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX},
+                .image = {.imageData = (void*)layout->icon},
+            }){};
+    }
+    if(layout->title) {
+        CLAY(
+            WINDOW_ID(window, "WindowTitle"),
+            {.floating = {.offset = {layout->title_x, WINDOW_TITLE_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX}}) {
+            CLAY_TEXT(
+                clay_helper_string_from_chars(layout->title),
+                CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+        }
+    }
+}
+
+void window_layout_scrollbar(Window* window, WindowScroll scroll, uint16_t width, uint16_t height, uint16_t top, uint16_t bottom) {
+    furi_check(window);
+    window->scroll = scroll;
+    CLAY(
+        WINDOW_ID(window, "WindowScrollbar"),
+        {
+            .layout = {.sizing = {.width = CLAY_SIZING_FIXED(WINDOW_SCROLLBAR_WIDTH), .height = CLAY_SIZING_FIXED(height - top - bottom + 1)}},
+            .floating = {.offset = {width - WINDOW_SCROLLBAR_X, top}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX},
+            .custom = {.customData = &window->scrollbar},
+        }){};
+}
+
+void window_layout_end(void) {
+    Clay__CloseElement(); // The window
+    Clay__CloseElement(); // The overlay
 }

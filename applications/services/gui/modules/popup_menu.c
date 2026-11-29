@@ -86,16 +86,13 @@ typedef struct {
     uint16_t selected_label_width;
     size_t position;
     size_t first_line; // The top visible line of a list that scrolls
-    // What the scrollbar shows, written by the layout and read by the render after it
-    WindowScroll scroll;
     bool visible;
     bool key_pressed;
     PopupMenuSoftkeyStyle softkey_style;
     size_t softkey_index;
     const char* softkey_label;
-    ClayCustomElement window;
+    Window window;
     ClayCustomElement selector;
-    ClayCustomElement scrollbar;
 } PopupMenuViewModel;
 
 // An outline with corners cut by 2 pixels and a 1 pixel shadow right and below
@@ -158,37 +155,10 @@ static void popup_menu_draw_item(PopupMenuViewModel* model, PopupMenuItem* item,
                     .floating =
                         {
                             .attachTo = CLAY_ATTACH_TO_PARENT,
-                            .zIndex = POPUP_MENU_Z_INDEX + 1,
+                            .zIndex = WINDOW_Z_INDEX + 1,
                         },
                     .custom = {.customData = &model->selector},
                 }){};
-        }
-    }
-}
-
-static void popup_menu_draw_header(PopupMenuViewModel* model) {
-    if(model->icon) {
-        CLAY(
-            CLAY_ID("PopupMenuIcon"),
-            {
-                .layout = {.sizing = {.width = CLAY_SIZING_FIXED(model->icon->width), .height = CLAY_SIZING_FIXED(model->icon->height)}},
-                .floating = {.offset = {WINDOW_ICON_X, WINDOW_ICON_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX},
-                .image = {.imageData = (void*)model->icon},
-            }){};
-    }
-    if(model->title) {
-        CLAY(
-            CLAY_ID("PopupMenuTitle"),
-            {
-                .floating =
-                    {
-                        .offset = {popup_menu_align_layouts[model->align].title_x, WINDOW_TITLE_Y},
-                        .attachTo = CLAY_ATTACH_TO_PARENT,
-                        .zIndex = POPUP_MENU_Z_INDEX,
-                    },
-            }) {
-            CLAY_TEXT(
-                clay_helper_string_from_chars(model->title), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
     }
 }
@@ -211,7 +181,6 @@ static bool popup_menu_layout_callback(void* _model) {
         model->first_line = model->position + 1 - lines;
     }
     model->first_line = MIN(model->first_line, total - lines);
-    model->scroll = (WindowScroll){.first = model->first_line, .visible = lines, .total = total};
 
     const uint16_t width = POPUP_MENU_LINES_X * 2 + popup_menu_selector_width(model);
     const uint16_t height = POPUP_MENU_LINES_Y + lines * layout->line_height + (POPUP_MENU_SELECTOR_HEIGHT - layout->line_height) + layout->bottom;
@@ -221,64 +190,43 @@ static bool popup_menu_layout_callback(void* _model) {
     const float y = top ? POPUP_MENU_TOP_Y : (WINDOW_SHADOW - height % 2) / 2.0f;
     const Clay_FloatingAttachPointType attach = top ? CLAY_ATTACH_POINT_CENTER_TOP : CLAY_ATTACH_POINT_CENTER_CENTER;
 
-    CLAY(
-        CLAY_APP_ID("Overlay"),
-        {
-            .backgroundColor = (Clay_Color){0xFF, 0xFF, 0xFF, 0xFF / 2},
-            .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)}},
-            .floating = {.attachTo = CLAY_ATTACH_TO_ROOT, .zIndex = POPUP_MENU_Z_INDEX},
-        }) {
-        CLAY(
-            CLAY_APP_ID("Window"),
+    const WindowLayout window = {
+        .icon = model->icon,
+        .title = model->title,
+        .title_x = layout->title_x,
+        .layout =
             {
-                .layout =
+                .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                .padding =
                     {
-                        .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                        .padding =
-                            {
-                                .left = POPUP_MENU_LINES_X,
-                                .right = POPUP_MENU_LINES_X + WINDOW_SHADOW,
-                                .top = POPUP_MENU_LINES_Y,
-                                .bottom = layout->bottom + WINDOW_SHADOW,
-                            },
+                        .left = POPUP_MENU_LINES_X,
+                        .right = POPUP_MENU_LINES_X + WINDOW_SHADOW,
+                        .top = POPUP_MENU_LINES_Y,
+                        .bottom = layout->bottom + WINDOW_SHADOW,
                     },
-                .floating =
-                    {
-                        .offset = {x, y},
-                        .attachPoints = {.element = attach, .parent = attach},
-                        .attachTo = CLAY_ATTACH_TO_ROOT,
-                        .zIndex = POPUP_MENU_Z_INDEX,
-                    },
-                .custom = {.customData = &model->window},
-            }) {
-            popup_menu_draw_header(model);
-
-            for(size_t line = model->first_line; line < model->first_line + lines; line++) {
-                popup_menu_draw_item(model, PopupMenuItemArray_get(model->items, line), line, line == model->position);
-            }
-            if(model->align == PopupMenuAlignLeft) {
-                // The last selector's shadow
-                CLAY(CLAY_ID("PopupMenuLastShadow"), {.layout = {.sizing = {.height = CLAY_SIZING_FIXED(1)}}}){};
-            }
-            if(lines < total) {
-                CLAY(
-                    CLAY_ID("PopupMenuScrollbar"),
-                    {
-                        .layout =
-                            {.sizing =
-                                 {.width = CLAY_SIZING_FIXED(WINDOW_SCROLLBAR_WIDTH),
-                                  .height = CLAY_SIZING_FIXED(height - POPUP_MENU_SCROLLBAR_TOP - POPUP_MENU_SCROLLBAR_BOTTOM + 1)}},
-                        .floating =
-                            {
-                                .offset = {width - WINDOW_SCROLLBAR_X, POPUP_MENU_SCROLLBAR_TOP},
-                                .attachTo = CLAY_ATTACH_TO_PARENT,
-                                .zIndex = POPUP_MENU_Z_INDEX,
-                            },
-                        .custom = {.customData = &model->scrollbar},
-                    }){};
-            }
-        }
+            },
+        .offset = {x, y},
+        .attach_points = {.element = attach, .parent = attach},
+    };
+    window_layout_begin(&model->window, &window);
+    for(size_t line = model->first_line; line < model->first_line + lines; line++) {
+        popup_menu_draw_item(model, PopupMenuItemArray_get(model->items, line), line, line == model->position);
     }
+    if(model->align == PopupMenuAlignLeft) {
+        // The last selector's shadow
+        CLAY(CLAY_ID("PopupMenuLastShadow"), {.layout = {.sizing = {.height = CLAY_SIZING_FIXED(1)}}}){};
+    }
+    if(lines < total) {
+        window_layout_scrollbar(
+            &model->window,
+            (WindowScroll){.first = model->first_line, .visible = lines, .total = total},
+            width,
+            height,
+            POPUP_MENU_SCROLLBAR_TOP,
+            POPUP_MENU_SCROLLBAR_BOTTOM);
+    }
+    window_layout_end();
+
     if(model->softkey_style == PopupMenuSoftkeyStyleHomeTab) {
         elements_home_tab_element(model->softkey_index, model->softkey_label, true, model->key_pressed);
     } else {
@@ -344,7 +292,7 @@ static bool popup_menu_input_callback(InputEvent* event, void* context) {
     } else if(event->type == InputTypePress && (event->key == menu->key || event->key == InputKeyBack)) {
         with_view_model(menu->view, PopupMenuViewModel * model, { model->visible = false; }, true);
         if(menu->callback) {
-            menu->callback(POPUP_MENU_EXIT_ID, menu->context);
+            menu->callback(event->key == InputKeyBack ? POPUP_MENU_EXIT_ID : POPUP_MENU_KEY_ID, menu->context);
         }
         consumed = true;
     } else if(event->type == InputTypeRelease && event->key == menu->key) {
@@ -376,10 +324,8 @@ PopupMenu* popup_menu_alloc(View* view) {
             model->key_pressed = true;
             model->softkey_index = 2;
             model->softkey_label = "Power";
-            model->window.render = window_render;
+            window_init(&model->window);
             model->selector.render = popup_menu_render_selector;
-            model->scrollbar.render = window_render_scrollbar;
-            model->scrollbar.context = &model->scroll;
         },
         false);
 
@@ -469,21 +415,21 @@ void popup_menu_set_position(PopupMenu* menu, size_t item_id) {
         true);
 }
 
-void popup_menu_set_visible(PopupMenu* menu, bool visible) {
+void popup_menu_show(PopupMenu* menu, bool key_pressed) {
     furi_check(menu);
     with_view_model(
         menu->view,
         PopupMenuViewModel * model,
         {
-            model->visible = visible;
-            model->key_pressed = true;
+            model->visible = true;
+            model->key_pressed = key_pressed;
         },
         true);
 }
 
-void popup_menu_set_key_pressed(PopupMenu* menu, bool pressed) {
+void popup_menu_hide(PopupMenu* menu) {
     furi_check(menu);
-    with_view_model(menu->view, PopupMenuViewModel * model, { model->key_pressed = pressed; }, true);
+    with_view_model(menu->view, PopupMenuViewModel * model, { model->visible = false; }, true);
 }
 
 bool popup_menu_is_visible(PopupMenu* menu) {

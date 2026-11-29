@@ -3,6 +3,7 @@
 #include <furi.h>
 #include <gui/view.h>
 #include <gui/image.h>
+#include <input/input.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,7 +11,7 @@ extern "C" {
 
 /** A page of text in a window over the screen: a title in the header, a
  * heading, then paragraphs. A page taller than the screen scrolls with Up and
- * Down or a swipe on the touchpad. */
+ * Down or a swipe on the touchpad. At most 48 rows, the wrapped lines counted. */
 typedef struct TextPage TextPage;
 
 /** A piece of a line: text, or an image raised by image_y over the line's top */
@@ -32,6 +33,7 @@ typedef struct {
     const TextPageSpan* spans; // Line
     size_t span_count;
     const Image* image; // Image
+    uint8_t text_y; // Image: the lines beside it, from its top
 } TextPageBlock;
 
 typedef struct {
@@ -41,8 +43,12 @@ typedef struct {
     size_t block_count;
 } TextPageContent;
 
-/** Called on Back */
-typedef void (*TextPageCallback)(void* context);
+typedef enum {
+    TextPageExitBack,
+    TextPageExitKey, // The key set with text_page_set_key()
+} TextPageExit;
+
+typedef void (*TextPageCallback)(TextPageExit exit, void* context);
 
 TextPage* text_page_alloc(View* view);
 
@@ -53,6 +59,9 @@ void text_page_set_icon(TextPage* page, const Image* icon);
 
 /** Show this content from its top. It must outlive the page. */
 void text_page_set_content(TextPage* page, const TextPageContent* content);
+
+/** A key that closes the page besides Back, none by default */
+void text_page_set_key(TextPage* page, InputKey key);
 
 void text_page_set_callback(TextPage* page, TextPageCallback callback, void* context);
 

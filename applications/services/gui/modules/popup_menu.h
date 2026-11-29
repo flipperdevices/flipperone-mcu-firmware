@@ -4,13 +4,13 @@
 #include <gui/view.h>
 #include <gui/image.h>
 #include <input/input.h>
+#include <gui/modules/window.h>
 
-#define POPUP_MENU_EXIT_ID SIZE_MAX // Special ID for exit/back action, not a real item ID
+#define POPUP_MENU_EXIT_ID SIZE_MAX // Back closed the menu, not a real item ID
+#define POPUP_MENU_KEY_ID  (SIZE_MAX - 1) // Its key closed the menu, not a real item ID
 
-// Clay sorts floating elements across the whole screen: above any app's
-#define POPUP_MENU_Z_INDEX     1000
 // The softkey that opens the menu, drawn active over it and its selector
-#define POPUP_MENU_KEY_Z_INDEX (POPUP_MENU_Z_INDEX + 100)
+#define POPUP_MENU_KEY_Z_INDEX (WINDOW_Z_INDEX + 100)
 
 typedef struct PopupMenu PopupMenu;
 typedef struct PopupMenuItem PopupMenuItem;
@@ -49,11 +49,11 @@ void popup_menu_set_align(PopupMenu* menu, PopupMenuAlign align);
 
 void popup_menu_set_position(PopupMenu* menu, size_t item_id);
 
-/** Showing the menu draws its key pressed: its key opens it, and lifts on release */
-void popup_menu_set_visible(PopupMenu* menu, bool visible);
+/** Show the menu. key_pressed: its key opened it and is down, drawn pressed
+ * until released; a menu shown by another key draws its own lifted. */
+void popup_menu_show(PopupMenu* menu, bool key_pressed);
 
-/** Lift or press the key the menu draws: a menu shown by another key draws its own lifted */
-void popup_menu_set_key_pressed(PopupMenu* menu, bool pressed);
+void popup_menu_hide(PopupMenu* menu);
 
 void popup_menu_set_callback(PopupMenu* menu, PopupMenuCallback callback, void* context);
 
