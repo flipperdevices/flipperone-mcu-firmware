@@ -363,7 +363,9 @@ static void power_auto_off_timer_callback(void* context) {
 
 static bool power_auto_off_set_time_impl(Power* instance, uint32_t time_s) {
     instance->auto_off_time_s = MIN(time_s, POWER_AUTO_OFF_TIME_MAX_S);
-    furi_hal_nvm_set_uint32(SETTINGS_POWER_AUTO_OFF_TIME, instance->auto_off_time_s);
+    if(furi_hal_nvm_set_uint32(SETTINGS_POWER_AUTO_OFF_TIME, instance->auto_off_time_s) != FuriHalNvmStorageOK) {
+        FURI_LOG_E(TAG, "Failed to save %s: lost on reset", SETTINGS_POWER_AUTO_OFF_TIME);
+    }
     power_auto_off_restart(instance);
     return true;
 }
