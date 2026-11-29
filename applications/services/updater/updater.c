@@ -6,6 +6,7 @@
 #include <hardware/structs/watchdog.h>
 #include <hardware/structs/powman.h>
 #include <furi_hal_power.h>
+#include <api_lock.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 
@@ -81,8 +82,13 @@ typedef struct {
         UpdaterMessageAbortUpdate,
         UpdaterMessageWriteBlockStart,
         UpdaterMessageWriteBlockDone,
+        UpdaterMessageRollback,
     } type;
     union {
+        struct {
+            FuriApiLock lock;
+            bool* result;
+        } rollback;
         uint16_t fw_crc;
         uint16_t fw_blocks;
         struct {
@@ -405,12 +411,37 @@ static void updater_write_block_done(Updater* updater, const UpdaterMessage* msg
     }
 }
 
+// An update erases and rewrites the other slot, and once done it holds the new
+// image there, not the previous one
+static bool updater_rollback_allowed(Updater* updater) {
+    if(!updater->update_supported) return false;
+    if(updater->state != UpdaterStateIdle && updater->state != UpdaterStateError) return false;
+    return furi_hal_flash_fw_partition_is_valid(updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
+}
+
+// In the updater thread, so no update starts between the check and the reset
+static bool updater_rollback_impl(Updater* updater) {
+    if(!updater_rollback_allowed(updater)) {
+        FURI_LOG_W(TAG, "Rollback refused: no previous image or an update in progress");
+        return false;
+    }
+    // Invalidated, the active image boots no more: the boot ROM starts the other
+    if(!furi_hal_flash_fw_partition_invalidate(updater->active_partition)) {
+        FURI_LOG_E(TAG, "Rollback: failed to invalidate the active image");
+        return false;
+    }
+    FURI_LOG_I(TAG, "Rollback: resetting into the previous image");
+    furi_hal_power_reset();
+    return true;
+}
+
 static void updater_handle_message(Updater* updater, const UpdaterMessage* msg) {
     furi_check(updater);
     furi_check(msg);
 
-    // Promote ISR errors first, but never drop Abort: it is the recovery path
-    if(updater_promote_isr_error(updater) && msg->type != UpdaterMessageAbortUpdate) return;
+    // Promote ISR errors first, but never drop Abort: it is the recovery path;
+    // nor Rollback, whose caller waits for the answer
+    if(updater_promote_isr_error(updater) && msg->type != UpdaterMessageAbortUpdate && msg->type != UpdaterMessageRollback) return;
 
     switch(msg->type) {
     case UpdaterMessageStartUpdate:
@@ -438,6 +469,10 @@ static void updater_handle_message(Updater* updater, const UpdaterMessage* msg) 
             updater->update_params.blocks = msg->fw_blocks;
             updater->update_params.size_set = true;
         }
+        break;
+    case UpdaterMessageRollback:
+        *msg->rollback.result = updater_rollback_impl(updater);
+        api_lock_unlock(msg->rollback.lock);
         break;
     default:
         break;
@@ -598,4 +633,21 @@ void updater_activate(Updater* updater) {
 UpdaterBootType updater_get_boot_type(Updater* updater) {
     furi_check(updater);
     return updater->boot_type;
+}
+
+bool updater_can_rollback(Updater* updater) {
+    furi_check(updater);
+    return updater_rollback_allowed(updater);
+}
+
+bool updater_rollback(Updater* updater) {
+    furi_check(updater);
+    bool result = false;
+    const UpdaterMessage msg = {
+        .type = UpdaterMessageRollback,
+        .rollback = {.lock = api_lock_alloc_locked(), .result = &result},
+    };
+    furi_check(furi_message_queue_put(updater->message_queue, &msg, FuriWaitForever) == FuriStatusOk);
+    api_lock_wait_unlock_and_free(msg.rollback.lock);
+    return result;
 }

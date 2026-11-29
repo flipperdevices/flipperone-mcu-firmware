@@ -3,7 +3,7 @@
 #include <gui/modules/menu.h>
 #include <gui/modules/confirm.h>
 #include <furi_hal_power.h>
-#include <furi_hal_flash.h>
+#include <updater/updater.h>
 
 #define TAG "SystemMenu"
 
@@ -45,23 +45,6 @@ static const ConfirmContent mcu_rollback_content = {
     .line_count = COUNT_OF(mcu_rollback_lines),
 };
 
-// The other firmware slot holds a valid image to go back to
-static bool system_menu_rollback_available(void) {
-    FlashPartitionId active;
-    if(!furi_hal_flash_get_active_fw_partition(&active)) return false;
-    return furi_hal_flash_fw_partition_is_valid(active == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
-}
-
-// Invalidated, the active image boots no more: the boot ROM starts the other
-static void system_menu_rollback(void) {
-    FlashPartitionId active;
-    if(!furi_hal_flash_get_active_fw_partition(&active) || !furi_hal_flash_fw_partition_invalidate(active)) {
-        FURI_LOG_E(TAG, "Failed to invalidate the active firmware");
-        return;
-    }
-    furi_hal_power_reset();
-}
-
 // In the GUI thread, from the window's input
 static void system_menu_confirm_callback(bool confirmed, void* context) {
     Scene* scene = context;
@@ -72,7 +55,9 @@ static void system_menu_confirm_callback(bool confirmed, void* context) {
         // The boot ROM's USB mass storage takes a .UF2
         furi_hal_power_enter_bootsel();
     } else if(scene_data->confirming == SystemMenuItemMcuRollback) {
-        system_menu_rollback();
+        Updater* updater = furi_record_open(RECORD_UPDATER);
+        updater_rollback(updater);
+        furi_record_close(RECORD_UPDATER);
     }
 }
 
@@ -118,7 +103,10 @@ static void system_menu_on_enter(Scene* scene, void* context) {
     menu_add_item(scene_data->menu, "Self Check", SystemMenuItemSelfCheck, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "CPU Recovery", SystemMenuItemCpuRecovery, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "MCU Recovery", SystemMenuItemMcuRecovery, MenuItemSubTypeNone);
-    if(system_menu_rollback_available()) {
+    Updater* updater = furi_record_open(RECORD_UPDATER);
+    const bool rollback = updater_can_rollback(updater);
+    furi_record_close(RECORD_UPDATER);
+    if(rollback) {
         menu_add_item(scene_data->menu, "MCU Rollback", SystemMenuItemMcuRollback, MenuItemSubTypeNone);
     }
     menu_add_item(scene_data->menu, "Testing", SystemMenuItemTesting, MenuItemSubTypeNone);

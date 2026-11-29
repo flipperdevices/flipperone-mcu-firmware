@@ -93,6 +93,23 @@ bool updater_has_staged_image(Updater* updater);
 void updater_activate(Updater* updater);
 
 /**
+ * @brief Whether the other slot holds the previous image and no update runs.
+ *
+ * @param updater Updater instance.
+ * @return true if updater_rollback() would go back to it now.
+ */
+bool updater_can_rollback(Updater* updater);
+
+/**
+ * @brief Go back to the previous image: the running one is invalidated and
+ *        the MCU resets. Checked again in the updater thread.
+ *
+ * @param updater Updater instance.
+ * @return false when refused or failed; does not return on success.
+ */
+bool updater_rollback(Updater* updater);
+
+/**
  * @brief How this boot relates to an update.
  *
  * @param updater Updater instance.
