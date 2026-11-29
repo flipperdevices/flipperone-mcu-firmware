@@ -175,9 +175,9 @@ static void gui_redraw(Gui* gui) {
     } else {
         Clay_ResetMeasureTextCache();
         /* Clay keeps a scroll per container ID. This drops the scrolls of
-         * containers gone from the last frame, or a stale one takes over a new
-         * container laid out in its element, and keeps the rest within their
-         * content. */
+         * containers gone from the screen (one moved into a dropped one's
+         * place goes a frame later), or a stale one takes over a new container
+         * laid out in its element; and keeps the rest within their content. */
         Clay_UpdateScrollContainers(false, (Clay_Vector2){0, 0}, 0);
         Clay_BeginLayout();
 

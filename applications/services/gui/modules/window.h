@@ -49,9 +49,9 @@ typedef struct {
 
 void window_init(Window* window);
 
-/** Render callback of a ClayCustomElement: the selection frame of a menu line
- * in the element's box, an outline with corners cut by 2 pixels and a 1 pixel
- * shadow right and below */
+/** Render callback of a ClayCustomElement: the selection frame of a menu line,
+ * a popup menu line or a button in the element's box, an outline with corners
+ * cut by 2 pixels and a 1 pixel shadow right and below */
 void window_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context);
 
 /** Render callback of a ClayCustomElement: a scrollbar outside a window in
