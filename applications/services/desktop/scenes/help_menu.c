@@ -49,14 +49,26 @@ static const HelpSection* const help_sections[HelpSubmenuCount] = {
 
 // The callbacks below run in the GUI thread, from the menus' and the page's input
 
-static void help_menu_close(HelpMenuData* help) {
-    desktop_send_scene_event(help->desktop, DesktopSceneEventTypeToggleHelpMenu, help->desktop);
-}
-
 static void help_menu_open_page(HelpMenuData* help, const TextPageContent* content) {
     text_page_set_content(help->page, content);
     view_set_enabled(help->page_view, true);
     popup_menu_hide(help->open_submenu ? help->open_submenu->menu : help->menu);
+}
+
+static void help_menu_close_submenu(HelpMenuData* help) {
+    if(!help->open_submenu) return;
+    popup_menu_hide(help->open_submenu->menu);
+    view_set_enabled(help->open_submenu->view, false);
+    help->open_submenu = NULL;
+}
+
+/* Everything closes here at once, before the scene exits in the desktop thread:
+ * a key pressed in between finds no menu or page to open more from */
+static void help_menu_close(HelpMenuData* help) {
+    view_set_enabled(help->page_view, false);
+    help_menu_close_submenu(help);
+    popup_menu_hide(help->menu);
+    desktop_send_scene_event(help->desktop, DesktopSceneEventTypeToggleHelpMenu, help->desktop);
 }
 
 // Help closes it all, Back goes back to the menu the page opened from
@@ -68,13 +80,6 @@ static void help_menu_page_closed(TextPageExit exit, void* context) {
         view_set_enabled(help->page_view, false);
         popup_menu_show(help->open_submenu ? help->open_submenu->menu : help->menu, false);
     }
-}
-
-static void help_menu_close_submenu(HelpMenuData* help) {
-    if(!help->open_submenu) return;
-    popup_menu_hide(help->open_submenu->menu);
-    view_set_enabled(help->open_submenu->view, false);
-    help->open_submenu = NULL;
 }
 
 static void help_menu_submenu_selected(size_t item_id, void* context) {
