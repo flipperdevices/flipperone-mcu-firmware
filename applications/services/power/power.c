@@ -10,6 +10,7 @@
 #include <drivers/bq2579x/bq2579x.h>
 #include <drivers/bq28z620/bq28z620.h>
 #include <furi_bsp.h>
+#include <furi_bsp_linux.h>
 #include <furi_hal_nvm.h>
 #include <settings/settings.h>
 #include <input/input.h>
@@ -46,6 +47,10 @@ struct Power {
     uint32_t auto_off_time_s; // 0: never
     bool auto_off_held;
     uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
+
+    // Read once at start: the gauge shares its bus with a running host
+    bool battery_charge_known;
+    uint8_t battery_charge;
 };
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
@@ -448,6 +453,15 @@ static Power* power_alloc(void) {
 
     furi_event_loop_subscribe_message_queue(instance->event_loop, instance->message_queue, FuriEventLoopEventIn, power_message_queue_callback, instance);
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
+
+    // Only while the host is off: its own transactions share the bus
+    if(instance->bq28z620_header && !furi_bsp_linux_is_load()) {
+        uint8_t charge = 0;
+        if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
+            instance->battery_charge = MIN(charge, 100);
+            instance->battery_charge_known = true;
+        }
+    }
 
     instance->auto_off_timer = furi_event_loop_timer_alloc(instance->event_loop, power_auto_off_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     if(furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &instance->auto_off_time_s) != FuriHalNvmStorageOK ||
@@ -949,4 +963,12 @@ bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s) {
     // Rounded up: it reads the full time right after a key press
     *remaining_s = left > 0 ? ((uint64_t)left * 1000 / furi_kernel_get_tick_frequency() + 999) / 1000 : 0;
     return true;
+}
+
+bool power_get_battery_charge(Power* instance, uint8_t* percent) {
+    furi_check(instance);
+    furi_check(percent);
+    // Both written before the record exists, never after
+    if(instance->battery_charge_known) *percent = instance->battery_charge;
+    return instance->battery_charge_known;
 }

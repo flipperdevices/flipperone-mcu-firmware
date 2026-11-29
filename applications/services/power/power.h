@@ -82,6 +82,10 @@ bool power_bq28z620_get_charging_voltage(Power* instance, float* charging_voltag
 bool power_bq28z620_get_charging_current(Power* instance, int16_t* charging_current);
 bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capacity);
 
+/** The battery charge in percent, read once when the service started with the
+ * host off; false when it is not known */
+bool power_get_battery_charge(Power* instance, uint8_t* percent);
+
 /** Power off after time_s without a key press or a touch, 0 never. Kept in NVM. */
 void power_auto_off_set_time(Power* instance, uint32_t time_s);
 

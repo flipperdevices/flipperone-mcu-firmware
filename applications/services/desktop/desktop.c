@@ -396,6 +396,17 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     }
 }
 
+// The home screen draws its own top line, the header is for the other screens
+static void desktop_update_header(Desktop* desktop) {
+    const bool shown = !scene_is_active(desktop->main_scene);
+    if(shown == scene_is_active(desktop->header_scene)) return;
+    if(shown) {
+        scene_enter(desktop->header_scene, desktop);
+    } else {
+        scene_exit(desktop->header_scene, desktop);
+    }
+}
+
 static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context) {
     furi_check(context);
     Desktop* desktop = context;
@@ -500,6 +511,8 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     }
     }
 
+    desktop_update_header(desktop);
+
     if(message.event == DesktopSceneEventTypePowerUpdate) {
         scene_event(desktop->main_scene, message.event, message.data);
     }
@@ -555,8 +568,8 @@ static Desktop* desktop_alloc(void) {
     gui_add_view(desktop->gui, scene_get_view(desktop->debug_menu_scene), GuiViewPriorityApplication - 1);
     gui_add_view(desktop->gui, scene_get_view(desktop->power_menu_scene), GuiViewPriorityPowerMenu);
 
-    scene_enter(desktop->header_scene, desktop);
     scene_enter(desktop->main_scene, desktop);
+    desktop_update_header(desktop);
 
     furi_record_create(RECORD_DESKTOP, desktop);
 
