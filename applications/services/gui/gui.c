@@ -177,7 +177,7 @@ static void gui_redraw(Gui* gui) {
         /* Clay keeps a scroll per container ID. This drops the scrolls of
          * containers gone from the last frame, or a stale one takes over a new
          * container laid out in its element, and keeps the rest within their
-         * content, or a short list opens scrolled as the list before it was. */
+         * content. */
         Clay_UpdateScrollContainers(false, (Clay_Vector2){0, 0}, 0);
         Clay_BeginLayout();
 
