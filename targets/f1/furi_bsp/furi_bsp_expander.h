@@ -9,9 +9,6 @@ typedef enum {
     FuriBspControlExpanderMainCpu,
 } FuriBspControlExpanderMain;
 
-/** Main expander outputs that power the host: all set while it is powered */
-#define FURI_BSP_EXPANDER_MAIN_HOST_POWER (OutputExpMainUsb20Sel | OutputExpMainVcc5v0SysS5En)
-
 typedef enum {
     FuriBspDeviceExpanderControl = (1 << 0),
     FuriBspDeviceExpanderMain = (1 << 1),

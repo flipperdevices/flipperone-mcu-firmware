@@ -151,7 +151,7 @@ static void furi_bsp_expander_main_init(void) {
     if(expander_main->handle) {
         FURI_LOG_I(TAG, "Initializing Main Expander");
         uint32_t output_mask = furi_bsp_expander_main_read_output();
-        if((output_mask & FURI_BSP_EXPANDER_MAIN_HOST_POWER) == FURI_BSP_EXPANDER_MAIN_HOST_POWER) {
+        if(output_mask & OutputExpMainVcc5v0SysS5En) {
             // A host powered across an MCU reset keeps driving the expander: its outputs stay as they are
             FURI_LOG_I(TAG, "Host is powered: the CPU keeps the main expander");
             expander_main->control_state = FuriBspControlExpanderMainCpu;
