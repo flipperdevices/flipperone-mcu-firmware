@@ -28,6 +28,9 @@ typedef struct __attribute__((packed)) {
 #define FURI_HAL_OTP_PUBLIC_SIZE  64 /* X || Y */
 #define FURI_HAL_OTP_SIGN_SIZE    64 /* r || s */
 
+/* The boot ROM's USB drive name, from the white label */
+#define FURI_HAL_OTP_USB_VOLUME_LABEL "FlipOneMCU"
+
 typedef enum {
     FuriHalOtpCurveSecp256r1 = 1, /* ECDSA P-256 with SHA-256 */
 } FuriHalOtpCurve;

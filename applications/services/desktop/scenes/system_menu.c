@@ -4,6 +4,7 @@
 #include <gui/modules/confirm.h>
 #include <host/host.h>
 #include <updater/updater.h>
+#include <furi_hal_otp.h>
 
 #define TAG "SystemMenu"
 
@@ -24,7 +25,7 @@ typedef struct {
 } SystemMenuData;
 
 static const ConfirmLine mcu_recovery_lines[] = {
-    {.text = "Upload .UF2 firmware to FlipperOneMCU"},
+    {.text = "Upload .UF2 firmware to " FURI_HAL_OTP_USB_VOLUME_LABEL},
     {.text = "Mass Storage Device through USB-C1"},
 };
 

@@ -36,7 +36,7 @@ static FuriMutex* furi_hal_otp_mutex;
 #define OTP_USB_ATTRIBUTES   0x80
 #define OTP_USB_MANUFACTURER "Flipper FZCO"
 #define OTP_USB_PRODUCT      "Flipper One MCU Bootloader"
-#define OTP_USB_VOLUME_LABEL "FlipOneMCU"
+#define OTP_USB_VOLUME_LABEL FURI_HAL_OTP_USB_VOLUME_LABEL
 #define OTP_SCSI_VENDOR      "Flipper"
 #define OTP_SCSI_PRODUCT     "One"
 #define OTP_SCSI_VERSION     "1.00"
