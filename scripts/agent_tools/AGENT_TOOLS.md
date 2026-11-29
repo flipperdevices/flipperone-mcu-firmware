@@ -27,7 +27,7 @@ Not done or not verified yet. Treat these as unknown, not as working:
 - Port lookup on Linux and Windows. It follows how those systems name CDC ports and has not been run there.
 - Probe selection on Windows is not implemented: `F1_PROBE` has no effect there, set `F1_PORT_<ROLE>` instead.
 - Flashing the Linux host through maskrom. Entering maskrom works; the flashing itself was not tried.
-- The `Maskrom` item in the MCU Settings menu.
+- Starting maskrom from the MCU settings menu.
 - The refusal of a probe with firmware older than 0.7.0 was not exercised: no such probe was left to try.
 
 ## Start of session
@@ -142,7 +142,7 @@ How it works, for when you need the pieces:
 `cli "desktop start_app cpu_app_maskrom"` powers the host with its maskrom line held for one second, so the SoC stays in its boot ROM and waits for a loader over its own USB port instead of booting. `cli "desktop stop_app"` powers the host off again; a normal `linux start` works afterwards.
 
 - What you can see of it: the MCU log has `CPU app started with arg: maskrom`, the Linux console stays silent (a normal start prints DDR training and U-Boot within a second), the device screen is black, `linux state` says `powered in maskrom mode`.
-- The MCU Settings menu has a `Maskrom` item as well; it was not tried.
+- The MCU settings menu starts it as well, after a confirm window; that was not tried.
 - Flashing the host through maskrom needs a USB cable from the host's port to this machine and Rockchip tooling. That part was not tried here.
 
 ### MCU reset while Linux runs
