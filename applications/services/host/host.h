@@ -60,6 +60,14 @@ void host_power_restart(Host* instance);
 /** Power the host into the SoC maskrom; the strap is released after a second. */
 void host_power_maskrom(Host* instance);
 
+/** Restart the MCU into the boot ROM's USB mass storage, which takes a .UF2:
+ * the host cut, PD and the charger to defaults first. Does not return. */
+void host_enter_bootloader(Host* instance);
+
+/** Power-cycle the whole device through the charger: the host cut, PD and the
+ * charger to defaults first. Does not return. */
+void host_system_reboot(Host* instance);
+
 HostState host_get_state(Host* instance);
 
 /** Publishes the new HostState on every change, from the host thread. On entering

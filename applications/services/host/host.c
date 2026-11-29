@@ -9,6 +9,7 @@
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <hardware/structs/powman.h>
+#include <furi_hal_power.h>
 
 #define TAG "Host"
 
@@ -52,6 +53,8 @@ typedef enum {
     HostMessageTypePowerOff,
     HostMessageTypePowerRestart,
     HostMessageTypePowerMaskrom,
+    HostMessageTypeEnterBootloader,
+    HostMessageTypeSystemReboot,
     HostMessageTypeSetResetResponse,
     HostMessageTypeSetResetDelay,
 } HostMessageType;
@@ -177,6 +180,22 @@ static void host_power_maskrom_internal(Host* instance) {
     furi_bsp_linux_maskrom(true);
     furi_event_loop_timer_start(instance->maskrom_timer, HOST_MASKROM_RELEASE_MS);
     host_set_state(instance, HostStateMaskrom);
+}
+
+// The MCU leaves its firmware: the rails and the PD contract go back to their
+// defaults first, nothing manages them until it runs again
+
+static void host_enter_bootloader_internal(Host* instance) {
+    host_power_cut(instance);
+    furi_hal_power_enter_bootsel();
+}
+
+static void host_system_reboot_internal(Host* instance) {
+    host_power_cut(instance);
+    furi_delay_ms(100);
+    while(!power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) {
+        furi_delay_ms(1000);
+    }
 }
 
 static void host_maskrom_timer_callback(void* context) {
@@ -312,6 +331,12 @@ static void host_message_queue_callback(FuriEventLoopObject* object, void* conte
         break;
     case HostMessageTypePowerMaskrom:
         host_power_maskrom_internal(instance);
+        break;
+    case HostMessageTypeEnterBootloader:
+        host_enter_bootloader_internal(instance);
+        break;
+    case HostMessageTypeSystemReboot:
+        host_system_reboot_internal(instance);
         break;
     case HostMessageTypeSetResetResponse:
         host_set_reset_response_internal(instance, msg.as.reset_response);
@@ -520,6 +545,16 @@ void host_power_restart(Host* instance) {
 
 void host_power_maskrom(Host* instance) {
     HostMessage msg = {.type = HostMessageTypePowerMaskrom};
+    host_send_message(instance, &msg);
+}
+
+void host_enter_bootloader(Host* instance) {
+    HostMessage msg = {.type = HostMessageTypeEnterBootloader};
+    host_send_message(instance, &msg);
+}
+
+void host_system_reboot(Host* instance) {
+    HostMessage msg = {.type = HostMessageTypeSystemReboot};
     host_send_message(instance, &msg);
 }
 

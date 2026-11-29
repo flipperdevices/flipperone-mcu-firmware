@@ -4,7 +4,7 @@
 #include <toolbox/property.h>
 
 #include <power/power.h>
-#include <pd/pd.h>
+#include <host/host.h>
 #include "power_show_cli.h"
 #include "power_consumption_cli.h"
 
@@ -39,18 +39,6 @@ typedef struct {
     const char* description;
     bool (*execute)(PipeSide*, FuriString*);
 } PowerCmd;
-
-static void power_cli_reset_pd_and_charger(void) {
-    Pd* pd = furi_record_open(RECORD_PD);
-    PdDevice pd_device;
-    pd_reset_config(pd);
-    furi_record_close(RECORD_PD);
-
-    Power* power = furi_record_open(RECORD_POWER);
-    PowerDevice power_device;
-    power_bq2579x_reset_config(power);
-    furi_record_close(RECORD_POWER);
-}
 
 static bool power_cli_off(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
@@ -93,28 +81,18 @@ static bool power_cli_ship_mode(PipeSide* pipe, FuriString* args) {
 static bool power_cli_reboot(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
-
-    power_cli_reset_pd_and_charger();
-
-    Power* power = furi_record_open(RECORD_POWER);
-
-    furi_delay_ms(100);
-    bool success = false;
-    do {
-        success = power_bq2579x_set_power_switch(power, Bq2579xPowerReset);
-        furi_delay_ms(1000);
-    } while(!success);
-
-    furi_record_close(RECORD_POWER);
-    return success;
+    Host* host = furi_record_open(RECORD_HOST);
+    host_system_reboot(host);
+    furi_record_close(RECORD_HOST);
+    return true;
 }
 
 static bool power_cli_boot(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
-    Power* power = furi_record_open(RECORD_POWER);
-    power_enter_bootloader(power);
-    furi_record_close(RECORD_POWER);
+    Host* host = furi_record_open(RECORD_HOST);
+    host_enter_bootloader(host);
+    furi_record_close(RECORD_HOST);
     return true;
 }
 

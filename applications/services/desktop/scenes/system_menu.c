@@ -2,7 +2,7 @@
 #include "../scene.h"
 #include <gui/modules/menu.h>
 #include <gui/modules/confirm.h>
-#include <power/power.h>
+#include <host/host.h>
 #include <updater/updater.h>
 
 #define TAG "SystemMenu"
@@ -52,9 +52,9 @@ static void system_menu_confirm_callback(bool confirmed, void* context) {
     view_set_enabled(scene_data->confirm_view, false);
     if(!confirmed) return;
     if(scene_data->confirming == SystemMenuItemMcuRecovery) {
-        Power* power = furi_record_open(RECORD_POWER);
-        power_enter_bootloader(power);
-        furi_record_close(RECORD_POWER);
+        Host* host = furi_record_open(RECORD_HOST);
+        host_enter_bootloader(host);
+        furi_record_close(RECORD_HOST);
     } else if(scene_data->confirming == SystemMenuItemMcuRollback) {
         Updater* updater = furi_record_open(RECORD_UPDATER);
         updater_rollback(updater);

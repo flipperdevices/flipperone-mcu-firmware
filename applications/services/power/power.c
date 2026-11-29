@@ -15,8 +15,6 @@
 #include <settings/settings.h>
 #include <input/input.h>
 #include <input_touch/input_touch.h>
-#include <pd/pd.h>
-#include <furi_hal_power.h>
 
 #define TAG "Power"
 
@@ -996,14 +994,4 @@ bool power_off(Power* instance) {
     bool result;
     POWER_API_CALL(0, power_off_impl, instance, result);
     return result;
-}
-
-void power_enter_bootloader(Power* instance) {
-    furi_check(instance);
-    // No firmware runs in the boot ROM to manage them
-    Pd* pd = furi_record_open(RECORD_PD);
-    pd_reset_config(pd);
-    furi_record_close(RECORD_PD);
-    power_bq2579x_reset_config(instance);
-    furi_hal_power_enter_bootsel();
 }
