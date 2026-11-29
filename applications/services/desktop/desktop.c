@@ -11,7 +11,7 @@
 #define DESKTOP_APP_MESSAGE_QUEUE_SIZE         4
 #define DESKTOP_SCENE_EVENT_MESSAGE_QUEUE_SIZE 16
 
-// The auto power off countdown shows seconds in its last minute
+// Every second on any screen: the auto power off countdown shows seconds in its last minute
 #define DESKTOP_POWER_UPDATE_PERIOD_MS 1000
 
 #define TAG "DesktopSrv"

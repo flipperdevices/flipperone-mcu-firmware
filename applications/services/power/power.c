@@ -42,7 +42,7 @@ struct Power {
     volatile bool otg_enabled;
     FuriCallbackWithContext otg_overcurrent;
 
-    // Auto power off: the power thread writes, others read the deadline
+    // Auto power off: the power thread writes, others read the time and the deadline
     FuriEventLoopTimer* auto_off_timer;
     uint32_t auto_off_time_s; // 0: never
     bool auto_off_held;
