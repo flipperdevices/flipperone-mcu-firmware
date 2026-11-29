@@ -55,6 +55,8 @@ static void leds_menu_on_enter(Scene* scene, void* context) {
 
     MenuItem* item = menu_add_item(scene_data->menu, "LEDs", LedsMenuItemLeds, MenuItemSubTypeSelector);
     menu_item_selector_configure(scene_data->menu, item, COUNT_OF(led_batches), led_batches_select_callback);
+    // Shown is applied: the menu calls back only on a change
+    led_set_color_batch_simple(led_batches[0].items);
     menu_item_selector_set_value(scene_data->menu, item, 0, led_batches[0].text);
     menu_set_position(scene_data->menu, scene_get_state(scene));
 }
