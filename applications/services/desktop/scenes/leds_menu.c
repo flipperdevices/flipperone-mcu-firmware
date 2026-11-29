@@ -96,7 +96,7 @@ static void leds_menu_on_enter(Scene* scene, void* context) {
 
     scene_data->menu = menu_alloc(view);
     menu_set_callback(scene_data->menu, leds_menu_callback, scene);
-    menu_set_title(scene_data->menu, "> Settings > Testing > LEDs");
+    menu_set_title(scene_data->menu, "> Settings > System > Testing > LEDs");
 
     Led* led = furi_record_open(RECORD_LEDS);
     uint8_t brightness = 0;

@@ -7,8 +7,7 @@
 #define TAG "PowerSettings"
 
 typedef enum {
-    PowerSettingsItemBattery = 0,
-    PowerSettingsItemAutoOff,
+    PowerSettingsItemAutoOff = 0,
 } PowerSettingsItem;
 
 static const struct {
@@ -39,7 +38,6 @@ static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* c
     if(item == NULL) {
         FURI_LOG_I(TAG, "Exit");
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSettingsMenu, scene);
-    } else if(item_id == PowerSettingsItemBattery) {
     }
 }
 
@@ -62,11 +60,9 @@ static void power_settings_on_enter(Scene* scene, void* context) {
 
     scene_data->menu = menu_alloc(view);
     menu_set_callback(scene_data->menu, power_settings_menu_callback, scene);
-    menu_set_title(scene_data->menu, "> Settings > Power Management");
+    menu_set_title(scene_data->menu, "> Settings > Power");
 
-    menu_add_item(scene_data->menu, "Battery", PowerSettingsItemBattery, MenuItemSubTypeNone);
-
-    scene_data->auto_off_item = menu_add_item(scene_data->menu, "Power OFF when inactive", PowerSettingsItemAutoOff, MenuItemSubTypeSelector);
+    scene_data->auto_off_item = menu_add_item(scene_data->menu, "Power OFF Timeout", PowerSettingsItemAutoOff, MenuItemSubTypeSelector);
     menu_item_selector_configure(scene_data->menu, scene_data->auto_off_item, COUNT_OF(auto_off_time_values), power_settings_auto_off_callback);
 
     Power* power = furi_record_open(RECORD_POWER);

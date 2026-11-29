@@ -122,12 +122,12 @@ static void display_settings_on_enter(Scene* scene, void* context) {
     menu_set_callback(scene_data->menu, display_settings_menu_callback, scene);
     menu_set_title(scene_data->menu, "> Settings > Display");
 
-    scene_data->brightness_item = menu_add_item(scene_data->menu, "Backlight", DisplaySettingsItemBrightness, MenuItemSubTypeSelector);
+    scene_data->brightness_item = menu_add_item(scene_data->menu, "Brightness", DisplaySettingsItemBrightness, MenuItemSubTypeSelector);
     menu_item_selector_configure(scene_data->menu, scene_data->brightness_item, COUNT_OF(brightness_values), display_brightness_selector_callback);
     scene_data->brightness_state_sub =
         furi_state_subscribe(led_get_brightness_state(scene_data->led, LedGroupDisplayBacklight), display_brightness_state_callback, scene_data);
 
-    scene_data->bl_time_item = menu_add_item(scene_data->menu, "Backlight OFF when inactive", DisplaySettingsItemTime, MenuItemSubTypeSelector);
+    scene_data->bl_time_item = menu_add_item(scene_data->menu, "Backlight Timeout", DisplaySettingsItemTime, MenuItemSubTypeSelector);
     menu_item_selector_configure(scene_data->menu, scene_data->bl_time_item, COUNT_OF(backlight_time_values), display_time_selector_callback);
     scene_data->bl_time_state_sub = furi_state_subscribe(led_get_backlight_time_state(scene_data->led), display_time_state_callback, scene_data);
 }

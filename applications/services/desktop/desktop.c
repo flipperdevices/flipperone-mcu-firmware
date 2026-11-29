@@ -64,6 +64,8 @@ struct Desktop {
     Scene* settings_menu_scene;
     Scene* display_settings_scene;
     Scene* power_settings_scene;
+    Scene* system_menu_scene;
+    Scene* cpu_recovery_menu_scene;
     Scene* testing_menu_scene;
     Scene* leds_menu_scene;
     Scene* debug_menu_scene;
@@ -375,6 +377,8 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     case DesktopSceneEventTypeEnterSettingsMenu:
     case DesktopSceneEventTypeEnterDisplaySettings:
     case DesktopSceneEventTypeEnterPowerSettings:
+    case DesktopSceneEventTypeEnterSystemMenu:
+    case DesktopSceneEventTypeEnterCpuRecovery:
     case DesktopSceneEventTypeEnterTestingMenu:
     case DesktopSceneEventTypeEnterLedsMenu:
         // Their data is the scene they leave
@@ -458,6 +462,16 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     case DesktopSceneEventTypeEnterPowerSettings:
         if(message.data) scene_exit(message.data, desktop);
         scene_enter(desktop->power_settings_scene, desktop);
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeEnterSystemMenu:
+        if(message.data) scene_exit(message.data, desktop);
+        scene_enter(desktop->system_menu_scene, desktop);
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeEnterCpuRecovery:
+        if(message.data) scene_exit(message.data, desktop);
+        scene_enter(desktop->cpu_recovery_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterTestingMenu:
@@ -549,6 +563,8 @@ static Desktop* desktop_alloc(void) {
     desktop->settings_menu_scene = scene_alloc(&scene_settings_menu_callbacks, desktop);
     desktop->display_settings_scene = scene_alloc(&scene_display_settings_callbacks, desktop);
     desktop->power_settings_scene = scene_alloc(&scene_power_settings_callbacks, desktop);
+    desktop->system_menu_scene = scene_alloc(&scene_system_menu_callbacks, desktop);
+    desktop->cpu_recovery_menu_scene = scene_alloc(&scene_cpu_recovery_menu_callbacks, desktop);
     desktop->testing_menu_scene = scene_alloc(&scene_testing_menu_callbacks, desktop);
     desktop->leds_menu_scene = scene_alloc(&scene_leds_menu_callbacks, desktop);
     desktop->debug_menu_scene = scene_alloc(&scene_debug_menu_callbacks, desktop);
@@ -560,6 +576,8 @@ static Desktop* desktop_alloc(void) {
     scene_add_to_gui(desktop->settings_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->display_settings_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->power_settings_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->system_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->cpu_recovery_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->testing_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     // Over the home screen it opens from

@@ -16,6 +16,8 @@ typedef enum {
 
     DesktopSceneEventTypeEnterDisplaySettings,
     DesktopSceneEventTypeEnterPowerSettings,
+    DesktopSceneEventTypeEnterSystemMenu,
+    DesktopSceneEventTypeEnterCpuRecovery,
     DesktopSceneEventTypeEnterTestingMenu,
     DesktopSceneEventTypeEnterLedsMenu,
 
