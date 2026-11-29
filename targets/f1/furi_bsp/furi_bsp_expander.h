@@ -74,8 +74,8 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control);
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void);
 
 /** Hold the 5 V supply of the up ports (two USB ports, the HDMI pull-ups, the
- * USB-C mux) on: it stays on while it has users. Under a running host the
- * MCU does not switch it. */
+ * USB-C mux) on: it stays on while it has users. A running host holds it on
+ * itself, the MCU does not switch it then. */
 void furi_bsp_expander_up_ports_power_acquire(void);
 
 /** Undo one furi_bsp_expander_up_ports_power_acquire() */

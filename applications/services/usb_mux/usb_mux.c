@@ -74,20 +74,15 @@ static UsbMux* usb_mux_alloc(void) {
     instance->event_loop = furi_event_loop_alloc();
     instance->message_queue = furi_message_queue_alloc(USB_MUX_MAX_MESSAGES, sizeof(UsbMuxMessage));
 
-    // Powered for the probe only: the self check wants to know it is there.
-    // Not under a running host, whose own transactions share the bus.
-    if(furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainMcu) {
-        furi_bsp_expander_up_ports_power_acquire();
-        furi_delay_ms(USB_MUX_POWER_UP_MS);
-        instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
-        furi_bsp_expander_up_ports_power_release();
-        if(instance->usb_mux_header) {
-            instance->device |= UsbMuxDeviceHd3ss3220;
-        } else {
-            FURI_LOG_E(TAG, "Failed to initialize HD3SS3220");
-        }
+    // Powered for the probe only: the self check wants to know it is there
+    furi_bsp_expander_up_ports_power_acquire();
+    furi_delay_ms(USB_MUX_POWER_UP_MS);
+    instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
+    furi_bsp_expander_up_ports_power_release();
+    if(instance->usb_mux_header) {
+        instance->device |= UsbMuxDeviceHd3ss3220;
     } else {
-        FURI_LOG_I(TAG, "Host is powered: HD3SS3220 not probed");
+        FURI_LOG_E(TAG, "Failed to initialize HD3SS3220");
     }
 
     if(instance->usb_mux_header) {
