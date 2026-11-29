@@ -90,7 +90,8 @@ bool power_off(Power* instance);
  * host off; false when it is not known */
 bool power_get_battery_charge(Power* instance, uint8_t* percent);
 
-/** Power off after time_s without a key press or a touch, 0 never. Kept in NVM. */
+/** Power off after time_s without a key press or a touch, 0 never, at most an
+ * hour. Kept in NVM. */
 void power_auto_off_set_time(Power* instance, uint32_t time_s);
 
 uint32_t power_auto_off_get_time(Power* instance);

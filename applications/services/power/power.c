@@ -324,7 +324,7 @@ API_WRAPPER_PARAM(bq28z620_get_design_capacity, Bq28z620Status, Bq28z620*, uint1
 // Auto power off, in the power thread
 
 #define POWER_AUTO_OFF_TIME_DEFAULT_S (60 * 60)
-#define POWER_AUTO_OFF_TIME_MAX_S     (24 * 60 * 60)
+#define POWER_AUTO_OFF_TIME_MAX_S     (60 * 60) // The longest the settings offer
 
 // Start the countdown over, or stop it when it is off or held
 static void power_auto_off_restart(Power* instance) {
@@ -358,8 +358,8 @@ static void power_auto_off_timer_callback(void* context) {
 }
 
 static bool power_auto_off_set_time_impl(Power* instance, uint32_t time_s) {
-    instance->auto_off_time_s = time_s;
-    furi_hal_nvm_set_uint32(SETTINGS_POWER_AUTO_OFF_TIME, time_s);
+    instance->auto_off_time_s = MIN(time_s, POWER_AUTO_OFF_TIME_MAX_S);
+    furi_hal_nvm_set_uint32(SETTINGS_POWER_AUTO_OFF_TIME, instance->auto_off_time_s);
     power_auto_off_restart(instance);
     return true;
 }
