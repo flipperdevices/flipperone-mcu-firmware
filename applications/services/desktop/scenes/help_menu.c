@@ -122,6 +122,8 @@ static PopupMenu* help_menu_alloc_menu(View* view, const char* title) {
     PopupMenu* menu = popup_menu_alloc(view);
     const DesktopHomeTab* tab = &desktop_home_tab_help;
     popup_menu_set_softkey(menu, PopupMenuSoftkeyStyleHomeTab, tab->index, tab->label, tab->key);
+    // Only the scene opens them: Help on the home screen, under them
+    popup_menu_set_key_opens(menu, false);
     popup_menu_set_title(menu, title);
     popup_menu_set_icon(menu, &popup_menu_help_icon);
     popup_menu_set_align(menu, PopupMenuAlignLeft);

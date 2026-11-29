@@ -38,6 +38,10 @@ void popup_menu_free(PopupMenu* menu);
  * the Power key, classic softkey 2 "Power". The label must outlive the menu. */
 void popup_menu_set_softkey(PopupMenu* menu, PopupMenuSoftkeyStyle style, size_t index, const char* label, InputKey key);
 
+/** Whether the hidden menu shows itself on its key, by default it does. A menu
+ * that its owner shows lets the key through to the views under it instead. */
+void popup_menu_set_key_opens(PopupMenu* menu, bool opens);
+
 /** Only while the menu is hidden: the last layout's pointer to the old title lives until its render */
 void popup_menu_set_title(PopupMenu* menu, const char* title);
 

@@ -23,7 +23,7 @@ typedef struct {
 
 typedef enum {
     TextPageBlockParagraph, // text broken at \n and wrapped to the page, "" for an empty line
-    TextPageBlockLine, // spans in one line, not wrapped
+    TextPageBlockLine, // at most 8 spans in one line, not wrapped
     TextPageBlockImage, // an image with lines of text beside it
 } TextPageBlockType;
 

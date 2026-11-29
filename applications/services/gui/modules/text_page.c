@@ -35,7 +35,8 @@
 // A swipe across the whole touchpad scrolls by this many pixels
 #define TEXT_PAGE_TOUCH_SCROLL 192
 
-#define TEXT_PAGE_MAX_ROWS 48
+#define TEXT_PAGE_MAX_ROWS  48
+#define TEXT_PAGE_MAX_SPANS 8 // In a line: the spans' IDs count rows by this
 
 typedef enum {
     TextPageRowHeading,
@@ -145,6 +146,7 @@ static void text_page_lay_out(TextPageModel* model, const TextPageContent* conte
             text_page_wrap(model, block->text, block);
             break;
         case TextPageBlockLine:
+            furi_check(block->span_count <= TEXT_PAGE_MAX_SPANS);
             text_page_add_row(model, TextPageRowSpans, TEXT_PAGE_LINE_HEIGHT, NULL, 0, block);
             break;
         case TextPageBlockImage: {
@@ -168,7 +170,7 @@ static void text_page_text(const char* text, size_t length, uint16_t font) {
 // An image in the line's flow, raised by its offset
 static void text_page_inline_image(size_t row, size_t index, const TextPageSpan* span) {
     CLAY(
-        CLAY_SIDI(CLAY_STRING("TextPageSpan"), row * 8 + index),
+        CLAY_SIDI(CLAY_STRING("TextPageSpan"), row * TEXT_PAGE_MAX_SPANS + index),
         {.layout = {.sizing = {.width = CLAY_SIZING_FIXED(span->image->width), .height = CLAY_SIZING_FIXED(TEXT_PAGE_LINE_HEIGHT)}}}) {
         CLAY_AUTO_ID({
             .layout = {.sizing = {.width = CLAY_SIZING_FIXED(span->image->width), .height = CLAY_SIZING_FIXED(span->image->height)}},

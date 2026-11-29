@@ -68,6 +68,7 @@ struct PopupMenu {
     PopupMenuCallback callback;
     void* context;
     InputKey key;
+    bool key_opens;
 };
 
 struct PopupMenuItem {
@@ -258,7 +259,7 @@ static bool popup_menu_input_callback(InputEvent* event, void* context) {
     bool visible = false;
     with_view_model(menu->view, PopupMenuViewModel * model, { visible = model->visible; }, false);
     if(!visible) {
-        if(event->type == InputTypePress && event->key == menu->key) {
+        if(menu->key_opens && event->type == InputTypePress && event->key == menu->key) {
             with_view_model(
                 menu->view,
                 PopupMenuViewModel * model,
@@ -314,6 +315,7 @@ PopupMenu* popup_menu_alloc(View* view) {
     PopupMenu* menu = malloc(sizeof(PopupMenu));
     menu->view = view;
     menu->key = InputKeyPower;
+    menu->key_opens = true;
 
     view_allocate_model(menu->view, ViewModelTypeLocking, sizeof(PopupMenuViewModel));
     with_view_model(
@@ -349,6 +351,11 @@ void popup_menu_set_softkey(PopupMenu* menu, PopupMenuSoftkeyStyle style, size_t
             model->softkey_index = index;
         },
         true);
+}
+
+void popup_menu_set_key_opens(PopupMenu* menu, bool opens) {
+    furi_check(menu);
+    menu->key_opens = opens;
 }
 
 void popup_menu_free(PopupMenu* menu) {
