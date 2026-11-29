@@ -600,6 +600,8 @@ void menu_item_set_help(Menu* menu, MenuItem* item, const char* help) {
         {
             if(item->help) free(item->help);
             item->help = help ? strdup(help) : NULL;
+            // Its window closes with it, or it would take the keys unseen
+            if(!item->help && menu_selected(model) == item) model->help_open = false;
         },
         true);
 }
