@@ -122,11 +122,13 @@ static void system_menu_on_enter(Scene* scene, void* context) {
         menu_add_item(scene_data->menu, "MCU Rollback", SystemMenuItemMcuRollback, MenuItemSubTypeNone);
     }
     menu_add_item(scene_data->menu, "Testing", SystemMenuItemTesting, MenuItemSubTypeNone);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void system_menu_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     SystemMenuData* scene_data = scene_get_data(scene);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     scene_data->menu = NULL;
 }

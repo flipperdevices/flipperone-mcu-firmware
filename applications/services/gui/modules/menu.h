@@ -24,7 +24,11 @@ void menu_free(Menu* menu);
 
 void menu_set_title(Menu* menu, const char* title);
 
+/** Select the line with this id; none has it: the selection stays */
 void menu_set_position(Menu* menu, size_t item_id);
+
+/** The selected line's id, 0 in an empty menu */
+size_t menu_get_selected_id(Menu* menu);
 
 void menu_set_callback(Menu* menu, MenuItemCallback callback, void* context);
 

@@ -503,6 +503,20 @@ void menu_set_position(Menu* menu, size_t item_id) {
         true);
 }
 
+size_t menu_get_selected_id(Menu* menu) {
+    furi_check(menu);
+    size_t id = 0;
+    with_view_model(
+        menu->view,
+        MenuViewModel * model,
+        {
+            MenuItem* selected = menu_selected(model);
+            if(selected) id = selected->id;
+        },
+        false);
+    return id;
+}
+
 void menu_set_callback(Menu* menu, MenuItemCallback callback, void* context) {
     furi_check(menu);
     menu->callback = callback;

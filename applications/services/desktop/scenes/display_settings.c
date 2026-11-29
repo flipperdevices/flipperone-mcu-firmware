@@ -131,6 +131,7 @@ static void display_settings_on_enter(Scene* scene, void* context) {
     menu_item_set_help(scene_data->menu, scene_data->bl_time_item, "Energy usage will be higher\nif the Backlight never turns OFF");
     menu_item_selector_configure(scene_data->menu, scene_data->bl_time_item, COUNT_OF(backlight_time_values), display_time_selector_callback);
     scene_data->bl_time_state_sub = furi_state_subscribe(led_get_backlight_time_state(scene_data->led), display_time_state_callback, scene_data);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void display_settings_on_exit(Scene* scene, void* context) {
@@ -139,6 +140,7 @@ static void display_settings_on_exit(Scene* scene, void* context) {
     furi_state_unsubscribe(scene_data->brightness_state_sub);
     furi_state_unsubscribe(scene_data->bl_time_state_sub);
     furi_record_close(RECORD_LEDS);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     free(scene_data);
     scene_set_data(scene, NULL);

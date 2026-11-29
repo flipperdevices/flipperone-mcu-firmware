@@ -412,6 +412,23 @@ static void desktop_update_header(Desktop* desktop) {
     }
 }
 
+// The menus remember their lines while one walks the settings; from home they start at the top
+static void desktop_settings_reset_positions(Desktop* desktop) {
+    Scene* const scenes[] = {
+        desktop->settings_menu_scene,
+        desktop->display_settings_scene,
+        desktop->power_settings_scene,
+        desktop->system_menu_scene,
+        desktop->haptics_leds_menu_scene,
+        desktop->cpu_recovery_menu_scene,
+        desktop->testing_menu_scene,
+        desktop->leds_menu_scene,
+    };
+    for(size_t i = 0; i < COUNT_OF(scenes); i++) {
+        scene_set_state(scenes[i], 0);
+    }
+}
+
 static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context) {
     furi_check(context);
     Desktop* desktop = context;
@@ -451,6 +468,7 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterSettingsMenu:
+        if(message.data == desktop->main_scene) desktop_settings_reset_positions(desktop);
         if(message.data) scene_exit(message.data, desktop);
         scene_enter(desktop->settings_menu_scene, desktop);
         consumed = true;

@@ -78,11 +78,13 @@ static void power_settings_on_enter(Scene* scene, void* context) {
         }
     }
     menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, index, auto_off_time_values[index].text);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void power_settings_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     PowerSettingsData* scene_data = scene_get_data(scene);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     free(scene_data);
     scene_set_data(scene, NULL);

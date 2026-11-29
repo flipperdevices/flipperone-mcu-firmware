@@ -71,11 +71,13 @@ static void cpu_recovery_menu_on_enter(Scene* scene, void* context) {
     menu_set_title(scene_data->menu, "> Settings > System > CPU Recovery");
 
     menu_add_item(scene_data->menu, "Start Recovery", CpuRecoveryMenuItemStartRecovery, MenuItemSubTypeNone);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void cpu_recovery_menu_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     CpuRecoveryMenuData* scene_data = scene_get_data(scene);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     scene_data->menu = NULL;
 }

@@ -105,11 +105,13 @@ static void haptics_leds_menu_on_enter(Scene* scene, void* context) {
     brightness_add_item(scene_data->menu, led, "Power LED", HapticsLedsMenuItemPowerBrightness, LedGroupPower, brightness_pwr_select_callback);
     brightness_add_item(scene_data->menu, led, "Wattmeter LED", HapticsLedsMenuItemWattmeterBrightness, LedGroupWattmeter, brightness_wtm_select_callback);
     furi_record_close(RECORD_LEDS);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void haptics_leds_menu_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     HapticsLedsMenuData* scene_data = scene_get_data(scene);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     free(scene_data);
     scene_set_data(scene, NULL);
