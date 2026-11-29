@@ -101,7 +101,7 @@ The screen and input go through the MCU's RPC protocol (`assets/proto/rpc.proto`
 - A screenshot takes about a second. Starting the capture makes the MCU redraw, so you get the current screen even when nothing on it is changing.
 - A click sends `press`, `short`, `release`, the order the firmware itself uses. For a physical button the firmware produces `short`, `long` and `repeat` itself from how long it is held; for injected events it does not, so the tool sends each of them. Which event an app reacts to is up to the app; most of the MCU UI reacts to `press`. Firmware older than the `SHORT`/`LONG`/`REPEAT` protocol extension logs `Unknown action` for `short` and ignores it; clicks still work there because the UI reacts to `press`.
 - Menus scroll on `press` and `repeat`. To move several items, send the button several times: `press down down down`.
-- Some screens want a button held. The Keypad Test (Settings, Testing, Keypad) ignores a short Back and exits when Back is held for nine repeat events: `press back --hold 0.5 --repeats 9`. `cli "desktop stop_app"` closes any MCU app without buttons. Check `cli "desktop get_run_app"` first: if the app is `cpu_app_start`, closing it cuts host power.
+- Some screens want a button held. The Keypad Test (Settings, System, Testing) ignores a short Back and exits when Back is held for nine repeat events: `press back --hold 0.5 --repeats 9`. `cli "desktop stop_app"` closes any MCU app without buttons. Check `cli "desktop get_run_app"` first: if the app is `cpu_app_start`, closing it cuts host power.
 
 Touch events are delivered as is, like button events. What a point means on screen is up to the app: the Touchpad Test, for example, maps only the central 70% by 60% of the range onto its drawing area.
 
