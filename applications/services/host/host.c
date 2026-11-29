@@ -141,6 +141,8 @@ static void host_power_cut(Host* instance) {
     // powered again right after must not be cut by it.
     furi_event_loop_timer_stop(instance->down_timer);
     furi_event_loop_timer_stop(instance->cpu_app_retry_timer);
+    // A pending maskrom release would hand the unpowered host the expander
+    furi_event_loop_timer_stop(instance->maskrom_timer);
 }
 
 // The expander is the CPU's exactly while the host is powered
