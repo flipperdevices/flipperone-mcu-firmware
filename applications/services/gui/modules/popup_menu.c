@@ -4,39 +4,26 @@
 #include <gui/gui.h>
 #include <gui/gui_i.h>
 #include <gui/modules/elements.h>
+#include <gui/modules/window.h>
 
 #define TAG "GuiPopupMenu"
 
 #define MENU_ID(x) CLAY_SIDI(CLAY_STRING("PopupMenu"), x)
 
-/* The window from the mock, in pixels from its top left corner: a white box
- * with a black border, corners cut by 3 pixels, a gray header and the same
- * shape in black 3 pixels down and right as its shadow. */
-#define POPUP_MENU_CORNER        3
-#define POPUP_MENU_SHADOW        3
-#define POPUP_MENU_HEADER_BOTTOM 21 // The header is gray from below the border to here
-#define POPUP_MENU_ICON_X        5
-#define POPUP_MENU_ICON_Y        4
-#define POPUP_MENU_TITLE_Y       7
-#define POPUP_MENU_LINES_X       19
-#define POPUP_MENU_LINES_Y       25
+// The lines in the window, from its top left corner
+#define POPUP_MENU_LINES_X 19
+#define POPUP_MENU_LINES_Y 25
 
 /* A line of the list and its selector: the selector is 17 pixels tall with
  * its shadow, left aligned lines overlap by that shadow */
 #define POPUP_MENU_SELECTOR_HEIGHT 17
-
-#define POPUP_MENU_HEADER_COLOR 0xE4
 
 /* A longer list scrolls. A window this tall would reach the tabs if centered,
  * so it stands at the top of the screen instead. */
 #define POPUP_MENU_MAX_LINES 5
 #define POPUP_MENU_TOP_Y     4
 
-/* The scrollbar from the mock, in the window's right padding: a dotted track
- * from just above the lines to 5 pixels above the bottom edge, and a 3 pixel
- * wide thumb over it, a pixel inside the track at both ends */
-#define POPUP_MENU_SCROLLBAR_X      5 // From the window's right edge, the shadow not included
-#define POPUP_MENU_SCROLLBAR_WIDTH  3
+// The scrollbar from just above the lines to 5 pixels above the bottom edge
 #define POPUP_MENU_SCROLLBAR_TOP    (POPUP_MENU_LINES_Y - 1)
 #define POPUP_MENU_SCROLLBAR_BOTTOM 5
 
@@ -50,13 +37,6 @@ typedef struct {
     uint8_t selected_label_y;
     uint8_t selector_extra; // The selector is this much wider than the widest selected label
 } PopupMenuAlignLayout;
-
-// What the scrollbar shows, written by the layout and read by the render after it
-typedef struct {
-    size_t first;
-    size_t visible;
-    size_t total;
-} PopupMenuScroll;
 
 static const PopupMenuAlignLayout popup_menu_align_layouts[] = {
     [PopupMenuAlignCenter] =
@@ -82,8 +62,6 @@ static const PopupMenuAlignLayout popup_menu_align_layouts[] = {
 };
 
 static const ColorA POPUP_MENU_BLACK = {.color = 0x00, .alpha = 0xFF};
-static const ColorA POPUP_MENU_WHITE = {.color = 0xFF, .alpha = 0xFF};
-static const ColorA POPUP_MENU_GRAY = {.color = POPUP_MENU_HEADER_COLOR, .alpha = 0xFF};
 
 struct PopupMenu {
     View* view;
@@ -108,7 +86,8 @@ typedef struct {
     uint16_t selected_label_width;
     size_t position;
     size_t first_line; // The top visible line of a list that scrolls
-    PopupMenuScroll scroll;
+    // What the scrollbar shows, written by the layout and read by the render after it
+    WindowScroll scroll;
     bool visible;
     bool key_pressed;
     PopupMenuSoftkeyStyle softkey_style;
@@ -118,44 +97,6 @@ typedef struct {
     ClayCustomElement selector;
     ClayCustomElement scrollbar;
 } PopupMenuViewModel;
-
-// Row y of a shape whose corners are cut by `corner` pixels: x0 and x1 of its edge
-static void popup_menu_cut_row(int32_t width, int32_t height, int32_t corner, int32_t row, int32_t* x0, int32_t* x1) {
-    int32_t inset = 0;
-    if(row < corner) {
-        inset = corner - row;
-    } else if(row >= height - corner) {
-        inset = corner - (height - 1 - row);
-    }
-    *x0 = inset;
-    *x1 = width - 1 - inset;
-}
-
-static void popup_menu_fill_cut_box(Canvas* canvas, int32_t x, int32_t y, int32_t width, int32_t height, ColorA color) {
-    for(int32_t row = 0; row < height; row++) {
-        int32_t x0, x1;
-        popup_menu_cut_row(width, height, POPUP_MENU_CORNER, row, &x0, &x1);
-        render_draw_line(canvas, x + x0, y + row, x + x1, y + row, color);
-    }
-}
-
-static void popup_menu_render_window(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
-    UNUSED(context);
-    const int32_t x = box->x;
-    const int32_t y = box->y;
-    const int32_t width = box->width - POPUP_MENU_SHADOW;
-    const int32_t height = box->height - POPUP_MENU_SHADOW;
-
-    popup_menu_fill_cut_box(canvas, x + POPUP_MENU_SHADOW, y + POPUP_MENU_SHADOW, width, height, POPUP_MENU_BLACK);
-    popup_menu_fill_cut_box(canvas, x, y, width, height, POPUP_MENU_BLACK);
-
-    for(int32_t row = 1; row < height - 1; row++) {
-        int32_t x0, x1;
-        popup_menu_cut_row(width, height, POPUP_MENU_CORNER, row, &x0, &x1);
-        const ColorA color = row < POPUP_MENU_HEADER_BOTTOM ? POPUP_MENU_GRAY : POPUP_MENU_WHITE;
-        render_draw_line(canvas, x + x0 + 1, y + row, x + x1 - 1, y + row, color);
-    }
-}
 
 // An outline with corners cut by 2 pixels and a 1 pixel shadow right and below
 static void popup_menu_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
@@ -175,23 +116,6 @@ static void popup_menu_render_selector(Canvas* canvas, const Clay_BoundingBox* b
     render_draw_line(canvas, r - 2, b - 2, r - 1, b - 2, POPUP_MENU_BLACK);
     render_draw_line(canvas, x + 2, b - 1, r - 2, b - 1, POPUP_MENU_BLACK);
     render_draw_line(canvas, x + 3, b, r - 3, b, POPUP_MENU_BLACK);
-}
-
-static void popup_menu_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
-    const PopupMenuScroll* scroll = context;
-    const int32_t x = box->x;
-    const int32_t y = box->y;
-    const int32_t height = box->height;
-
-    for(int32_t row = 0; row < height; row += 2) {
-        render_draw_line(canvas, x + 1, y + row, x + 1, y + row, POPUP_MENU_BLACK);
-    }
-    const int32_t area = height - 2;
-    const int32_t thumb_y0 = 1 + (int32_t)((area * scroll->first + scroll->total / 2) / scroll->total);
-    const int32_t thumb_y1 = 1 + (int32_t)((area * (scroll->first + scroll->visible) + scroll->total / 2) / scroll->total);
-    for(int32_t row = thumb_y0; row < thumb_y1; row++) {
-        render_draw_line(canvas, x, y + row, x + POPUP_MENU_SCROLLBAR_WIDTH - 1, y + row, POPUP_MENU_BLACK);
-    }
 }
 
 static uint16_t popup_menu_selector_width(const PopupMenuViewModel* model) {
@@ -248,7 +172,7 @@ static void popup_menu_draw_header(PopupMenuViewModel* model) {
             CLAY_ID("PopupMenuIcon"),
             {
                 .layout = {.sizing = {.width = CLAY_SIZING_FIXED(model->icon->width), .height = CLAY_SIZING_FIXED(model->icon->height)}},
-                .floating = {.offset = {POPUP_MENU_ICON_X, POPUP_MENU_ICON_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX},
+                .floating = {.offset = {WINDOW_ICON_X, WINDOW_ICON_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = POPUP_MENU_Z_INDEX},
                 .image = {.imageData = (void*)model->icon},
             }){};
     }
@@ -258,7 +182,7 @@ static void popup_menu_draw_header(PopupMenuViewModel* model) {
             {
                 .floating =
                     {
-                        .offset = {popup_menu_align_layouts[model->align].title_x, POPUP_MENU_TITLE_Y},
+                        .offset = {popup_menu_align_layouts[model->align].title_x, WINDOW_TITLE_Y},
                         .attachTo = CLAY_ATTACH_TO_PARENT,
                         .zIndex = POPUP_MENU_Z_INDEX,
                     },
@@ -287,14 +211,14 @@ static bool popup_menu_layout_callback(void* _model) {
         model->first_line = model->position + 1 - lines;
     }
     model->first_line = MIN(model->first_line, total - lines);
-    model->scroll = (PopupMenuScroll){.first = model->first_line, .visible = lines, .total = total};
+    model->scroll = (WindowScroll){.first = model->first_line, .visible = lines, .total = total};
 
     const uint16_t width = POPUP_MENU_LINES_X * 2 + popup_menu_selector_width(model);
     const uint16_t height = POPUP_MENU_LINES_Y + lines * layout->line_height + (POPUP_MENU_SELECTOR_HEIGHT - layout->line_height) + layout->bottom;
     // Centered without its shadow, on whole pixels of the screen with even sides
     const bool top = lines == POPUP_MENU_MAX_LINES;
-    const float x = (POPUP_MENU_SHADOW - width % 2) / 2.0f;
-    const float y = top ? POPUP_MENU_TOP_Y : (POPUP_MENU_SHADOW - height % 2) / 2.0f;
+    const float x = (WINDOW_SHADOW - width % 2) / 2.0f;
+    const float y = top ? POPUP_MENU_TOP_Y : (WINDOW_SHADOW - height % 2) / 2.0f;
     const Clay_FloatingAttachPointType attach = top ? CLAY_ATTACH_POINT_CENTER_TOP : CLAY_ATTACH_POINT_CENTER_CENTER;
 
     CLAY(
@@ -313,9 +237,9 @@ static bool popup_menu_layout_callback(void* _model) {
                         .padding =
                             {
                                 .left = POPUP_MENU_LINES_X,
-                                .right = POPUP_MENU_LINES_X + POPUP_MENU_SHADOW,
+                                .right = POPUP_MENU_LINES_X + WINDOW_SHADOW,
                                 .top = POPUP_MENU_LINES_Y,
-                                .bottom = layout->bottom + POPUP_MENU_SHADOW,
+                                .bottom = layout->bottom + WINDOW_SHADOW,
                             },
                     },
                 .floating =
@@ -342,11 +266,11 @@ static bool popup_menu_layout_callback(void* _model) {
                     {
                         .layout =
                             {.sizing =
-                                 {.width = CLAY_SIZING_FIXED(POPUP_MENU_SCROLLBAR_WIDTH),
+                                 {.width = CLAY_SIZING_FIXED(WINDOW_SCROLLBAR_WIDTH),
                                   .height = CLAY_SIZING_FIXED(height - POPUP_MENU_SCROLLBAR_TOP - POPUP_MENU_SCROLLBAR_BOTTOM + 1)}},
                         .floating =
                             {
-                                .offset = {width - POPUP_MENU_SCROLLBAR_X, POPUP_MENU_SCROLLBAR_TOP},
+                                .offset = {width - WINDOW_SCROLLBAR_X, POPUP_MENU_SCROLLBAR_TOP},
                                 .attachTo = CLAY_ATTACH_TO_PARENT,
                                 .zIndex = POPUP_MENU_Z_INDEX,
                             },
@@ -452,9 +376,9 @@ PopupMenu* popup_menu_alloc(View* view) {
             model->key_pressed = true;
             model->softkey_index = 2;
             model->softkey_label = "Power";
-            model->window.render = popup_menu_render_window;
+            model->window.render = window_render;
             model->selector.render = popup_menu_render_selector;
-            model->scrollbar.render = popup_menu_render_scrollbar;
+            model->scrollbar.render = window_render_scrollbar;
             model->scrollbar.context = &model->scroll;
         },
         false);
@@ -555,6 +479,11 @@ void popup_menu_set_visible(PopupMenu* menu, bool visible) {
             model->key_pressed = true;
         },
         true);
+}
+
+void popup_menu_set_key_pressed(PopupMenu* menu, bool pressed) {
+    furi_check(menu);
+    with_view_model(menu->view, PopupMenuViewModel * model, { model->key_pressed = pressed; }, true);
 }
 
 bool popup_menu_is_visible(PopupMenu* menu) {

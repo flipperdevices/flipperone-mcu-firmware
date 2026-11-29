@@ -49,7 +49,11 @@ void popup_menu_set_align(PopupMenu* menu, PopupMenuAlign align);
 
 void popup_menu_set_position(PopupMenu* menu, size_t item_id);
 
+/** Showing the menu draws its key pressed: its key opens it, and lifts on release */
 void popup_menu_set_visible(PopupMenu* menu, bool visible);
+
+/** Lift or press the key the menu draws: a menu shown by another key draws its own lifted */
+void popup_menu_set_key_pressed(PopupMenu* menu, bool pressed);
 
 void popup_menu_set_callback(PopupMenu* menu, PopupMenuCallback callback, void* context);
 
