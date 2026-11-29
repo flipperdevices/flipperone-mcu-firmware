@@ -62,6 +62,7 @@ typedef enum {
 typedef struct {
     HostMessageType type;
     FuriApiLock lock;
+    bool* result;
     union {
         CpuState cpu_state;
         HostResetResponse reset_response;
@@ -196,12 +197,18 @@ static void host_enter_bootloader_internal(Host* instance) {
     furi_hal_power_enter_bootsel();
 }
 
-static void host_system_reboot_internal(Host* instance) {
+#define HOST_SYSTEM_REBOOT_ATTEMPTS 3
+
+// A charger that does not answer would hold the host thread: a few tries
+static bool host_system_reboot_internal(Host* instance) {
     host_reset_pd_and_charger(instance);
     furi_delay_ms(100);
-    while(!power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) {
+    for(size_t i = 0; i < HOST_SYSTEM_REBOOT_ATTEMPTS; i++) {
+        if(power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) return true;
         furi_delay_ms(1000);
     }
+    FURI_LOG_E(TAG, "System reboot: the charger did not take the power reset");
+    return false;
 }
 
 static void host_maskrom_timer_callback(void* context) {
@@ -342,7 +349,7 @@ static void host_message_queue_callback(FuriEventLoopObject* object, void* conte
         host_enter_bootloader_internal(instance);
         break;
     case HostMessageTypeSystemReboot:
-        host_system_reboot_internal(instance);
+        if(msg.result) *msg.result = host_system_reboot_internal(instance);
         break;
     case HostMessageTypeSetResetResponse:
         host_set_reset_response_internal(instance, msg.as.reset_response);
@@ -559,9 +566,11 @@ void host_enter_bootloader(Host* instance) {
     host_send_message(instance, &msg);
 }
 
-void host_system_reboot(Host* instance) {
-    HostMessage msg = {.type = HostMessageTypeSystemReboot};
+bool host_system_reboot(Host* instance) {
+    bool result = false;
+    HostMessage msg = {.type = HostMessageTypeSystemReboot, .result = &result};
     host_send_message(instance, &msg);
+    return result;
 }
 
 HostState host_get_state(Host* instance) {

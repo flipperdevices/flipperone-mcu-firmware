@@ -82,9 +82,9 @@ static bool power_cli_reboot(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
     Host* host = furi_record_open(RECORD_HOST);
-    host_system_reboot(host);
+    const bool success = host_system_reboot(host);
     furi_record_close(RECORD_HOST);
-    return true;
+    return success;
 }
 
 static bool power_cli_boot(PipeSide* pipe, FuriString* args) {

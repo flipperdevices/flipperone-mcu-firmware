@@ -66,8 +66,9 @@ void host_power_maskrom(Host* instance);
 void host_enter_bootloader(Host* instance);
 
 /** Power-cycle the whole device, the host included, through the charger: PD
- * and the charger to defaults first. Does not return. */
-void host_system_reboot(Host* instance);
+ * and the charger to defaults first. Returns false only when the charger
+ * refuses the power reset. */
+bool host_system_reboot(Host* instance);
 
 HostState host_get_state(Host* instance);
 
