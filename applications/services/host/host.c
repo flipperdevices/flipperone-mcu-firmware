@@ -128,12 +128,18 @@ static void host_reported(Host* instance, CpuState cpu_state) {
 
 // Host power. Runs on the host thread only, so the rails have one owner.
 
-static void host_power_cut(Host* instance) {
+// PD and the charger back to their defaults: no PD contract and no charger
+// setting outlives the host's power or the MCU firmware
+static void host_reset_pd_and_charger(Host* instance) {
     Pd* pd = furi_record_open(RECORD_PD);
     pd_reset_config(pd);
     furi_record_close(RECORD_PD);
 
     power_bq2579x_reset_config(instance->power);
+}
+
+static void host_power_cut(Host* instance) {
+    host_reset_pd_and_charger(instance);
 
     furi_bsp_linux_reset();
     // What the host reported is gone with its power, so a stale state does not
@@ -182,16 +188,16 @@ static void host_power_maskrom_internal(Host* instance) {
     host_set_state(instance, HostStateMaskrom);
 }
 
-// The MCU leaves its firmware: the rails and the PD contract go back to their
-// defaults first, nothing manages them until it runs again
+// The MCU leaves its firmware. A running host stays up through the
+// bootloader; the reboot power-cycles it with the rest.
 
 static void host_enter_bootloader_internal(Host* instance) {
-    host_power_cut(instance);
+    host_reset_pd_and_charger(instance);
     furi_hal_power_enter_bootsel();
 }
 
 static void host_system_reboot_internal(Host* instance) {
-    host_power_cut(instance);
+    host_reset_pd_and_charger(instance);
     furi_delay_ms(100);
     while(!power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) {
         furi_delay_ms(1000);
