@@ -333,6 +333,7 @@ static void menu_process_left_right(Menu* menu, int8_t delta) {
             if(selected_item->type == MenuItemSubTypeSelector) {
                 size_t index_max = selected_item->selector.max_index;
                 new_index = selected_item->selector.value_index;
+                const size_t old_index = new_index;
                 if(new_index < -delta && delta < 0) {
                     new_index = 0;
                 } else if(new_index + delta >= index_max && delta > 0) {
@@ -340,8 +341,11 @@ static void menu_process_left_right(Menu* menu, int8_t delta) {
                 } else {
                     new_index += delta;
                 }
-                callback = selected_item->selector.callback;
-                furi_check(callback);
+                // At the end of the values a press changes nothing
+                if(new_index != old_index) {
+                    callback = selected_item->selector.callback;
+                    furi_check(callback);
+                }
             }
         },
         false);
