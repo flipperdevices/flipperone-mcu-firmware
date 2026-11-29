@@ -33,6 +33,20 @@
 #define MENU_SCROLLBAR_X     (MENU_X + 252)
 #define MENU_LIST_HEIGHT     (144 - MENU_LIST_Y) // To the bottom of the screen
 
+/* The help of a line: a key at the bottom while the line is selected, and a
+ * window over the menu while it is open, as the mock places them */
+#define MENU_HELP_KEY_X       (MENU_X + 52)
+#define MENU_HELP_KEY_Y       130
+#define MENU_HELP_KEY         InputKey2
+#define MENU_HELP_X           (MENU_X + 48)
+#define MENU_HELP_Y           39
+#define MENU_HELP_WIDTH       156
+#define MENU_HELP_TITLE_X     23
+#define MENU_HELP_TEXT_X      8
+#define MENU_HELP_TEXT_Y      24
+#define MENU_HELP_LINE_HEIGHT 11
+#define MENU_HELP_BOTTOM      3 // Below the last line, the border included
+
 static const Clay_Color COLOR_TITLE = {0xCC, 0xCC, 0xCC, 0xFF};
 static const Clay_Color COLOR_DIVIDER = {0xCC, 0xCC, 0xCC, 0xFF};
 static const Clay_Color COLOR_VALUE = {0x99, 0x99, 0x99, 0xFF};
@@ -48,6 +62,7 @@ struct MenuItem {
     size_t id;
     MenuItemSubType type;
     const Image* icon;
+    char* help;
     union {
         char* sub_label;
         struct {
@@ -65,12 +80,14 @@ typedef struct {
     char* title;
     MenuItemArray_t items;
     size_t position;
+    bool help_open;
 
     // What the scrollbar shows, written after a layout and read by the next one's render
     bool show_scrollbar;
     WindowScroll scroll;
     ClayCustomElement selector;
     ClayCustomElement scrollbar;
+    Window help_window;
 } MenuViewModel;
 
 static void menu_text(const char* text, uint16_t font, Clay_Color color) {
@@ -159,6 +176,42 @@ static void menu_draw_divider(size_t line_index) {
     }
 }
 
+static MenuItem* menu_selected(MenuViewModel* model) {
+    return model->position < MenuItemArray_size(model->items) ? MenuItemArray_get(model->items, model->position) : NULL;
+}
+
+// The window with the selected line's help, its label as the title
+static void menu_draw_help(MenuItem* item, Window* window) {
+    size_t lines = 1;
+    for(const char* c = item->help; *c; c++)
+        if(*c == '\n') lines++;
+    const uint16_t height = MENU_HELP_TEXT_Y + lines * MENU_HELP_LINE_HEIGHT + MENU_HELP_BOTTOM;
+
+    const WindowLayout layout = {
+        .icon = &popup_menu_help_icon,
+        .title = item->label,
+        .title_x = MENU_HELP_TITLE_X,
+        .layout = {.sizing = {.width = CLAY_SIZING_FIXED(MENU_HELP_WIDTH + WINDOW_SHADOW), .height = CLAY_SIZING_FIXED(height + WINDOW_SHADOW)}},
+        .offset = {MENU_HELP_X, MENU_HELP_Y},
+    };
+    window_layout_begin(window, &layout);
+    const char* line = item->help;
+    for(size_t i = 0; i < lines; i++) {
+        const char* end = strchr(line, '\n');
+        const size_t length = end ? (size_t)(end - line) : strlen(line);
+        CLAY(
+            CLAY_IDI("MenuHelpLine", i),
+            {.floating = {
+                 .offset = {MENU_HELP_TEXT_X, MENU_HELP_TEXT_Y + i * MENU_HELP_LINE_HEIGHT}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX}}) {
+            CLAY_TEXT(
+                ((Clay_String){.length = length, .chars = line}),
+                CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+        }
+        line += length + (end ? 1 : 0);
+    }
+    window_layout_end();
+}
+
 static bool menu_layout_callback(void* _model) {
     MenuViewModel* model = _model;
     furi_assert(model);
@@ -193,6 +246,17 @@ static bool menu_layout_callback(void* _model) {
                 menu_draw_item(model, MenuItemArray_ref(it), line_index, line_index == model->position);
                 line_index++;
             }
+        }
+        MenuItem* selected = menu_selected(model);
+        if(selected && selected->help) {
+            CLAY(
+                CLAY_ID("MenuHelpKey"),
+                {
+                    .layout = {.sizing = {.width = CLAY_SIZING_FIXED(menu_help_key.width), .height = CLAY_SIZING_FIXED(menu_help_key.height)}},
+                    .floating = {.offset = {MENU_HELP_KEY_X, MENU_HELP_KEY_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+                    .image = {.imageData = (void*)&menu_help_key},
+                }){};
+            if(model->help_open) menu_draw_help(selected, &model->help_window);
         }
         if(model->show_scrollbar) {
             CLAY(
@@ -290,6 +354,29 @@ static bool menu_input_callback(InputEvent* event, void* context) {
     Menu* menu = context;
     bool consumed = false;
 
+    // The help key opens the selected line's help; while it is open, it or Back closes it
+    bool help_open = false;
+    bool has_help = false;
+    with_view_model(
+        menu->view,
+        MenuViewModel * model,
+        {
+            help_open = model->help_open;
+            MenuItem* selected = menu_selected(model);
+            has_help = selected && selected->help;
+        },
+        false);
+    if(help_open) {
+        if(event->type == InputTypePress && (event->key == InputKeyBack || event->key == MENU_HELP_KEY)) {
+            with_view_model(menu->view, MenuViewModel * model, { model->help_open = false; }, true);
+        }
+        return true;
+    }
+    if(has_help && event->type == InputTypePress && event->key == MENU_HELP_KEY) {
+        with_view_model(menu->view, MenuViewModel * model, { model->help_open = true; }, true);
+        return true;
+    }
+
     if(event->type == InputTypePress && event->key == InputKeyOk) {
         size_t selected_id = 0;
         MenuItem* selected_item = NULL;
@@ -338,6 +425,7 @@ Menu* menu_alloc(View* view) {
             model->selector.render = window_render_selector;
             model->scrollbar.render = window_render_scrollbar;
             model->scrollbar.context = &model->scroll;
+            window_init(&model->help_window);
         },
         false);
 
@@ -361,6 +449,7 @@ void menu_free(Menu* menu) {
                 MenuItem* item = MenuItemArray_ref(it);
 
                 if(item->label) free(item->label);
+                if(item->help) free(item->help);
 
                 if(item->type == MenuItemSubTypeLabel) {
                     if(item->sub_label) free(item->sub_label);
@@ -495,4 +584,17 @@ void menu_item_set_icon(Menu* menu, MenuItem* item, const Image* icon) {
     furi_check(menu);
     furi_check(item);
     with_view_model(menu->view, MenuViewModel * model, { item->icon = icon; }, true);
+}
+
+void menu_item_set_help(Menu* menu, MenuItem* item, const char* help) {
+    furi_check(menu);
+    furi_check(item);
+    with_view_model(
+        menu->view,
+        MenuViewModel * model,
+        {
+            if(item->help) free(item->help);
+            item->help = help ? strdup(help) : NULL;
+        },
+        true);
 }

@@ -35,6 +35,10 @@ MenuItem* menu_add_item(Menu* menu, const char* label, size_t id, MenuItemSubTyp
 /** The 14x14 icon before the label, none by default. It must outlive the menu. */
 void menu_item_set_icon(Menu* menu, MenuItem* item, const Image* icon);
 
+/** A help for the line, lines split by \n: while the line is selected a key at
+ * the bottom shows it in a window. NULL removes it. */
+void menu_item_set_help(Menu* menu, MenuItem* item, const char* help);
+
 void menu_item_sublabel_set(Menu* menu, MenuItem* item, const char* text);
 
 void menu_item_selector_configure(Menu* menu, MenuItem* item, size_t max_count, MenuItemSelectorCallback callback);

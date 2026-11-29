@@ -63,6 +63,7 @@ static void power_settings_on_enter(Scene* scene, void* context) {
     menu_set_title(scene_data->menu, "> Settings > Power");
 
     scene_data->auto_off_item = menu_add_item(scene_data->menu, "Power OFF Timeout", PowerSettingsItemAutoOff, MenuItemSubTypeSelector);
+    menu_item_set_help(scene_data->menu, scene_data->auto_off_item, "Energy usage will be higher\nif the Flipper One never turns OFF");
     menu_item_selector_configure(scene_data->menu, scene_data->auto_off_item, COUNT_OF(auto_off_time_values), power_settings_auto_off_callback);
 
     Power* power = furi_record_open(RECORD_POWER);

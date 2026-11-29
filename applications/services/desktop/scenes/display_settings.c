@@ -128,6 +128,7 @@ static void display_settings_on_enter(Scene* scene, void* context) {
         furi_state_subscribe(led_get_brightness_state(scene_data->led, LedGroupDisplayBacklight), display_brightness_state_callback, scene_data);
 
     scene_data->bl_time_item = menu_add_item(scene_data->menu, "Backlight Timeout", DisplaySettingsItemTime, MenuItemSubTypeSelector);
+    menu_item_set_help(scene_data->menu, scene_data->bl_time_item, "Energy usage will be higher\nif the Backlight never turns OFF");
     menu_item_selector_configure(scene_data->menu, scene_data->bl_time_item, COUNT_OF(backlight_time_values), display_time_selector_callback);
     scene_data->bl_time_state_sub = furi_state_subscribe(led_get_backlight_time_state(scene_data->led), display_time_state_callback, scene_data);
 }
