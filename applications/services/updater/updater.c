@@ -68,6 +68,9 @@ struct Updater {
     // by the updater thread, read by updater_activate() from the host's.
     volatile size_t staged_base;
 
+    // An update has erased the other slot in this boot: the previous image is gone
+    volatile bool other_slot_rewritten;
+
     UpdaterBootType boot_type;
 
     UpdaterI2cRx i2c_rx;
@@ -388,6 +391,7 @@ static void updater_start_update(Updater* updater) {
     // A new update voids whatever the previous session armed.
     updater_unstage(updater);
 
+    updater->other_slot_rewritten = true;
     updater_state_change(updater, UpdaterStateBusy, UpdaterErrorNone);
     updater->current_block = 0;
     if(updater_erase_inactive_partition(updater) && updater->state == UpdaterStateBusy) {
@@ -411,18 +415,17 @@ static void updater_write_block_done(Updater* updater, const UpdaterMessage* msg
     }
 }
 
-// An update erases and rewrites the other slot, and once done it holds the new
-// image there, not the previous one
+// Once an update has started, the other slot holds a part of the new image or
+// all of it, aborted or not, never the previous one
 static bool updater_rollback_allowed(Updater* updater) {
-    if(!updater->update_supported) return false;
-    if(updater->state != UpdaterStateIdle && updater->state != UpdaterStateError) return false;
+    if(!updater->update_supported || updater->other_slot_rewritten) return false;
     return furi_hal_flash_fw_partition_is_valid(updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
 }
 
 // In the updater thread, so no update starts between the check and the reset
 static bool updater_rollback_impl(Updater* updater) {
     if(!updater_rollback_allowed(updater)) {
-        FURI_LOG_W(TAG, "Rollback refused: no previous image or an update in progress");
+        FURI_LOG_W(TAG, "Rollback refused: no previous image");
         return false;
     }
     // Invalidated, the active image boots no more: the boot ROM starts the other
