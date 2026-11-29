@@ -93,9 +93,9 @@ typedef struct {
     size_t position;
     bool help_open;
 
-    /* The list's scroll is the menu's own, not Clay's: Clay finds a scroll by
-     * its element's slot in the frame, which every menu's list takes, so a
-     * menu would open scrolled as the one before it */
+    /* The list's scroll is the menu's own, not Clay's: Clay keeps a scroll by
+     * the container's ID, which every menu's list shares, so a menu would open
+     * scrolled as the one before it */
     int32_t scroll_y; // Pixels of the list above the box
     bool scroll_jump; // To the selected line at once: the menu opened or was set
 
