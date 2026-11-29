@@ -2,7 +2,7 @@
 #include "../scene.h"
 #include <gui/modules/menu.h>
 #include <gui/modules/confirm.h>
-#include <furi_hal_power.h>
+#include <power/power.h>
 #include <updater/updater.h>
 
 #define TAG "SystemMenu"
@@ -52,8 +52,9 @@ static void system_menu_confirm_callback(bool confirmed, void* context) {
     view_set_enabled(scene_data->confirm_view, false);
     if(!confirmed) return;
     if(scene_data->confirming == SystemMenuItemMcuRecovery) {
-        // The boot ROM's USB mass storage takes a .UF2
-        furi_hal_power_enter_bootsel();
+        Power* power = furi_record_open(RECORD_POWER);
+        power_enter_bootloader(power);
+        furi_record_close(RECORD_POWER);
     } else if(scene_data->confirming == SystemMenuItemMcuRollback) {
         Updater* updater = furi_record_open(RECORD_UPDATER);
         updater_rollback(updater);

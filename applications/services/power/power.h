@@ -103,6 +103,10 @@ void power_auto_off_hold(Power* instance, bool hold);
 /** Seconds until the auto power off, rounded up; false when it is not counting down */
 bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s);
 
+/** Restart into the boot ROM's USB mass storage, which takes a .UF2: the USB-PD
+ * controller and the charger reset to their defaults first. Does not return. */
+void power_enter_bootloader(Power* instance);
+
 #ifdef __cplusplus
 }
 #endif

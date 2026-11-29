@@ -1,7 +1,6 @@
 #include "power_cli.h"
 
 #include <cli/args.h>
-#include <furi_hal_power.h>
 #include <toolbox/property.h>
 
 #include <power/power.h>
@@ -113,8 +112,9 @@ static bool power_cli_reboot(PipeSide* pipe, FuriString* args) {
 static bool power_cli_boot(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
-    power_cli_reset_pd_and_charger();
-    furi_hal_power_enter_bootsel();
+    Power* power = furi_record_open(RECORD_POWER);
+    power_enter_bootloader(power);
+    furi_record_close(RECORD_POWER);
     return true;
 }
 
