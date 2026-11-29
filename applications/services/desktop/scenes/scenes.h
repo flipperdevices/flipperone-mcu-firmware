@@ -10,6 +10,7 @@ extern const SceneCallbacks scene_display_settings_callbacks;
 extern const SceneCallbacks scene_power_settings_callbacks;
 extern const SceneCallbacks scene_system_menu_callbacks;
 extern const SceneCallbacks scene_about_callbacks;
+extern const SceneCallbacks scene_haptics_leds_menu_callbacks;
 extern const SceneCallbacks scene_cpu_recovery_menu_callbacks;
 extern const SceneCallbacks scene_testing_menu_callbacks;
 extern const SceneCallbacks scene_leds_menu_callbacks;
