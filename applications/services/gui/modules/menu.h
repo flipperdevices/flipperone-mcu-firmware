@@ -2,6 +2,7 @@
 
 #include <furi.h>
 #include <gui/view.h>
+#include <gui/image.h>
 
 typedef struct Menu Menu;
 typedef struct MenuItem MenuItem;
@@ -30,6 +31,9 @@ void menu_set_callback(Menu* menu, MenuItemCallback callback, void* context);
 MenuItem* menu_add_item(Menu* menu, const char* label, size_t id, MenuItemSubType type);
 
 // TODO: menu_remove_item for dynamic menus, needs dict instead of array
+
+/** The 14x14 icon before the label, none by default. It must outlive the menu. */
+void menu_item_set_icon(Menu* menu, MenuItem* item, const Image* icon);
 
 void menu_item_sublabel_set(Menu* menu, MenuItem* item, const char* text);
 

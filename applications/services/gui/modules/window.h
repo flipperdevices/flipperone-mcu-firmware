@@ -17,6 +17,10 @@ extern "C" {
 #define WINDOW_SHADOW        3
 #define WINDOW_HEADER_BOTTOM 21 // The header is gray from below the border to here
 
+/* The scrollbar from the mock: a dotted track and a 3 pixel wide thumb over
+ * it, a pixel inside the track at both ends */
+#define WINDOW_SCROLLBAR_WIDTH 3
+
 /** What a scrollbar shows: visible of total, from first, in any unit */
 typedef struct {
     size_t first;
@@ -44,6 +48,15 @@ typedef struct {
 } WindowLayout;
 
 void window_init(Window* window);
+
+/** Render callback of a ClayCustomElement: the selection frame of a menu line
+ * in the element's box, an outline with corners cut by 2 pixels and a 1 pixel
+ * shadow right and below */
+void window_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context);
+
+/** Render callback of a ClayCustomElement: a scrollbar outside a window in
+ * the element's box, the context a WindowScroll that outlives the render */
+void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context);
 
 /** Open the dimmed screen and the window over it, with its header. Lay out the
  * content, then close both with window_layout_end(). */

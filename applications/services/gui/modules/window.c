@@ -8,10 +8,7 @@
 #define WINDOW_ICON_Y       4
 #define WINDOW_TITLE_Y      7
 
-/* The scrollbar from the mock: a dotted track and a 3 pixel wide thumb over
- * it, a pixel inside the track at both ends */
-#define WINDOW_SCROLLBAR_X     5 // From the window's right edge, the shadow not included
-#define WINDOW_SCROLLBAR_WIDTH 3
+#define WINDOW_SCROLLBAR_X 5 // From the window's right edge, the shadow not included
 
 // The frame's IDs carry the window: one module lays out every window
 #define WINDOW_ID(window, label) CLAY_IDI(label, (uint32_t)(uintptr_t)(window))
@@ -59,7 +56,7 @@ static void window_render(Canvas* canvas, const Clay_BoundingBox* box, void* con
     }
 }
 
-static void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
+void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
     const WindowScroll* scroll = context;
     const int32_t x = box->x;
     const int32_t y = box->y;
@@ -75,6 +72,25 @@ static void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box,
     for(int32_t row = thumb_y0; row < thumb_y1; row++) {
         render_draw_line(canvas, x, y + row, x + WINDOW_SCROLLBAR_WIDTH - 1, y + row, WINDOW_BLACK);
     }
+}
+
+void window_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
+    UNUSED(context);
+    const int32_t x = box->x;
+    const int32_t y = box->y;
+    const int32_t r = x + box->width - 1;
+    const int32_t b = y + box->height - 1;
+
+    render_draw_line(canvas, x + 2, y, r - 3, y, WINDOW_BLACK);
+    render_draw_line(canvas, x + 1, y + 1, x + 1, y + 1, WINDOW_BLACK);
+    render_draw_line(canvas, r - 2, y + 1, r - 2, y + 1, WINDOW_BLACK);
+    render_draw_line(canvas, x, y + 2, x, b - 3, WINDOW_BLACK);
+    render_draw_line(canvas, r - 1, y + 2, r - 1, b - 3, WINDOW_BLACK);
+    render_draw_line(canvas, r, y + 3, r, b - 3, WINDOW_BLACK);
+    render_draw_line(canvas, x + 1, b - 2, x + 1, b - 2, WINDOW_BLACK);
+    render_draw_line(canvas, r - 2, b - 2, r - 1, b - 2, WINDOW_BLACK);
+    render_draw_line(canvas, x + 2, b - 1, r - 2, b - 1, WINDOW_BLACK);
+    render_draw_line(canvas, x + 3, b, r - 3, b, WINDOW_BLACK);
 }
 
 void window_init(Window* window) {

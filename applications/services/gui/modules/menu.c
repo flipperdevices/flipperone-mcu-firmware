@@ -3,14 +3,39 @@
 #include <gui/clay_helper.h>
 #include <gui/gui.h>
 #include <assets.h>
+#include <gui/modules/window.h>
 
 #define TAG "GuiMenu"
 
 #define MENU_ID(x) CLAY_SIDI(CLAY_STRING("Menu"), x)
 
-#define MENU_LINE_HEIGHT 21
+/* The settings style from the mock, which starts at the screen's x 1: the
+ * path in gray, then lines 16 pixels tall, 21 apart, gray dividers between
+ * them. A line: an optional 14 pixel icon and the label, the value at the right
+ * edge; the selected one in the bold font in a frame, its value between < and >. */
+#define MENU_X               1
+#define MENU_TITLE_X         (MENU_X + 4)
+#define MENU_TITLE_Y         17
+#define MENU_LIST_X          (MENU_X + 7) // The dividers' left end, a pixel left of the lines
+#define MENU_LIST_Y          30
+#define MENU_LIST_WIDTH      241
+#define MENU_LINE_HEIGHT     16
+#define MENU_LINE_GAP        5
+#define MENU_DIVIDER_Y       2 // In the gap between two lines
+#define MENU_ICON_Y          1
+#define MENU_ICON_GAP        4
+#define MENU_TEXT_Y          3
+#define MENU_VALUE_GAP       5
+#define MENU_SELECTOR_X      (-4)
+#define MENU_SELECTOR_Y      (-3)
+#define MENU_SELECTOR_WIDTH  248
+#define MENU_SELECTOR_HEIGHT 23
+#define MENU_SCROLLBAR_X     (MENU_X + 252)
+#define MENU_LIST_HEIGHT     (144 - MENU_LIST_Y) // To the bottom of the screen
 
-static const Clay_Color COLOR_GRAY = {0xAA, 0xAA, 0xAA, 0xFF};
+static const Clay_Color COLOR_TITLE = {0xCC, 0xCC, 0xCC, 0xFF};
+static const Clay_Color COLOR_DIVIDER = {0xCC, 0xCC, 0xCC, 0xFF};
+static const Clay_Color COLOR_VALUE = {0x99, 0x99, 0x99, 0xFF};
 
 struct Menu {
     View* view;
@@ -22,6 +47,7 @@ struct MenuItem {
     char* label;
     size_t id;
     MenuItemSubType type;
+    const Image* icon;
     union {
         char* sub_label;
         struct {
@@ -40,153 +66,96 @@ typedef struct {
     MenuItemArray_t items;
     size_t position;
 
-    size_t scrollbar_offset;
-    float scrollbar_len;
+    // What the scrollbar shows, written after a layout and read by the next one's render
     bool show_scrollbar;
+    WindowScroll scroll;
+    ClayCustomElement selector;
+    ClayCustomElement scrollbar;
 } MenuViewModel;
 
-static void menu_draw_item(MenuItem* item, size_t line_index, bool selected) {
+static void menu_text(const char* text, uint16_t font, Clay_Color color) {
+    CLAY_TEXT(clay_helper_string_from_chars(text), CLAY_TEXT_CONFIG({.fontId = font, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+}
+
+// The value at the right edge: gray, or between < and > on the selected line
+static void menu_draw_value(MenuItem* item, bool selected) {
+    const char* value = NULL;
+    bool has_previous = false;
+    bool has_next = false;
+    if(item->type == MenuItemSubTypeLabel) {
+        value = item->sub_label;
+    } else if(item->type == MenuItemSubTypeSelector) {
+        value = furi_string_get_cstr(item->selector.value_text);
+        has_previous = item->selector.value_index > 0;
+        has_next = item->selector.value_index + 1 < item->selector.max_index;
+    }
+    if(!value) return;
+
+    CLAY(CLAY_ID_LOCAL("Value"), {.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .childGap = MENU_VALUE_GAP, .padding = {.top = MENU_TEXT_Y}}}) {
+        const Clay_Color color = selected ? COLOR_BLACK : COLOR_VALUE;
+        if(selected && has_previous) menu_text("<", FontBusy9, color);
+        menu_text(value, FontBusy9, color);
+        if(selected && has_next) menu_text(">", FontBusy9, color);
+    }
+}
+
+static void menu_draw_item(MenuViewModel* model, MenuItem* item, size_t line_index, bool selected) {
     CLAY(
         MENU_ID(line_index),
         {
             .layout =
                 {
                     .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIXED(MENU_LINE_HEIGHT)},
-                    .childAlignment = {.x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_CENTER},
                     .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                    .padding = {.left = selected ? 1 : 2, .right = 0, .top = selected ? 2 : 4, .bottom = 0},
-                    .childGap = 4,
+                    .childGap = MENU_ICON_GAP,
                 },
         }) {
-        const char* sub_label = NULL;
-        if(item->type == MenuItemSubTypeLabel) {
-            sub_label = item->sub_label;
-        } else if(item->type == MenuItemSubTypeSelector) {
-            sub_label = furi_string_get_cstr(item->selector.value_text);
+        if(item->icon) {
+            CLAY(CLAY_ID_LOCAL("IconSlot"), {.layout = {.padding = {.top = MENU_ICON_Y}}}) {
+                CLAY(
+                    CLAY_ID_LOCAL("Icon"),
+                    {
+                        .layout = {.sizing = {.width = CLAY_SIZING_FIXED(item->icon->width), .height = CLAY_SIZING_FIXED(item->icon->height)}},
+                        .image = {.imageData = (void*)item->icon},
+                    }){};
+            }
         }
-
-        CLAY_TEXT(
-            clay_helper_string_from_chars(item->label),
-            CLAY_TEXT_CONFIG({
-                .fontId = selected ? FontBig : FontBusy9,
-                .textColor = COLOR_BLACK,
-                .wrapMode = CLAY_TEXT_WRAP_NONE,
-            }));
-
-        CLAY(CLAY_ID_LOCAL("Spacer"), {.layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)}}}){};
-
-        if(sub_label) {
-            CLAY_TEXT(
-                clay_helper_string_from_chars(sub_label),
-                CLAY_TEXT_CONFIG({
-                    .fontId = FontBusy9,
-                    .textColor = selected ? COLOR_BLACK : COLOR_GRAY,
-                    .wrapMode = CLAY_TEXT_WRAP_NONE,
-                }));
+        CLAY(CLAY_ID_LOCAL("Label"), {.layout = {.padding = {.top = MENU_TEXT_Y}}}) {
+            menu_text(item->label, selected ? FontBig : FontBusy9, COLOR_BLACK);
         }
+        CLAY(CLAY_ID_LOCAL("Spacer"), {.layout = {.sizing = {.width = CLAY_SIZING_GROW(0)}}}){};
+        menu_draw_value(item, selected);
 
         if(selected) {
-            /* Explicit, menu/row-independent IDs: only one item can ever be
-             * selected at a time, so these always occupy the same fixed slot
-             * in Clay's element-id hashmap instead of a new one derived from
-             * (row index, sibling offset) - the latter churns through unique
-             * IDs as different rows/menus get selected. */
+            /* An explicit, line-independent ID: only one line is ever selected,
+             * so it keeps one slot in Clay's element-id hashmap */
             CLAY(
-                CLAY_ID("MenuSelectionBorder"),
+                CLAY_ID("MenuSelector"),
                 {
-                    .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIXED(MENU_LINE_HEIGHT + 1)}},
+                    .layout = {.sizing = {.width = CLAY_SIZING_FIXED(MENU_SELECTOR_WIDTH), .height = CLAY_SIZING_FIXED(MENU_SELECTOR_HEIGHT)}},
                     .floating =
                         {
-                            .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP},
+                            .offset = {MENU_SELECTOR_X, MENU_SELECTOR_Y},
                             .attachTo = CLAY_ATTACH_TO_PARENT,
+                            // Over the dividers; it reaches out of the line, the selected one is always in view
+                            .zIndex = 1,
                         },
-                    .border =
-                        {
-                            .color = COLOR_BLACK,
-                            .width = {.bottom = 2, .top = 1},
-                        },
-                }){};
-
-            const Image* left_border = &menu_border_left;
-            const Image* right_border = &menu_border_right;
-
-            CLAY(
-                CLAY_ID("MenuSelectionLeftCorner"),
-                {
-                    .layout = {.sizing = {.height = CLAY_SIZING_FIXED(left_border->height), .width = CLAY_SIZING_FIXED(left_border->width)}},
-                    .floating =
-                        {
-                            .attachPoints = {.element = CLAY_ATTACH_POINT_RIGHT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP},
-                            .attachTo = CLAY_ATTACH_TO_PARENT,
-                        },
-                    .image = {.imageData = (void*)left_border},
-                }){};
-            CLAY(
-                CLAY_ID("MenuSelectionRightCorner"),
-                {
-                    .layout = {.sizing = {.height = CLAY_SIZING_FIXED(right_border->height), .width = CLAY_SIZING_FIXED(right_border->width)}},
-                    .floating =
-                        {
-                            .attachPoints = {.element = CLAY_ATTACH_POINT_LEFT_TOP, .parent = CLAY_ATTACH_POINT_RIGHT_TOP},
-                            .attachTo = CLAY_ATTACH_TO_PARENT,
-                        },
-                    .image = {.imageData = (void*)right_border},
+                    .custom = {.customData = &model->selector},
                 }){};
         }
     }
 }
 
-static void menu_draw_item_list(MenuViewModel* model) {
-    CLAY(
-        CLAY_ID("MenuItems"),
-        {
-            .layout =
-                {
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                    .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)},
-                    .childAlignment = {.x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_TOP},
-                },
-            .border = {.color = COLOR_GRAY, .width = {.betweenChildren = 1}},
-            .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()},
-        }) {
-        size_t line_index = 0;
-        MenuItemArray_it_t it;
-        for(MenuItemArray_it(it, model->items); !MenuItemArray_end_p(it); MenuItemArray_next(it)) {
-            MenuItem* item = MenuItemArray_ref(it);
-            bool selected = (line_index == model->position);
-            menu_draw_item(item, line_index, selected);
-
-            line_index++;
-        }
-    }
-}
-
-static void menu_draw_scrollbar(MenuViewModel* model) {
-    CLAY(
-        CLAY_ID("Scrollbar"),
-        {
-            .backgroundColor = COLOR_WHITE,
-            .layout =
-                {
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                    .sizing = {.width = CLAY_SIZING_FIXED(model->show_scrollbar ? 3 : 0), .height = CLAY_SIZING_GROW(0)},
-                },
-            .image = {.imageData = (void*)&scrollbar_background},
-        }) {
-        if(model->show_scrollbar) {
-            CLAY(
-                CLAY_ID("ScrollbarThumb"),
-                {
-                    .backgroundColor = COLOR_BLACK,
-                    .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_PERCENT(model->scrollbar_len)}},
-                    .floating =
-                        {
-                            .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP},
-                            .attachTo = CLAY_ATTACH_TO_PARENT,
-                            .offset = {.y = model->scrollbar_offset + 1},
-                        },
-                }){};
-        }
+// The gap above a line with a divider across the list
+static void menu_draw_divider(size_t line_index) {
+    CLAY(CLAY_SIDI(CLAY_STRING("MenuGap"), line_index), {.layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIXED(MENU_LINE_GAP)}}}) {
+        CLAY(
+            CLAY_SIDI(CLAY_STRING("MenuDivider"), line_index),
+            {
+                .backgroundColor = COLOR_DIVIDER,
+                .layout = {.sizing = {.width = CLAY_SIZING_FIXED(MENU_LIST_WIDTH), .height = CLAY_SIZING_FIXED(1)}},
+                .floating = {.offset = {-1, MENU_DIVIDER_Y}, .attachTo = CLAY_ATTACH_TO_PARENT},
+            }){};
     }
 }
 
@@ -198,33 +167,41 @@ static bool menu_layout_callback(void* _model) {
         CLAY_APP_ID("Root"),
         {
             .backgroundColor = COLOR_WHITE,
-            .layout =
-                {
-                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
-                    .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)},
-                    .childAlignment = {.x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_TOP},
-                    .padding = {.left = 4, .right = 1, .top = 2, .bottom = 2},
-                    .childGap = 2,
-                },
+            .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)}},
         }) {
         if(model->title) {
-            CLAY_TEXT(clay_helper_string_from_chars(model->title), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_GRAY}));
+            CLAY(CLAY_APP_ID("Title"), {.floating = {.offset = {MENU_TITLE_X, MENU_TITLE_Y}, .attachTo = CLAY_ATTACH_TO_ROOT}}) {
+                menu_text(model->title, FontBody, COLOR_TITLE);
+            }
         }
         CLAY(
-            CLAY_APP_ID("Content"),
+            CLAY_ID("MenuItems"),
             {
-                .backgroundColor = COLOR_WHITE,
                 .layout =
                     {
-                        .layoutDirection = CLAY_LEFT_TO_RIGHT,
-                        .sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)},
-                        .childAlignment = {.x = CLAY_ALIGN_X_LEFT, .y = CLAY_ALIGN_Y_TOP},
-                        .padding = {.left = 4, .right = 0, .top = 0, .bottom = 0},
-                        .childGap = 9,
+                        .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                        .sizing = {.width = CLAY_SIZING_FIXED(MENU_LIST_WIDTH), .height = CLAY_SIZING_FIXED(MENU_LIST_HEIGHT)},
+                        .padding = {.left = 1, .right = 1},
                     },
+                .floating = {.offset = {MENU_LIST_X, MENU_LIST_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+                .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()},
             }) {
-            menu_draw_item_list(model);
-            menu_draw_scrollbar(model);
+            size_t line_index = 0;
+            MenuItemArray_it_t it;
+            for(MenuItemArray_it(it, model->items); !MenuItemArray_end_p(it); MenuItemArray_next(it)) {
+                if(line_index) menu_draw_divider(line_index);
+                menu_draw_item(model, MenuItemArray_ref(it), line_index, line_index == model->position);
+                line_index++;
+            }
+        }
+        if(model->show_scrollbar) {
+            CLAY(
+                CLAY_ID("Scrollbar"),
+                {
+                    .layout = {.sizing = {.width = CLAY_SIZING_FIXED(WINDOW_SCROLLBAR_WIDTH), .height = CLAY_SIZING_FIXED(MENU_LIST_HEIGHT)}},
+                    .floating = {.offset = {MENU_SCROLLBAR_X, MENU_LIST_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+                    .custom = {.customData = &model->scrollbar},
+                }){};
         }
     }
 
@@ -239,29 +216,24 @@ static bool menu_post_layout_callback(void* _model) {
 
     Clay_ElementId scrollable_container = CLAY_ID("MenuItems");
     Clay_ElementId scroll_target = MENU_ID(model->position);
-    Clay_ElementId scrollbar = CLAY_ID("Scrollbar");
 
     if(clay_helper_scroll_to_child(scrollable_container, scroll_target, 0, 0, 15)) {
         need_redraw = true;
     }
 
     Clay_ScrollContainerData scroll_data = Clay_GetScrollContainerData(scrollable_container);
-
     if(scroll_data.found) {
-        float scroll_y = scroll_data.scrollPosition->y;
-        float container_height = scroll_data.scrollContainerDimensions.height;
-        float content_height = scroll_data.contentDimensions.height;
-
-        if(content_height > container_height) {
-            Clay_ElementData scrollbar_data = Clay_GetElementData(scrollbar);
-
-            if(model->show_scrollbar == false) need_redraw = true;
-            model->show_scrollbar = true;
-            model->scrollbar_len = container_height / content_height;
-            model->scrollbar_offset = (-scroll_y) / content_height * scrollbar_data.boundingBox.height;
-        } else {
-            if(model->show_scrollbar == true) need_redraw = true;
-            model->show_scrollbar = false;
+        const float container_height = scroll_data.scrollContainerDimensions.height;
+        const float content_height = scroll_data.contentDimensions.height;
+        const bool show = content_height > container_height;
+        if(show != model->show_scrollbar) need_redraw = true;
+        model->show_scrollbar = show;
+        if(show) {
+            model->scroll = (WindowScroll){
+                .first = (size_t)(-scroll_data.scrollPosition->y),
+                .visible = (size_t)container_height,
+                .total = (size_t)content_height,
+            };
         }
     }
 
@@ -358,7 +330,16 @@ Menu* menu_alloc(View* view) {
     menu->view = view;
 
     view_allocate_model(menu->view, ViewModelTypeLockFree, sizeof(MenuViewModel));
-    with_view_model(menu->view, MenuViewModel * model, { MenuItemArray_init(model->items); }, false);
+    with_view_model(
+        menu->view,
+        MenuViewModel * model,
+        {
+            MenuItemArray_init(model->items);
+            model->selector.render = window_render_selector;
+            model->scrollbar.render = window_render_scrollbar;
+            model->scrollbar.context = &model->scroll;
+        },
+        false);
 
     view_set_layout_callback(menu->view, menu_layout_callback);
     view_set_post_layout_callback(menu->view, menu_post_layout_callback);
@@ -496,9 +477,7 @@ void menu_item_selector_set_value(Menu* menu, MenuItem* item, size_t index, cons
         MenuViewModel * model,
         {
             item->selector.value_index = index;
-            bool is_first = index == 0;
-            bool is_last = index == item->selector.max_index - 1;
-            furi_string_printf(item->selector.value_text, "%s%s%s", is_first ? " " : "< ", text, is_last ? " " : " >");
+            furi_string_set(item->selector.value_text, text);
         },
         true);
 }
@@ -510,4 +489,10 @@ size_t menu_item_selector_get_value(Menu* menu, MenuItem* item) {
     size_t index = 0;
     with_view_model(menu->view, MenuViewModel * model, { index = item->selector.value_index; }, false);
     return index;
+}
+
+void menu_item_set_icon(Menu* menu, MenuItem* item, const Image* icon) {
+    furi_check(menu);
+    furi_check(item);
+    with_view_model(menu->view, MenuViewModel * model, { item->icon = icon; }, true);
 }
