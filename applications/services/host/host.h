@@ -67,7 +67,9 @@ void host_enter_bootloader(Host* instance);
 
 /** Power-cycle the whole device, the host included, through the charger: PD
  * and the charger to defaults first. Returns false only when the charger
- * refuses the power reset. */
+ * refuses the power reset, and then PD and the charger stay reset: the PD
+ * controller after its software reset, the charger with the firmware's
+ * default config. */
 bool host_system_reboot(Host* instance);
 
 HostState host_get_state(Host* instance);
