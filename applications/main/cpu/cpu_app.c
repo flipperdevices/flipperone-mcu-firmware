@@ -84,8 +84,7 @@ typedef struct {
     uint8_t* black_frame;
 } CpuApp;
 
-/* From the mock: the mode in the top right corner of a white screen. The
- * screen is two pixels wider than the mock, which starts at its x 1. */
+// From the mock-up, which starts at the display's x 1
 #define CPU_APP_MASKROM_TEXT_X (1 + 165)
 #define CPU_APP_MASKROM_ICON_X (1 + 230)
 #define CPU_APP_MASKROM_Y      4
@@ -169,7 +168,6 @@ static void cpu_app_send_message(CpuApp* instance, CpuAppMessageType type) {
 
 static bool cpu_app_model_init(CpuAppModel* model, void* context) {
     model->screen = CpuAppScreenFrame;
-    // Not seen: the first screen is set before the view is shown
     model->frame = &display_waiting;
     model->host_frame.format = ImageFormatRawGray8;
     model->host_frame.width = JD9853_WIDTH;
@@ -276,7 +274,7 @@ static void cpu_app_show_host_state(CpuApp* instance) {
         return;
     case HostStateMaskrom:
         cpu_app_show_own_screen(instance, CpuAppScreenMaskrom);
-        // Not a boot phase that waits for the host to draw: the next state replaces it at once
+        // Not a boot phase: the next state replaces it at once
         cpu_app_own_screen_done(instance);
         return;
     case HostStateRunning:

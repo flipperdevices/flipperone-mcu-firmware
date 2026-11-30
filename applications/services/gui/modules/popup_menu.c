@@ -10,20 +10,19 @@
 
 #define MENU_ID(x) CLAY_SIDI(CLAY_STRING("PopupMenu"), x)
 
-// The lines in the window, from its top left corner
+// From the mock-up, in pixels from the window's top left corner
 #define POPUP_MENU_LINES_X 19
 #define POPUP_MENU_LINES_Y 25
 
-/* A line of the list and its selector: the selector is 17 pixels tall with
- * its shadow, left aligned lines overlap by that shadow */
+// With its shadow, which left aligned lines overlap
 #define POPUP_MENU_SELECTOR_HEIGHT 17
 
-/* A longer list scrolls. A window this tall would reach the tabs if centered,
- * so it stands at the top of the screen instead. */
+// A longer list scrolls. A window this tall would reach the tabs if centered,
+// so it stands at the top of the screen
 #define POPUP_MENU_MAX_LINES 5
 #define POPUP_MENU_TOP_Y     4
 
-// The scrollbar from just above the lines to 5 pixels above the bottom edge
+// From the window's top and bottom edges
 #define POPUP_MENU_SCROLLBAR_TOP    (POPUP_MENU_LINES_Y - 1)
 #define POPUP_MENU_SCROLLBAR_BOTTOM 5
 
@@ -84,7 +83,7 @@ typedef struct {
     // The widest label in the selected line's font: the selector and the window fit it
     uint16_t selected_label_width;
     size_t position;
-    size_t first_line; // The top visible line of a list that scrolls
+    size_t first_line;
     bool visible;
     bool key_pressed;
     PopupMenuSoftkeyStyle softkey_style;
@@ -153,7 +152,6 @@ static bool popup_menu_layout_callback(void* _model) {
     const PopupMenuAlignLayout* layout = &popup_menu_align_layouts[model->align];
     const size_t total = PopupMenuItemArray_size(model->items);
     const size_t lines = MIN(total, (size_t)POPUP_MENU_MAX_LINES);
-    // Scroll the selected line into view
     if(model->position < model->first_line) {
         model->first_line = model->position;
     } else if(model->position >= model->first_line + lines) {
@@ -446,7 +444,9 @@ void popup_menu_add_item(PopupMenu* menu, const char* label, size_t id) {
             PopupMenuItem* item = PopupMenuItemArray_push_new(model->items);
             item->label = strdup(label);
             item->id = id;
-            if(width > model->selected_label_width) model->selected_label_width = width;
+            if(width > model->selected_label_width) {
+                model->selected_label_width = width;
+            }
         },
         true);
 }

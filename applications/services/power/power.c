@@ -47,9 +47,8 @@ struct Power {
     uint32_t auto_off_time_s; // 0: never
     bool auto_off_held;
     uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
-    uint32_t auto_off_expiry; // The same tick unmarked, for the power thread only
+    uint32_t auto_off_expiry; // The deadline without its mark, power thread only
 
-    // Read once at start: the gauge shares its bus with a running host
     bool battery_charge_known;
     uint8_t battery_charge;
 };
@@ -322,12 +321,9 @@ API_WRAPPER_PARAM(bq28z620_get_charging_voltage, Bq28z620Status, Bq28z620*, floa
 API_WRAPPER_PARAM(bq28z620_get_charging_current, Bq28z620Status, Bq28z620*, int16_t*);
 API_WRAPPER_PARAM(bq28z620_get_design_capacity, Bq28z620Status, Bq28z620*, uint16_t*);
 
-// Auto power off, in the power thread
-
 #define POWER_AUTO_OFF_TIME_DEFAULT_S (60 * 60)
 #define POWER_AUTO_OFF_TIME_MAX_S     (60 * 60) // The longest the settings offer
 
-// Start the countdown over, or stop it when it is off or held
 static void power_auto_off_restart(Power* instance) {
     uint32_t deadline = 0;
     if(instance->auto_off_time_s && !instance->auto_off_held) {
@@ -342,7 +338,6 @@ static void power_auto_off_restart(Power* instance) {
     __atomic_store_n(&instance->auto_off_deadline, deadline, __ATOMIC_RELAXED);
 }
 
-// Ship mode: only the power button brings the device back
 static bool power_off_impl(Power* instance) {
     if(!instance->bq2579x_header) {
         FURI_LOG_E(TAG, "No charger: cannot power off");
@@ -353,11 +348,13 @@ static bool power_off_impl(Power* instance) {
 
 static void power_auto_off_timer_callback(void* context) {
     Power* instance = context;
-    // A restart queued in the same event loop pass does not stop the old expiry from firing
-    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) return;
+    // A restart queued in the same event loop pass does not stop this expiry
+    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
+        return;
+    }
     FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
     power_off_impl(instance);
-    // Still here when external power keeps the system up: no countdown until the next key press or touch
+    // Still up on external power: no countdown until the next activity
     __atomic_store_n(&instance->auto_off_deadline, 0, __ATOMIC_RELAXED);
 }
 
@@ -378,7 +375,7 @@ static bool power_auto_off_hold_impl(Power* instance, bool hold) {
     return true;
 }
 
-// Any thread: the power thread restarts the countdown, many events coalesce into one
+// Any thread: custom events coalesce
 static void power_auto_off_input_callback(const void* value, void* context) {
     UNUSED(value);
     Power* instance = context;
@@ -974,7 +971,9 @@ bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s) {
     furi_check(instance);
     furi_check(remaining_s);
     const uint32_t deadline = __atomic_load_n(&instance->auto_off_deadline, __ATOMIC_RELAXED);
-    if(!deadline) return false;
+    if(!deadline) {
+        return false;
+    }
     const int32_t left = (int32_t)(deadline - furi_get_tick());
     // Rounded up: it reads the full time right after a key press
     *remaining_s = left > 0 ? ((uint64_t)left * 1000 / furi_kernel_get_tick_frequency() + 999) / 1000 : 0;
@@ -985,7 +984,9 @@ bool power_get_battery_charge(Power* instance, uint8_t* percent) {
     furi_check(instance);
     furi_check(percent);
     // Both written before the record exists, never after
-    if(instance->battery_charge_known) *percent = instance->battery_charge;
+    if(instance->battery_charge_known) {
+        *percent = instance->battery_charge;
+    }
     return instance->battery_charge_known;
 }
 

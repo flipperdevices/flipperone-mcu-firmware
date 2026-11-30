@@ -78,6 +78,29 @@ release pinned in `toolchain.json`; the README shows how to set it up.
 - On Windows, `.toolchain` is a junction into `~/.flipper`. `git clean -x` can delete
   the installed release through it; sourcing `fbtenv` reinstalls it.
 
+## Code style
+
+The rules below cover first-party C sources and headers; generated and vendored files
+are out of scope. Format with `.clang-format`. The rules apply to the lines a change
+adds or touches; leave the rest alone, and don't convert existing comments wholesale.
+Two rules reach past the touched lines: the `@file` block of a public header and the
+comment style of a whole enum or struct.
+
+- Comments are `//`, and `/* ... */` inside a multi-line macro. The one exception is
+  Doxygen in public headers; `.c` files and `_i.h` headers use no `/** ... */`. What a
+  comment may say is check 2 of the [pull request](#pull-request) steps.
+- A public header is any header whose name does not end in `_i.h`. A public header the
+  change adds or touches opens with a short `@file` block saying what the module is,
+  even if the change is elsewhere in the header. Comments on functions, types and macros are
+  `/** ... */` with no `@brief`: the first line is the summary. Fields and enum values
+  get a one-line `/**< ... */`. Keep one style per enum or struct: if one member needs
+  more than one line, every comment in it goes above its member as `/** ... */`.
+  Members that need no comment get none. `@param[in]`/`@param[out]` (always with the
+  direction) and `@return` only where they add to the signature. A declaration whose
+  name and signature say it all gets no comment.
+- Always braces: every `if`, `else`, `for`, `while` and `do` body is in `{}`, even a
+  single statement. `else if` chains are fine.
+
 ## Commit your update
 
 - Keep commits focused and atomic.
@@ -103,13 +126,21 @@ Then make these checks as separate passes, not along the way while editing:
    If something is in the wrong place, don't patch around it. Describe the target
    structure (who owns what, what moves where) and agree with the code owner whether to
    widen the PR.
-2. **Comments.** Every comment the PR adds or touches is needed, current and short. It
-   explains what the code cannot say (a non-obvious reason or constraint); it doesn't
-   retell the code next to it or repeat an option's own description.
-3. **Documentation.** The same for every passage of documentation the PR adds or touches. User
-   documentation follows the user's scenario. The product is in development and its
-   procedures, buttons and names still change, so link the single source of truth (the
-   page on docs.flipper.net) instead of retelling its steps or UI details.
+2. **Comments.** Every comment the PR adds or touches is needed, current and short. Cut
+   hard: most comments a PR adds should not survive. Keep only what the code cannot say:
+   in the implementation, a non-obvious reason, a hardware or timing constraint, a trap
+   for the next editor; on a public declaration, its contract (ownership, lifetime,
+   NULL, units, ranges). Don't describe asset contents (frame counts, poses, what an
+   image shows): such a comment goes stale with the next asset. Don't do arithmetic in
+   a comment: where its inputs exist in code, write the value as an expression of them,
+   otherwise name the source (datasheet, mock-up). Don't retell the code next to it,
+   repeat an option's own description, give history or mark sections. Licence notices
+   and tool directives (`clang-format off`/`on`, `NOLINT`) stay.
+3. **Documentation.** Every passage of documentation the PR adds or touches is needed,
+   current and short. User documentation follows the user's scenario. The product is in
+   development and its procedures, buttons and names still change, so link the single
+   source of truth (the page on docs.flipper.net) instead of retelling its steps or UI
+   details.
 4. **Hardware.** Run a user-facing flow on hardware the way the user will before claiming
    it works. A procedure quoted in an issue may be stale. In *Verification*, write what you
    actually ran; if it was not the way the user will run it, or not on a device at all,

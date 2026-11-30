@@ -1,3 +1,6 @@
+/** @file
+ * Desktop scene: a view with enter, exit and event callbacks, switched by the desktop thread.
+ */
 #pragma once
 #include <gui/gui.h>
 #include <gui/view.h>
@@ -19,20 +22,17 @@ Scene* scene_alloc(const SceneCallbacks* callbacks, void* context);
 
 View* scene_get_view(Scene* scene);
 
-/** Another view of the scene, over its view and the layers added before; for
- * on_alloc. It starts disabled, the scene enables it while it shows, and
- * scene_exit() disables it. */
+/** A view over the scene's view and earlier layers, added in on_alloc. Starts
+ * disabled; the scene enables it, scene_exit() disables it. */
 View* scene_add_layer(Scene* scene);
 
-/** Register the scene's view at this priority and its layers right over it:
- * the layers take the next priorities, keep them free */
+/** The layers take the next priorities: keep them free */
 void scene_add_to_gui(Scene* scene, Gui* gui, GuiViewPriority priority);
 
 void scene_enter(Scene* scene, void* app);
 
 void scene_exit(Scene* scene, void* app);
 
-/** Entered and not exited since: its view is enabled */
 bool scene_is_active(Scene* scene);
 
 bool scene_event(Scene* scene, uint32_t event, void* data);

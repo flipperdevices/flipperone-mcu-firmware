@@ -1,3 +1,6 @@
+/** @file
+ * NVM keys of the settings.
+ */
 #pragma once
 
 #ifdef __cplusplus

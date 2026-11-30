@@ -29,8 +29,6 @@ const TextPageContent help_quick_start = {
     BLOCKS(quick_start_blocks),
 };
 
-// Ports
-
 #define PORTS_TITLE "Flipper One - Help > Ports"
 
 static const TextPageBlock usb_c1_blocks[] = {
@@ -123,8 +121,6 @@ const HelpSection help_ports = {
     .pages = ports_pages,
     .count = COUNT_OF(ports_pages),
 };
-
-// Troubleshooting
 
 #define TROUBLESHOOTING_TITLE "Flipper One - Help > Troubleshooting"
 

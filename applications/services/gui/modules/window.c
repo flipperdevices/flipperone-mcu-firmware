@@ -2,22 +2,21 @@
 #include <furi.h>
 #include <gui/clay_helper.h>
 
-#define WINDOW_CORNER       3
-#define WINDOW_HEADER_COLOR 0xE4
-#define WINDOW_ICON_X       5
-#define WINDOW_ICON_Y       4
-#define WINDOW_TITLE_Y      7
+// From the mock-up
+#define WINDOW_CORNER          3
+#define WINDOW_HEADER_COLOR    0xE4
+#define WINDOW_ICON_X          5
+#define WINDOW_ICON_Y          4
+#define WINDOW_TITLE_Y         7
+#define WINDOW_SCROLLBAR_X     5 // From the right edge without the shadow
 
-#define WINDOW_SCROLLBAR_X 5 // From the window's right edge, the shadow not included
-
-// The frame's IDs carry the window: one module lays out every window
+// One module lays out every window
 #define WINDOW_ID(window, label) CLAY_IDI(label, (uint32_t)(uintptr_t)(window))
 
 static const ColorA WINDOW_BLACK = {.color = 0x00, .alpha = 0xFF};
 static const ColorA WINDOW_WHITE = {.color = 0xFF, .alpha = 0xFF};
 static const ColorA WINDOW_GRAY = {.color = WINDOW_HEADER_COLOR, .alpha = 0xFF};
 
-// Row y of a shape whose corners are cut: x0 and x1 of its edge
 static void window_cut_row(int32_t width, int32_t height, int32_t row, int32_t* x0, int32_t* x1) {
     int32_t inset = 0;
     if(row < WINDOW_CORNER) {
@@ -47,7 +46,6 @@ static void window_render(Canvas* canvas, const Clay_BoundingBox* box, void* con
     window_fill_cut_box(canvas, x + WINDOW_SHADOW, y + WINDOW_SHADOW, width, height, WINDOW_BLACK);
     window_fill_cut_box(canvas, x, y, width, height, WINDOW_BLACK);
 
-    // The inside: the header, then white
     for(int32_t row = 1; row < height - 1; row++) {
         int32_t x0, x1;
         window_cut_row(width, height, row, &x0, &x1);
@@ -65,7 +63,9 @@ void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* 
     for(int32_t row = 0; row < height; row += 2) {
         render_draw_line(canvas, x + 1, y + row, x + 1, y + row, WINDOW_BLACK);
     }
-    if(!scroll->total) return;
+    if(!scroll->total) {
+        return;
+    }
     const int32_t area = height - 2;
     const int32_t thumb_y0 = 1 + (int32_t)((area * scroll->first + scroll->total / 2) / scroll->total);
     const int32_t thumb_y1 = 1 + (int32_t)((area * (scroll->first + scroll->visible) + scroll->total / 2) / scroll->total);
@@ -156,6 +156,6 @@ void window_layout_scrollbar(Window* window, WindowScroll scroll, uint16_t width
 }
 
 void window_layout_end(void) {
-    Clay__CloseElement(); // The window
-    Clay__CloseElement(); // The overlay
+    Clay__CloseElement();
+    Clay__CloseElement();
 }

@@ -61,7 +61,6 @@ struct Gui {
     // Event handling
     FuriEventLoop* event_loop;
     FuriEventFlag* redraw_flag;
-    // Wakes the redraw when an animated element on screen wants its next frame
     FuriEventLoopTimer* animation_timer;
     FuriMessageQueue* input_queue;
     FuriMessageQueue* input_touch_queue;
