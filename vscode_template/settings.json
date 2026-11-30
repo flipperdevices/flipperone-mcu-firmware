@@ -7,7 +7,8 @@
     "clangd.path": "${workspaceFolder}/.toolchain/tools/clangd/bin/clangd",
     "clangd.arguments": [
         "--compile-commands-dir=${workspaceFolder}/build/current",
-        "--query-driver=**/arm-none-eabi-*",
+        // ARM toolchain path, including 8.3 Win path trick for arm64
+        "--query-driver=**/arm-none-eabi-*,**/ARM-NO~*/bin/*",
         "--header-insertion=never"
     ],
     "C_Cpp.intelliSenseEngine": "disabled",
