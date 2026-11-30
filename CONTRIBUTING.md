@@ -103,9 +103,12 @@ Then make these checks as separate passes, not along the way while editing:
    If something is in the wrong place, don't patch around it. Describe the target
    structure (who owns what, what moves where) and agree with the code owner whether to
    widen the PR.
-2. **Comments.** Every comment the PR adds or touches is needed, current and short. It
-   explains what the code cannot say (a non-obvious reason or constraint); it doesn't
-   retell the code next to it or repeat an option's own description.
+2. **Comments.** Cut hard: most comments a PR adds should not survive. Keep only what the
+   code cannot say: a non-obvious reason, a hardware or timing constraint, a trap for the
+   next editor. Don't describe data or assets (frame counts, poses, what an image
+   shows): such a comment goes stale with the next asset. Don't do arithmetic in a
+   comment: write the value as an expression of other defines or data. Don't retell the
+   code next to it, repeat an option's own description, give history or mark sections.
 3. **Documentation.** The same for every passage of documentation the PR adds or touches. User
    documentation follows the user's scenario. The product is in development and its
    procedures, buttons and names still change, so link the single source of truth (the
