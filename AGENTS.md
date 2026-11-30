@@ -104,20 +104,5 @@ of them:
 - Services are permanent threads with no teardown; that is not a leak.
 - `*.pb.c/h`, `assets.h`, image `.c` files, `pb2/` and `targets/memory_flash.incl`
   are generated. Edit the generator or the source of truth instead.
-
-## Code style
-
-For the lines a change adds or touches; leave the rest alone. `.clang-format` does the
-formatting.
-
-- Comments: see [CONTRIBUTING.md](CONTRIBUTING.md#pull-request), check 2. Comments are
-  `//`, except Doxygen in public headers.
-- Public headers (included by other modules; not `_i.h`): a header the change adds or
-  touches opens with a short `@file` block saying what the module is. Comments on
-  functions, types and macros are `/** ... */`, on fields and enum values a short
-  `//!<`. Keep one style per enum or struct: if one member needs more than a short
-  note, all get `/** ... */` above them; members that need no comment get none. `@param[in]`/`@param[out]` and `@return`
-  only where they add to the signature. A declaration whose name and signature say it
-  all gets no comment. Follow `lib/toolbox/strint.h`.
-- Always braces: every `if`, `else`, `for`, `while` and `do` body is in `{}`, even a
-  single statement.
+- Follow [the code style](CONTRIBUTING.md#code-style) (comments, Doxygen, braces) on
+  every line you add or touch.

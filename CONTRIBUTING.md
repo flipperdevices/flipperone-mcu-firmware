@@ -78,6 +78,24 @@ release pinned in `toolchain.json`; the README shows how to set it up.
 - On Windows, `.toolchain` is a junction into `~/.flipper`. `git clean -x` can delete
   the installed release through it; sourcing `fbtenv` reinstalls it.
 
+## Code style
+
+Format with `.clang-format`. The rules below apply to the lines a change adds or
+touches; leave the rest alone.
+
+- Comments are `//`. The one exception is Doxygen in public headers; `.c` files and
+  `_i.h` headers use no `/** ... */`. What a comment may say is check 2 of the
+  [pull request](#pull-request) steps.
+- Public headers are those other modules include, not `_i.h`. A public header the change
+  adds or touches opens with a short `@file` block saying what the module is, even if
+  the change is elsewhere in the header. Comments on functions, types and macros are
+  `/** ... */`, on fields and enum values a short `//!<`. Keep one style per enum or
+  struct: if one member needs more than a short note, all get `/** ... */` above them; members that need no comment get none.
+  `@param[in]`, `@param[out]` and `@return` only where they add to the signature. A
+  declaration whose name and signature say it all gets no comment.
+- Always braces: every `if`, `else`, `for`, `while` and `do` body is in `{}`, even a
+  single statement.
+
 ## Commit your update
 
 - Keep commits focused and atomic.
@@ -103,14 +121,15 @@ Then make these checks as separate passes, not along the way while editing:
    If something is in the wrong place, don't patch around it. Describe the target
    structure (who owns what, what moves where) and agree with the code owner whether to
    widen the PR.
-2. **Comments.** Cut hard: most comments a PR adds should not survive. Keep only what the
-   code cannot say: a non-obvious reason, a hardware or timing constraint, a trap for the
-   next editor. Don't describe data or assets (frame counts, poses, what an image
-   shows): such a comment goes stale with the next asset. Don't do arithmetic in a
-   comment: write the value as an expression of other defines or data. Don't retell the
-   code next to it, repeat an option's own description, give history or mark sections.
-3. **Documentation.** The same for every passage of documentation the PR adds or touches. User
-   documentation follows the user's scenario. The product is in development and its
+2. **Comments.** Every comment the PR adds or touches is needed and current. Cut hard:
+   most comments a PR adds should not survive. Keep only what the code cannot say: a
+   non-obvious reason, a hardware or timing constraint, a trap for the next editor.
+   Don't describe data or assets (frame counts, poses, what an image shows): such a
+   comment goes stale with the next asset. Don't do arithmetic in a comment: write the
+   value as an expression of other defines or data. Don't retell the code next to it,
+   repeat an option's own description, give history or mark sections.
+3. **Documentation.** Every passage of documentation the PR adds or touches is needed,
+   current and short. User documentation follows the user's scenario. The product is in development and its
    procedures, buttons and names still change, so link the single source of truth (the
    page on docs.flipper.net) instead of retelling its steps or UI details.
 4. **Hardware.** Run a user-facing flow on hardware the way the user will before claiming
