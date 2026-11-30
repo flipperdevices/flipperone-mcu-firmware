@@ -18,6 +18,7 @@ class _PosixPort:
         import struct
         import termios
 
+        self.path = path
         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -58,9 +59,13 @@ class _PosixPort:
         if not select.select([self.fd], [], [], max(timeout, 0))[0]:
             return b""
         try:
-            return os.read(self.fd, 65536)
+            data = os.read(self.fd, 65536)
         except BlockingIOError:
             return b""
+        if not data:
+            # Readable yet empty: the device is gone (Linux hangs up an unplugged USB tty)
+            raise OSError(f"{self.path} closed: the device was disconnected")
+        return data
 
     def close(self):
         os.close(self.fd)
