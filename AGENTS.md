@@ -104,5 +104,4 @@ of them:
 - Services are permanent threads with no teardown; that is not a leak.
 - `*.pb.c/h`, `assets.h`, image `.c` files, `pb2/` and `targets/memory_flash.incl`
   are generated. Edit the generator or the source of truth instead.
-- Follow [the code style](CONTRIBUTING.md#code-style) (comments, Doxygen, braces) on
-  every line you add or touch.
+- Follow [the code style](CONTRIBUTING.md#code-style): comments, Doxygen, braces.

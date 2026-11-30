@@ -81,22 +81,24 @@ release pinned in `toolchain.json`; the README shows how to set it up.
 ## Code style
 
 Format with `.clang-format`. The rules below apply to the lines a change adds or
-touches; leave the rest alone. Two exceptions: the `@file` block of a public header and
-the comment style of a whole enum or struct.
+touches; leave the rest alone, and don't convert existing comments wholesale. Two rules
+reach past the touched lines: the `@file` block of a public header and the comment
+style of a whole enum or struct.
 
 - Comments are `//`, and `/* ... */` inside a multi-line macro. The one exception is
-  Doxygen in public headers; `.c` files and other headers use no `/** ... */`. What a
+  Doxygen in public headers; `.c` files and `_i.h` headers use no `/** ... */`. What a
   comment may say is check 2 of the [pull request](#pull-request) steps.
-- Public headers are those other modules include; an `_i.h` header never is. A public
-  header the change adds or touches opens with a short `@file` block saying what the
-  module is, even if the change is elsewhere in the header. Comments on functions,
-  types and macros are `/** ... */`, on fields and enum values a short `/**< ... */`.
-  Keep one style per enum or struct: if one member needs more than a short note, every
-  comment in it goes above its member as `/** ... */`. Members that need no comment get
-  none. `@param[in]`, `@param[out]` and `@return` only where they add to the signature.
-  A declaration whose name and signature say it all gets no comment.
+- A public header is any header not named `_i.h`. A public header the change adds or
+  touches opens with a short `@file` block saying what the module is, even if the
+  change is elsewhere in the header. Comments on functions, types and macros are
+  `/** ... */` with no `@brief`: the first line is the summary. Fields and enum values
+  get a one-line `/**< ... */`. Keep one style per enum or struct: if one member needs
+  more than one line, every comment in it goes above its member as `/** ... */`.
+  Members that need no comment get none. `@param[in]`/`@param[out]` (always with the
+  direction) and `@return` only where they add to the signature. A declaration whose
+  name and signature say it all gets no comment.
 - Always braces: every `if`, `else`, `for`, `while` and `do` body is in `{}`, even a
-  single statement.
+  single statement. `else if` chains are fine.
 
 ## Commit your update
 
@@ -123,13 +125,15 @@ Then make these checks as separate passes, not along the way while editing:
    If something is in the wrong place, don't patch around it. Describe the target
    structure (who owns what, what moves where) and agree with the code owner whether to
    widen the PR.
-2. **Comments.** Every comment the PR adds or touches is needed and current. Cut hard:
-   most comments a PR adds should not survive. Keep only what the code cannot say: a
-   non-obvious reason, a hardware or timing constraint, a trap for the next editor.
-   Don't describe data or assets (frame counts, poses, what an image shows): such a
-   comment goes stale with the next asset. Don't do arithmetic in a comment: where its
-   inputs exist in code, write the value as an expression of them. Don't retell the
-   code next to it, repeat an option's own description, give history or mark sections.
+2. **Comments.** Every comment the PR adds or touches is needed, current and short. Cut
+   hard: most comments a PR adds should not survive. Keep only what the code cannot say:
+   in the implementation, a non-obvious reason, a hardware or timing constraint, a trap
+   for the next editor; on a public declaration, its contract (ownership, lifetime,
+   NULL, units, ranges). Don't describe asset contents (frame counts, poses, what an
+   image shows): such a comment goes stale with the next asset. Don't do arithmetic in
+   a comment: where its inputs exist in code, write the value as an expression of them,
+   otherwise name the source (datasheet, mock-up). Don't retell the code next to it,
+   repeat an option's own description, give history or mark sections.
 3. **Documentation.** Every passage of documentation the PR adds or touches is needed,
    current and short. User documentation follows the user's scenario. The product is in
    development and its procedures, buttons and names still change, so link the single
