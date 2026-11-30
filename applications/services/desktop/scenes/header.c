@@ -7,8 +7,7 @@
 
 #define TAG "Header"
 
-/* Positions from the mock, which starts at the screen's x 1: the charge in
- * percent with its right edge on the battery, the battery in the top right */
+// From the mock, which starts at the screen's x 1
 #define HEADER_HEIGHT      11
 #define HEADER_TEXT_RIGHT  (1 + 238)
 #define HEADER_TEXT_Y      2
@@ -17,7 +16,7 @@
 #define HEADER_FILL_X      2
 #define HEADER_FILL_Y      2
 #define HEADER_FILL_HEIGHT 5
-#define HEADER_FILL_STEPS  10 // One pixel each
+#define HEADER_FILL_STEPS  10
 
 typedef struct {
     bool charge_known;
@@ -73,8 +72,7 @@ static bool header_layout(void* _model) {
     return false;
 }
 
-// The charge read once at start, or none: then the battery is crossed out.
-// It does not change, so it is set once, before the header is shown.
+// The charge does not change after start: set once
 static void header_update_battery_state(Scene* scene) {
     uint8_t charge = 0;
     Power* power = furi_record_open(RECORD_POWER);
@@ -87,7 +85,7 @@ static void header_update_battery_state(Scene* scene) {
         {
             model->charge_known = known;
             furi_string_printf(model->charge_text, "%u%%", charge);
-            // Rounded up, as the mock draws its steps
+            // Rounded up, as in the mock
             model->fill_width = known ? (charge * HEADER_FILL_STEPS + 99) / 100 : 0;
         },
         true);

@@ -14,8 +14,7 @@
 #define POPUP_MENU_LINES_X 19
 #define POPUP_MENU_LINES_Y 25
 
-/* A line of the list and its selector: the selector is 17 pixels tall with
- * its shadow, left aligned lines overlap by that shadow */
+// With its shadow, which left aligned lines overlap
 #define POPUP_MENU_SELECTOR_HEIGHT 17
 
 /* A longer list scrolls. A window this tall would reach the tabs if centered,
@@ -175,7 +174,6 @@ static bool popup_menu_layout_callback(void* _model) {
     const PopupMenuAlignLayout* layout = &popup_menu_align_layouts[model->align];
     const size_t total = PopupMenuItemArray_size(model->items);
     const size_t lines = MIN(total, (size_t)POPUP_MENU_MAX_LINES);
-    // Scroll the selected line into view
     if(model->position < model->first_line) {
         model->first_line = model->position;
     } else if(model->position >= model->first_line + lines) {
@@ -468,7 +466,9 @@ void popup_menu_add_item(PopupMenu* menu, const char* label, size_t id) {
             PopupMenuItem* item = PopupMenuItemArray_push_new(model->items);
             item->label = strdup(label);
             item->id = id;
-            if(width > model->selected_label_width) model->selected_label_width = width;
+            if(width > model->selected_label_width) {
+                model->selected_label_width = width;
+            }
         },
         true);
 }

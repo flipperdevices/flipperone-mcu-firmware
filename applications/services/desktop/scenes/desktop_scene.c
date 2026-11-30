@@ -11,9 +11,8 @@
 
 #define TAG "Desktop"
 
-/* Home screen: an underwater scene in the artist's coordinates, centred on the
- * 258 px display and lifted by HOME_SCENE_Y. Layers are drawn bottom to top.
- * The scene stands still for now: its speed is meant to follow charging. */
+// Positions are the artist's, from the mock-up. The scene stands still for now:
+// its speed is meant to follow charging.
 #define HOME_SCENE_WIDTH 256
 #define HOME_SCENE_X     1
 #define HOME_SCENE_Y     -2
@@ -26,13 +25,8 @@ static const Image* const home_ground_frames[] = {&home_ground};
 static const Image* const home_water_top_frames[] = {&home_water_top};
 static const Image* const home_foliage_frames[] = {&home_foliage_1, &home_foliage_2};
 
-/* The fish wrap with the width of their wider frame, so the 34 px one does not jitter */
 #define HOME_FISH_WIDTH 35
 
-/* The sleeping dolphin: 14 composite frames on the artist's 113 px canvas,
- * three body poses bobbing by a pixel and bubbles rising from the blowhole
- * (right) and the tail (left) that fade as they go. The canvas sits at scene
- * (71, 39), which puts sleepd_1 at (71, 43) as in the scene layout. */
 #define HOME_DOLPHIN_X     71
 #define HOME_DOLPHIN_Y     39
 #define HOME_DOLPHIN_WIDTH 113
@@ -77,9 +71,6 @@ static const ParallaxComposite home_dolphin_frames[] = {
     DOLPHIN_FRAME(home_dolphin_f14),
 };
 
-/* The swimming dolphin: three poses of one tail stroke (down, mid, up, mid),
- * aligned on the eye so the head pitches with the stroke. Its 130 px canvas is
- * centred on the sleeping dolphin's (71 + 113 / 2), mid-water. */
 #define HOME_SWIM_X     62
 #define HOME_SWIM_Y     47
 #define HOME_SWIM_WIDTH 130
@@ -96,8 +87,6 @@ static const ParallaxComposite home_swim_frames[] = {
     DOLPHIN_FRAME(home_swim_f3),
 };
 
-/* Once after the MCU boots, the first time the screen is shown, the dolphin
- * swims in from beyond the left edge to its place and falls asleep there. */
 #define HOME_SWIM_IN_FROM  (-(HOME_SWIM_X + HOME_SWIM_WIDTH))
 #define HOME_SWIM_IN_SPEED 120.f
 
@@ -155,7 +144,6 @@ static const ParallaxLayer home_scene_layers[] = {
      .arrive_speed = HOME_SWIM_IN_SPEED},
 };
 
-// Firmware version over the scene, as the mock places it on the 256 px screen
 #define DESKTOP_VERSION_X (5 + HOME_SCENE_X)
 #define DESKTOP_VERSION_Y 112
 
@@ -165,7 +153,7 @@ const DesktopHomeTab desktop_home_tab_help = {.index = 1, .label = "Help", .key 
 const DesktopHomeTab desktop_home_tab_power = {.index = 2, .label = "Power", .key = InputKeyPower};
 const DesktopHomeTab desktop_home_tab_settings = {.index = 3, .label = "Settings", .key = InputKey4};
 
-// The auto power off countdown in the top left corner, as the mock places it
+// From the mock
 #define DESKTOP_AUTO_OFF_ICON_X (5 + HOME_SCENE_X)
 #define DESKTOP_AUTO_OFF_ICON_Y 4
 #define DESKTOP_AUTO_OFF_TEXT_X (22 + HOME_SCENE_X)
@@ -180,15 +168,13 @@ typedef struct {
     bool battery_known;
     uint8_t battery_fill;
     FuriString* battery_text;
-    // "Charge: ..." or "Discharge: ...", no source yet: hidden while it has no text
+    // No source yet: hidden while empty
     FuriString* power_flow_text;
     bool auto_off_shown;
     FuriString* auto_off_text;
 } DesktopViewModel;
 
-/* The battery in the top right corner and the power flow before it, as the
- * mock places them: the fill grows from the left, the charge is written in
- * the middle, white over the fill and black over the rest */
+// From the mock
 #define DESKTOP_BATTERY_X           (212 + HOME_SCENE_X)
 #define DESKTOP_BATTERY_Y           3
 #define DESKTOP_BATTERY_FILL_X      2
@@ -199,7 +185,6 @@ typedef struct {
 #define DESKTOP_POWER_FLOW_RIGHT    (210 + HOME_SCENE_X)
 #define DESKTOP_POWER_FLOW_Y        8
 
-// The charge at the frame's middle, in white or black
 static void desktop_battery_text(DesktopViewModel* model, Clay_ElementId id, Clay_Color color) {
     CLAY(
         id,
@@ -215,7 +200,7 @@ static void desktop_battery_text(DesktopViewModel* model, Clay_ElementId id, Cla
     }
 }
 
-// A one pixel row of the fill above or below its main part, a pixel shorter at the rounded corner
+// A row above or below the fill, a pixel shorter for the rounded corner
 static void desktop_battery_fill_edge(Clay_ElementId id, uint8_t width, float y) {
     CLAY(
         id,
@@ -241,7 +226,7 @@ static void desktop_battery_layout(DesktopViewModel* model) {
                 desktop_battery_fill_edge(CLAY_APP_ID("BatteryFillBottom"), model->battery_fill, DESKTOP_BATTERY_FILL_Y + DESKTOP_BATTERY_FILL_HEIGHT);
             }
             if(model->battery_fill) {
-                // The white copy of the text sits where the black one does, cut to the fill
+                // A white copy of the text over the black one, clipped to the fill
                 CLAY(
                     CLAY_APP_ID("BatteryFill"),
                     {
@@ -274,7 +259,9 @@ static void desktop_battery_layout(DesktopViewModel* model) {
 }
 
 static void desktop_auto_off_layout(DesktopViewModel* model) {
-    if(!model->auto_off_shown) return;
+    if(!model->auto_off_shown) {
+        return;
+    }
     CLAY(
         CLAY_APP_ID("AutoOffIcon"),
         {
@@ -289,7 +276,6 @@ static void desktop_auto_off_layout(DesktopViewModel* model) {
     }
 }
 
-// Whole hours, then minutes, then seconds in the last one, each rounded up
 static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
     const uint32_t minutes = (remaining_s + 59) / 60;
     if(minutes >= 60) {
@@ -301,7 +287,6 @@ static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
     }
 }
 
-// Redraws only when the text changes
 static void desktop_update_auto_off(Scene* scene) {
     Power* power = furi_record_open(RECORD_POWER);
     uint32_t remaining_s = 0;
@@ -309,7 +294,9 @@ static void desktop_update_auto_off(Scene* scene) {
     furi_record_close(RECORD_POWER);
 
     FuriString* text = furi_string_alloc();
-    if(shown) desktop_format_auto_off(text, remaining_s);
+    if(shown) {
+        desktop_format_auto_off(text, remaining_s);
+    }
     bool changed = false;
     with_view_model(
         scene_get_view(scene),
@@ -317,8 +304,6 @@ static void desktop_update_auto_off(Scene* scene) {
         {
             changed = model->auto_off_shown != shown || !furi_string_equal(model->auto_off_text, text);
             if(changed) {
-                // The layout reads the text only while shown
-                model->auto_off_shown = false;
                 furi_string_set(model->auto_off_text, text);
                 model->auto_off_shown = shown;
             }
@@ -423,13 +408,12 @@ static void desktop_on_alloc(Scene* scene, void* context) {
                 furi_string_alloc_printf("[%c] %s %s /%s", slot, version_get_version(version), version_get_githash(version), version_get_gitbranch(version));
             model->auto_off_text = furi_string_alloc();
             model->power_flow_text = furi_string_alloc();
-            // Read once at start: it does not change after
             uint8_t charge = 0;
             Power* power = furi_record_open(RECORD_POWER);
             model->battery_known = power_get_battery_charge(power, &charge);
             furi_record_close(RECORD_POWER);
             model->battery_text = furi_string_alloc_printf("%u", charge);
-            // Rounded up, as the mock draws it
+            // Rounded up, as in the mock
             model->battery_fill = (charge * DESKTOP_BATTERY_FILL_WIDTH + 99) / 100;
         },
         false);
@@ -445,7 +429,9 @@ static void desktop_on_enter(Scene* scene, void* app) {
 
 static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
     UNUSED(data);
-    if(event != DesktopSceneEventTypePowerUpdate) return false;
+    if(event != DesktopSceneEventTypePowerUpdate) {
+        return false;
+    }
     desktop_update_auto_off(scene);
     return true;
 }

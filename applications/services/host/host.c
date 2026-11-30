@@ -85,7 +85,6 @@ static void host_set_state(Host* instance, HostState state) {
     const HostState was = instance->state;
     instance->state = state;
     FURI_LOG_I(TAG, "Host state: %d", state);
-    // No auto power off under a running host
     power_auto_off_hold(instance->power, state != HostStateOff);
     furi_pubsub_publish(instance->pubsub, &state);
     // From a boot phase its frames were dropped, the first of this kernel's

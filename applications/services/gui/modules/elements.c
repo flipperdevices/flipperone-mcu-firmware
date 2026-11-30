@@ -54,29 +54,19 @@ void elements_softkey_button_element(size_t index, const char* text, bool active
     }
 }
 
-/*
- * Home screen tabs along the bottom edge, after the mock-up: Help (1), Power (2)
- * and Settings (3) around the centre, 0 and 4 continuing the row outwards.
- * The tab art has transparent corners; Settings-side tabs mirror the Help one.
- * Positions are in the 256 px wide mock-up, shifted by one onto the 258 px display.
- */
-
 #define HOME_TAB_COUNT           5
 #define HOME_TAB_POWER_INDEX     2
+// The mock-up starts at the display's x 1
 #define HOME_TAB_SCREEN_X_OFFSET 1
 
-// Left edge of each tab in the mock-up
+// Positions from the mock-up
 static const int16_t home_tab_x[HOME_TAB_COUNT] = {2, 52, 99, 154, 206};
-
-// Labels as the mock places them: glyphs 4 px below a side tab's top edge,
-// 3 px below Power's; a side tab's label nudged away from its slant
 #define HOME_TAB_LABEL_PADDING_TOP       4
 #define HOME_TAB_POWER_LABEL_PADDING_TOP 3
 #define HOME_TAB_LABEL_NUDGE_LEFT        4
 #define HOME_TAB_LABEL_NUDGE_RIGHT       5
-// Power: the icon's top is 13 px below the tab's top, so the label's box ends
-// there, and the icon sits a pixel right of the centre
-#define HOME_TAB_POWER_LABEL_HEIGHT      (13 - HOME_TAB_POWER_LABEL_PADDING_TOP)
+#define HOME_TAB_POWER_ICON_Y            13
+#define HOME_TAB_POWER_LABEL_HEIGHT      (HOME_TAB_POWER_ICON_Y - HOME_TAB_POWER_LABEL_PADDING_TOP)
 #define HOME_TAB_POWER_ICON_NUDGE        1
 
 void elements_home_tab_element(size_t index, const char* text, bool active, bool pressed) {

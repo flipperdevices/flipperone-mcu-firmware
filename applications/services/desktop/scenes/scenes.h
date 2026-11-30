@@ -1,3 +1,6 @@
+/** @file
+ * The desktop's scenes.
+ */
 #pragma once
 #include "../scene.h"
 
