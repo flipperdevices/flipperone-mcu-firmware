@@ -28,9 +28,8 @@ typedef struct {
     PopupMenu* menu;
 } HelpSubmenu;
 
-/* Over the home screen, each over the one it opens from: the menu in the
- * scene's view, the submenus and the page in its layers. Only the one in front
- * shows: the menu and a submenu hide while something opened from them is up. */
+// The menu in the scene's view, the submenus and the page in its layers. Only
+// the front one shows.
 typedef struct HelpMenuData {
     Desktop* desktop;
     PopupMenu* menu;
@@ -45,7 +44,7 @@ static const HelpSection* const help_sections[HelpSubmenuCount] = {
     [HelpSubmenuTroubleshooting] = &help_troubleshooting,
 };
 
-// The callbacks below run in the GUI thread, from the menus' and the page's input
+// The callbacks below run in the GUI thread
 
 static void help_menu_open_page(HelpMenuData* help, const TextPageContent* content) {
     text_page_set_content(help->page, content);
@@ -54,15 +53,16 @@ static void help_menu_open_page(HelpMenuData* help, const TextPageContent* conte
 }
 
 static void help_menu_close_submenu(HelpMenuData* help) {
-    if(!help->open_submenu) return;
+    if(!help->open_submenu) {
+        return;
+    }
     popup_menu_hide(help->open_submenu->menu);
     view_set_enabled(help->open_submenu->view, false);
     help->open_submenu = NULL;
 }
 
-/* The only way out of the scene. Everything closes here at once, before the
- * scene exits in the desktop thread: a key pressed in between finds no menu or
- * page to open more from. */
+// The only way out of the scene. All closes here, before the desktop thread
+// exits the scene, so a key pressed in between opens nothing.
 static void help_menu_close(HelpMenuData* help) {
     view_set_enabled(help->page_view, false);
     help_menu_close_submenu(help);
@@ -70,7 +70,6 @@ static void help_menu_close(HelpMenuData* help) {
     desktop_send_scene_event(help->desktop, DesktopSceneEventTypeToggleHelpMenu, help->desktop);
 }
 
-// Help closes it all, Back goes back to the menu the page opened from
 static void help_menu_page_closed(TextPageExit exit, void* context) {
     HelpMenuData* help = context;
     if(exit == TextPageExitKey) {
@@ -116,12 +115,12 @@ static void help_menu_item_selected(size_t item_id, void* context) {
     }
 }
 
-// The menus here open over the home screen, whose keys are the tabs
+// Over the home screen, whose keys are the tabs
 static PopupMenu* help_menu_alloc_menu(View* view, const char* title) {
     PopupMenu* menu = popup_menu_alloc(view);
     const DesktopHomeTab* tab = &desktop_home_tab_help;
     popup_menu_set_softkey(menu, PopupMenuSoftkeyStyleHomeTab, tab->index, tab->label, tab->key);
-    // Only the scene opens them: Help on the home screen, under them
+    // Only the scene opens them; Help goes to the home screen under them
     popup_menu_set_key_opens(menu, false);
     popup_menu_set_title(menu, title);
     popup_menu_set_icon(menu, &popup_menu_help_icon);
@@ -166,7 +165,7 @@ static void help_menu_on_enter(Scene* scene, void* app) {
     HelpMenuData* help = scene_get_data(scene);
     furi_check(help);
 
-    // From the menu: scene_exit() has disabled whatever was open in the layers
+    // scene_exit() has disabled the layers
     help->open_submenu = NULL;
     popup_menu_set_position(help->menu, HelpMenuItemQuickStart);
     popup_menu_show(help->menu, true);

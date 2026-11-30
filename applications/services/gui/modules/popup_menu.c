@@ -10,19 +10,19 @@
 
 #define MENU_ID(x) CLAY_SIDI(CLAY_STRING("PopupMenu"), x)
 
-// The lines in the window, from its top left corner
+// From the mock-up, in pixels from the window's top left corner
 #define POPUP_MENU_LINES_X 19
 #define POPUP_MENU_LINES_Y 25
 
 // With its shadow, which left aligned lines overlap
 #define POPUP_MENU_SELECTOR_HEIGHT 17
 
-/* A longer list scrolls. A window this tall would reach the tabs if centered,
- * so it stands at the top of the screen instead. */
+// A longer list scrolls. A window this tall would reach the tabs if centered,
+// so it stands at the top of the screen
 #define POPUP_MENU_MAX_LINES 5
 #define POPUP_MENU_TOP_Y     4
 
-// The scrollbar from just above the lines to 5 pixels above the bottom edge
+// From the window's top and bottom edges
 #define POPUP_MENU_SCROLLBAR_TOP    (POPUP_MENU_LINES_Y - 1)
 #define POPUP_MENU_SCROLLBAR_BOTTOM 5
 
@@ -85,7 +85,7 @@ typedef struct {
     // The widest label in the selected line's font: the selector and the window fit it
     uint16_t selected_label_width;
     size_t position;
-    size_t first_line; // The top visible line of a list that scrolls
+    size_t first_line;
     bool visible;
     bool key_pressed;
     PopupMenuSoftkeyStyle softkey_style;
@@ -95,7 +95,7 @@ typedef struct {
     ClayCustomElement selector;
 } PopupMenuViewModel;
 
-// An outline with corners cut by 2 pixels and a 1 pixel shadow right and below
+// From the mock-up
 static void popup_menu_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
     UNUSED(context);
     const int32_t x = box->x;

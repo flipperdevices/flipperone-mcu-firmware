@@ -6,37 +6,36 @@
 
 #define ROW_ID(x) CLAY_SIDI(CLAY_STRING("TextPageRow"), x)
 
-/* The window from the mock: always this wide, as tall as its text, centered
- * over the tabs; a taller text scrolls in the tallest window, which stands a
- * little lower and covers them. Pixels from the window's top left corner. */
-#define TEXT_PAGE_X           (1 + 5) // The screen is two pixels wider than the mock, which starts at its x 1
+// From the mock-up, in pixels from the window's top left corner. A text too
+// tall for the area over the tabs scrolls in the tallest window, over the tabs.
+#define TEXT_PAGE_X           (1 + 5) // The mock-up starts at the screen's x 1
 #define TEXT_PAGE_WIDTH       244
-#define TEXT_PAGE_AREA_HEIGHT 130 // Over the tabs
+#define TEXT_PAGE_AREA_HEIGHT 130
 #define TEXT_PAGE_MAX_HEIGHT  131
 #define TEXT_PAGE_TALL_Y      5
 #define TEXT_PAGE_TITLE_X     23
 #define TEXT_PAGE_TEXT_X      8
 #define TEXT_PAGE_TEXT_WIDTH  229
 #define TEXT_PAGE_TEXT_Y      25 // The heading's top
-#define TEXT_PAGE_BOTTOM      3 // Below the last line, the border included: the text ends above the cut corners
+#define TEXT_PAGE_BOTTOM      3 // The text ends above the cut corners
 
-// Rows of the text, from the heading's top
+// Rows, from the heading's top
 #define TEXT_PAGE_HEADING_HEIGHT 14
 #define TEXT_PAGE_LINE_HEIGHT    11
-#define TEXT_PAGE_SPAN_GAP       3 // Between a piece of text and an image, ink to ink
+#define TEXT_PAGE_SPAN_GAP       3 // Ink to ink
 #define TEXT_PAGE_IMAGE_TOP      4
 #define TEXT_PAGE_IMAGE_BOTTOM   2
-#define TEXT_PAGE_IMAGE_TEXT_GAP 8 // From the image to the text beside it
+#define TEXT_PAGE_IMAGE_TEXT_GAP 8
 
-// The scrollbar from 2 pixels above the text to 3 pixels above the bottom edge
+// From the window's top and bottom edges
 #define TEXT_PAGE_SCROLLBAR_TOP    (TEXT_PAGE_TEXT_Y - 2)
 #define TEXT_PAGE_SCROLLBAR_BOTTOM 3
 
-// A swipe across the whole touchpad scrolls by this many pixels
+// For a swipe over the whole touchpad
 #define TEXT_PAGE_TOUCH_SCROLL 192
 
 #define TEXT_PAGE_MAX_ROWS  48
-#define TEXT_PAGE_MAX_SPANS 8 // In a line: the spans' IDs count rows by this
+#define TEXT_PAGE_MAX_SPANS 8 // Span IDs count rows by this
 
 typedef enum {
     TextPageRowHeading,
@@ -45,7 +44,7 @@ typedef enum {
     TextPageRowImage,
 } TextPageRowType;
 
-// A row of the laid out text: a wrapped line, or a block that is one row
+// A wrapped line, or a whole block
 typedef struct {
     TextPageRowType type;
     uint16_t y; // From the heading's top
@@ -68,11 +67,11 @@ typedef struct {
     TextPageRow rows[TEXT_PAGE_MAX_ROWS];
     size_t row_count;
     uint16_t text_height;
-    uint16_t height; // The window without its shadow
+    uint16_t height; // Without the shadow
     int32_t scroll;
     int32_t scroll_max;
     Window window;
-    bool touching; // A touch started on the page: a touch that started under it moves nothing
+    bool touching; // A touch that started under the page moves nothing
     int32_t touch_y;
     int32_t touch_remainder;
 } TextPageModel;
@@ -96,7 +95,6 @@ static void text_page_add_row(TextPageModel* model, TextPageRowType type, uint16
     model->text_height += height;
 }
 
-// Breaks at \n, then greedy by words: as many as fit the width
 static void text_page_wrap(TextPageModel* model, const char* text, const TextPageBlock* block) {
     if(!*text) {
         text_page_add_row(model, TextPageRowText, TEXT_PAGE_LINE_HEIGHT, text, 0, block);
@@ -106,22 +104,28 @@ static void text_page_wrap(TextPageModel* model, const char* text, const TextPag
         size_t length = 0;
         while(text[length] && text[length] != '\n') {
             size_t next = length;
-            while(text[next] == ' ')
+            while(text[next] == ' ') {
                 next++;
-            while(text[next] && text[next] != ' ' && text[next] != '\n')
+            }
+            while(text[next] && text[next] != ' ' && text[next] != '\n') {
                 next++;
-            if(length && text_page_text_width(text, next, FontBody) > TEXT_PAGE_TEXT_WIDTH) break;
+            }
+            if(length && text_page_text_width(text, next, FontBody) > TEXT_PAGE_TEXT_WIDTH) {
+                break;
+            }
             length = next;
         }
         text_page_add_row(model, TextPageRowText, TEXT_PAGE_LINE_HEIGHT, text, length, block);
         text += length;
-        while(*text == ' ')
+        while(*text == ' ') {
             text++;
-        if(*text == '\n') text++;
+        }
+        if(*text == '\n') {
+            text++;
+        }
     }
 }
 
-// The lines beside the image, one per \n
 static size_t text_page_line_count(const char* text) {
     size_t count = 0;
     for(; *text; count++) {
@@ -167,7 +171,6 @@ static void text_page_text(const char* text, size_t length, uint16_t font) {
     CLAY_TEXT(((Clay_String){.length = length, .chars = text}), CLAY_TEXT_CONFIG({.fontId = font, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
 }
 
-// An image in the line's flow, moved by its offset
 static void text_page_inline_image(size_t row, size_t index, const TextPageSpan* span) {
     CLAY(
         CLAY_SIDI(CLAY_STRING("TextPageSpan"), row * TEXT_PAGE_MAX_SPANS + index),
@@ -230,7 +233,9 @@ static void text_page_row(const TextPageRow* row, size_t index) {
                     text_page_text(text, length, FontBody);
                 }
                 text += length;
-                if(*text) text++;
+                if(*text) {
+                    text++;
+                }
             }
             break;
         }
@@ -241,12 +246,12 @@ static void text_page_row(const TextPageRow* row, size_t index) {
 static bool text_page_layout_callback(void* _model) {
     TextPageModel* model = _model;
     furi_assert(model);
-    if(!model->content) return false;
+    if(!model->content) {
+        return false;
+    }
 
     const uint16_t outer_height = model->height + WINDOW_SHADOW;
-    // A window too tall for the space over the tabs covers them
     const float y = outer_height > TEXT_PAGE_AREA_HEIGHT ? TEXT_PAGE_TALL_Y : (TEXT_PAGE_AREA_HEIGHT - outer_height) / 2;
-    // Between the header and the bottom border
     const uint16_t view_top = WINDOW_HEADER_BOTTOM;
     const uint16_t view_height = model->height - TEXT_PAGE_BOTTOM - view_top;
 
@@ -270,11 +275,12 @@ static bool text_page_layout_callback(void* _model) {
             .floating = {.offset = {1, view_top}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX},
             .clip = {.vertical = true, .childOffset = {0, -model->scroll}},
         }) {
-        // Only the rows in view, after a gap for those above it
+        // Only the rows in view, for Clay's element budget; a gap stands for those above
         const int32_t top = model->scroll - (TEXT_PAGE_TEXT_Y - view_top);
         size_t first = 0;
-        while(first < model->row_count && model->rows[first].y + model->rows[first].height <= top)
+        while(first < model->row_count && model->rows[first].y + model->rows[first].height <= top) {
             first++;
+        }
         CLAY(
             CLAY_APP_ID("TextGap"),
             {.layout = {.sizing = {.height = CLAY_SIZING_FIXED(TEXT_PAGE_TEXT_Y - view_top + (first < model->row_count ? model->rows[first].y : 0))}}}){};
@@ -301,15 +307,18 @@ static void text_page_scroll_by(TextPage* page, int32_t delta) {
 
 static bool text_page_input_callback(InputEvent* event, void* context) {
     TextPage* page = context;
-    if(event->type != InputTypePress && event->type != InputTypeRepeat) return true;
+    if(event->type != InputTypePress && event->type != InputTypeRepeat) {
+        return true;
+    }
     if(event->key == InputKeyUp) {
         text_page_scroll_by(page, -TEXT_PAGE_LINE_HEIGHT);
     } else if(event->key == InputKeyDown) {
         text_page_scroll_by(page, TEXT_PAGE_LINE_HEIGHT);
     } else if((event->key == InputKeyBack || event->key == page->key) && event->type == InputTypePress) {
-        if(page->callback) page->callback(event->key == InputKeyBack ? TextPageExitBack : TextPageExitKey, page->context);
+        if(page->callback) {
+            page->callback(event->key == InputKeyBack ? TextPageExitBack : TextPageExitKey, page->context);
+        }
     }
-    // The page has all the keys while it is open
     return true;
 }
 
@@ -335,7 +344,9 @@ static bool text_page_input_touch_callback(InputTouchEvent* event, void* context
             }
         },
         false);
-    if(delta) text_page_scroll_by(page, delta);
+    if(delta) {
+        text_page_scroll_by(page, delta);
+    }
     return true;
 }
 

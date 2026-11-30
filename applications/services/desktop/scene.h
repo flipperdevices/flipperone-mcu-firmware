@@ -22,13 +22,11 @@ Scene* scene_alloc(const SceneCallbacks* callbacks, void* context);
 
 View* scene_get_view(Scene* scene);
 
-/** Another view of the scene, over its view and the layers added before; for
- * on_alloc. It starts disabled, the scene enables it while it shows, and
- * scene_exit() disables it. */
+/** A view over the scene's view and earlier layers, added in on_alloc. Starts
+ * disabled; the scene enables it, scene_exit() disables it. */
 View* scene_add_layer(Scene* scene);
 
-/** Register the scene's view at this priority and its layers right over it:
- * the layers take the next priorities, keep them free */
+/** The layers take the next priorities: keep them free */
 void scene_add_to_gui(Scene* scene, Gui* gui, GuiViewPriority priority);
 
 void scene_enter(Scene* scene, void* app);
