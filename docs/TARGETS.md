@@ -31,9 +31,9 @@ The default is `f2`. To build another one:
 * **VSCode** — pick the preset in CMake Tools. The executable is always named after
   `project()`, so the tasks and debug entries never mention a target.
 
-CI builds
-every target of the matrix in [.github/workflows/build.yml](../.github/workflows/build.yml)
-and publishes them as `flipper-one-mcu-<target>-firmware-<suffix>.uf2`.
+CI builds every preset of [CMakePresets.json](../CMakePresets.json), so with the same
+flags, and publishes the firmware and recovery builds as
+`flipper-one-mcu-<target>-firmware-<suffix>.uf2` and `...-recovery-<suffix>.uf2`.
 
 ## What a descriptor is
 
@@ -110,9 +110,10 @@ The top-level CMakeLists consumes all of this through three commands:
 1. Create `targets/f<number>/target.cmake`. Start with `fw_base(<existing target>)` if
    the board is close to one that already exists, and add nothing else — it should
    build identically to its base before you start changing anything.
-2. Add the name to the `target` matrix in [.github/workflows/build.yml](../.github/workflows/build.yml),
-   and a link line to the body of the `comment` job right below it.
-3. Add presets for it to [CMakePresets.json](../CMakePresets.json).
+2. Add `<name>-release`, `<name>-recovery` and `<name>-debug` presets to
+   [CMakePresets.json](../CMakePresets.json): configure, build and workflow. CI picks
+   them up by itself, and fails while a target has no release preset
+   (`scripts/ci_presets.py`).
 
 ## Configure errors
 

@@ -234,15 +234,7 @@ If the MCU console was left in a bad state (a command still running, or a crashe
 
 ## Firmware slots and SWD
 
-SWD goes through the RP2350-capable OpenOCD this repository needs anyway: the binary named in `F1_OPENOCD`, else the toolchain's (the one `scripts/toolchain/fbtenv.sh` set up in this shell, or the tree's `.toolchain` link once fbtenv has run here), else the Pico extension's (`~/.pico-sdk/openocd/<version>/openocd`); a stock OpenOCD without RP2350 support will not do. To call it yourself: `-f interface/cmsis-dap.cfg -c "adapter serial f1_debug_xxxx_" -f scripts/agent_tools/openocd/flipperone-mcu.cfg`. That board config sources `target/rp2350.cfg`, sets the adapter speed and holds all the board knowledge, so a debug session can reuse it too:
-
-| Proc | Use |
-|---|---|
-| `f1_where F1>` | PC and LR of both cores after a momentary halt, `F1> <core> <pc> <lr>` per core |
-| `f1_resume` | Halt both cores and run them again; the way out of cores a debugger left halted |
-| `f1_read ADDR COUNT F1>` | `COUNT` 32-bit words, `F1> <word> ...`, without halting the core |
-| `f1_halted` | 1 when the selected core is halted, 0 when it runs |
-| `f1_stage_tbyb BASE` | Boot the try-before-you-buy image at `BASE` once, so the bootrom stages and commits it |
+SWD goes through the RP2350-capable OpenOCD this repository needs anyway: the binary named in `F1_OPENOCD`, else the toolchain's (the one `scripts/toolchain/fbtenv.sh` set up in this shell, or the tree's `.toolchain` link once fbtenv has run here), else the Pico extension's (`~/.pico-sdk/openocd/<version>/openocd`); a stock OpenOCD without RP2350 support will not do. To call it yourself: `-f interface/cmsis-dap.cfg -c "adapter serial f1_debug_xxxx_" -f debug/flipperone-mcu.cfg`. That board config is shared with VS Code and gdb; [debug/README.md](../../debug/README.md) lists its helpers (`f1_where`, `f1_resume`, `f1_read`, `f1_stage_tbyb`, ...) and how to debug with gdb.
 
 `swd symbol` uses `arm-none-eabi-addr2line`: the toolchain's, else the first on `PATH`, else the Pico extension's.
 
@@ -274,7 +266,7 @@ python3 scripts/agent_tools/f1.py press back          # close the self-check, if
 Current builds are written with `PICO_CRT0_IMAGE_TYPE_TBYB`, which makes the bootrom treat them as an unbought purchase:
 
 - A normal reset skips such an image, so a slot that holds one stays inactive and `status` keeps reporting the other slot. This is also what the MCU finds when it boots on its own after `swd flash`.
-- `swd flash ... --activate` writes the slot, then resets into the bootrom's FLASH_UPDATE path, which runs the image so that the firmware's updater service buys it. The command then waits up to two minutes for the slot header to come back bought and fails if it does not, so a reported success means the slot really is bootable. Costs a few seconds more than a plain flash. The reboot vector is `f1_stage_tbyb` in the board config, so it can be run by hand in a debug session too.
+- `swd flash ... --activate` writes the slot, then resets into the bootrom's FLASH_UPDATE path, which runs the image so that the firmware's updater service buys it. The command then waits up to two minutes for the slot header to come back bought and fails if it does not, so a reported success means the slot really is bootable. Costs a few seconds more than a plain flash. The reboot vector is `f1_stage_tbyb` in the board config `debug/flipperone-mcu.cfg`, so it can be run by hand in a debug session too.
 - That flash-update boot leaves a running Linux running: the new firmware finds the host powered and starts the host app (`Host is powered: starting CPU app` in the log). A real update differs: the host powers off or reboots, the old firmware cuts its power before switching, and the new one powers it again after a reboot (`Switched to a new image: starting the host`) and leaves it off after a power-off.
 - The bootrom invalidates the other slot's header when it commits the staged image, so after an `--activate` the previous slot reads `no image header` in `status`. That is expected; flash it again to get a second bootable slot back.
 - Without `--activate`, `swd flash` warns about a TBYB image: it wrote and verified it, but nothing boots it until a flash-update boot stages it.
@@ -283,12 +275,8 @@ Current builds are written with `PICO_CRT0_IMAGE_TYPE_TBYB`, which makes the boo
 
 - `status` showing `HALTED` has two causes: a debugger detached and left the cores halted, or the firmware crashed and halted itself (see [When the firmware crashes or hangs](#when-the-firmware-crashes-or-hangs)). A `[CRASH]` report in the MCU log means the second. Without a log, `swd where` tells: after a crash core 0 sits in `__furi_crash_implementation`.
 - Cores left halted by a debugger are fixed with `swd resume`.
-- For a cortex-debug `launch.json`, these lines in `openOCDLaunchCommands` make the debugger resume the cores when it detaches (`vscode_template/launch.json` has them):
-
-```json
-"rp2350.cm0 configure -event gdb-detach { resume }",
-"rp2350.cm1 configure -event gdb-detach { resume }"
-```
+- A debugger that uses the board config `debug/flipperone-mcu.cfg`, as `vscode_template/launch.json` does, resumes the cores when it detaches.
+- A debugger on the plain `target/rp2350.cfg` crashes the firmware when it resumes it after attaching; see [debug/README.md](../../debug/README.md#what-the-config-sets).
 
 ### When the firmware crashes or hangs
 
@@ -325,7 +313,6 @@ The firmware does not reboot after a crash at this stage of development: it prin
 | `logic/` | Device services: console, RPC session, Linux host, SWD, slot flashing |
 | `transport/` | Byte and line movers: serial port, OpenOCD process, port discovery |
 | `packets/` | Pure codecs: UF2, picobin, RPC protobuf subset, console text, U-Boot text, OpenOCD output |
-| `openocd/flipperone-mcu.cfg` | Board config: the SDK RP2350 target plus the core and flashing helpers listed under [Firmware slots and SWD](#firmware-slots-and-swd) |
 | `tests/` | Unit tests with fake ports |
 
 Dependencies run one way, `cli` → `logic` → `transport` → `packets`; `tests/test_layers.py` fails the build on any import that points back up.
