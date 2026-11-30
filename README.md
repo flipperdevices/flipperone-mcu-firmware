@@ -82,7 +82,7 @@ Ctrl+Shift+B (Cmd+Shift+B on macOS) lists the tasks:
 - **Flash**: build the selected preset, then flash it over SWD with a debug probe ([see below](#with-a-debug-probe)).
 - **Flash over USB (BOOTSEL)**, **Write partition table over USB (BOOTSEL)**: build, then load into an MCU already in BOOTSEL mode.
 
-**Debug** builds the selected preset, flashes it into slot A and stops at `main`; **Debug Attach** attaches to the running firmware without building. Their **(FreeRTOS)** variants also list the FreeRTOS tasks.
+**Debug** builds the selected preset, flashes it into slot A and stops at `main`; **Debug Attach** attaches to the running firmware without building. Their **(FreeRTOS)** variants also list the FreeRTOS tasks. To debug without VSCode, see [debug/README.md](debug/README.md).
 
 Code navigation and diagnostics come from the toolchain's clangd, which reads the compile commands of `build/current`; on save it formats the changed lines with `.clang-format`. VSCode finds the tools through the `.toolchain` link, so after switching to a branch that pins another toolchain release, run `fbtenv` again.
 
