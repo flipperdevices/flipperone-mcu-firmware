@@ -1,6 +1,6 @@
 """SWD through OpenOCD: reads without halting, reset, flashing.
 
-Every call loads openocd/flipperone-mcu.cfg (SDK target plus board helpers) in
+Every call loads debug/flipperone-mcu.cfg (SDK target plus board helpers) in
 one short OpenOCD process, so it fails while a debugger holds the probe.
 """
 
@@ -23,7 +23,7 @@ FIRST_PARTITION_OFFSET = constants.FIRST_PARTITION_OFFSET
 
 REPO = str(constants.REPO_ROOT)
 # The SDK RP2350 target plus the board helpers; see the file.
-CONFIG = str(constants.REPO_ROOT / "scripts" / "flipperone" / "openocd" / "flipperone-mcu.cfg")
+CONFIG = str(constants.REPO_ROOT / "debug" / "flipperone-mcu.cfg")
 
 
 def _bundle_tool(*parts):
