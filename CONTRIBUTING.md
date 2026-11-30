@@ -128,13 +128,13 @@ Then make these checks as separate passes, not along the way while editing:
    non-obvious reason, a hardware or timing constraint, a trap for the next editor.
    Don't describe data or assets (frame counts, poses, what an image shows): such a
    comment goes stale with the next asset. Don't do arithmetic in a comment: where its
-   inputs exist in code, write the value as an expression of them. Don't retell the code next to it,
-   repeat an option's own description, give history or mark sections.
+   inputs exist in code, write the value as an expression of them. Don't retell the
+   code next to it, repeat an option's own description, give history or mark sections.
 3. **Documentation.** Every passage of documentation the PR adds or touches is needed,
    current and short. User documentation follows the user's scenario. The product is in
-   development and its
-   procedures, buttons and names still change, so link the single source of truth (the
-   page on docs.flipper.net) instead of retelling its steps or UI details.
+   development and its procedures, buttons and names still change, so link the single
+   source of truth (the page on docs.flipper.net) instead of retelling its steps or UI
+   details.
 4. **Hardware.** Run a user-facing flow on hardware the way the user will before claiming
    it works. A procedure quoted in an issue may be stale. In *Verification*, write what you
    actually ran; if it was not the way the user will run it, or not on a device at all,
