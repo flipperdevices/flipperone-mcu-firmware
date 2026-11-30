@@ -4,11 +4,11 @@
 
 #define TAG "Parallax"
 
-/* Redraws come at most this often, however fast something moves. */
+// Redraws come at most this often, however fast something moves
 #define PARALLAX_MIN_FRAME_MS 33
 
 typedef struct {
-    /* Accumulated motion in px, kept within one wrap period. */
+    // Accumulated motion in px, kept within one wrap period
     float offset;
 } ParallaxLayerState;
 
@@ -20,14 +20,12 @@ struct Parallax {
     uint16_t scene_width;
     int16_t origin_x;
     int16_t origin_y;
-    /* Set from any thread; a render pass works with its own copy in speed,
-     * so its layers all see one value. */
+    // Set from any thread; a render pass copies it to speed, so its layers all see one value
     float requested_speed;
     float speed;
     uint32_t last_time_ms;
-    /* The redraw the last pass asked for, plus a frame of lateness: a pass
-     * advances by this much at most, so a scene that was hidden goes on from
-     * where it stopped instead of leaping. */
+    // The redraw the last pass asked for, plus a frame of lateness: a pass advances by
+    // this much at most, so a scene that was hidden goes on instead of leaping
     uint32_t max_step_ms;
     bool has_last_time;
 };
@@ -38,7 +36,9 @@ static bool parallax_layer_arriving(const Parallax* parallax, size_t i) {
 
 static bool parallax_is_arriving(const Parallax* parallax) {
     for(size_t i = 0; i < parallax->layer_count; i++) {
-        if(parallax_layer_arriving(parallax, i)) return true;
+        if(parallax_layer_arriving(parallax, i)) {
+            return true;
+        }
     }
     return false;
 }
@@ -56,7 +56,7 @@ static bool parallax_layer_shown(const Parallax* parallax, size_t i, bool arrivi
     }
 }
 
-/* Its motion in px/s right now, positive to the right. */
+// px/s, positive to the right
 static float parallax_layer_velocity(const Parallax* parallax, size_t i) {
     const ParallaxLayer* layer = &parallax->layers[i];
     if(layer->arrive_speed > 0.f) {
@@ -84,7 +84,9 @@ static void parallax_advance(Parallax* parallax, uint32_t now_ms) {
     }
     parallax->last_time_ms = now_ms;
     parallax->has_last_time = true;
-    if(step_ms == 0) return;
+    if(step_ms == 0) {
+        return;
+    }
 
     float dt = (float)step_ms / 1000.f;
     for(size_t i = 0; i < parallax->layer_count; i++) {
@@ -92,7 +94,6 @@ static void parallax_advance(Parallax* parallax, uint32_t now_ms) {
         ParallaxLayerState* state = &parallax->states[i];
 
         if(layer->arrive_speed > 0.f) {
-            /* On the way in: close in on 0 and stop there. */
             float step = layer->arrive_speed * dt;
             if(state->offset < 0.f) {
                 state->offset = MIN(state->offset + step, 0.f);
@@ -105,18 +106,21 @@ static void parallax_advance(Parallax* parallax, uint32_t now_ms) {
         state->offset += (parallax->speed * layer->speed_mult + layer->swim) * dt;
 
         float period = parallax_layer_period(parallax, layer);
-        if(period > 0.f) state->offset = fmodf(state->offset, period);
+        if(period > 0.f) {
+            state->offset = fmodf(state->offset, period);
+        }
     }
 }
 
 static uint32_t parallax_layer_frame(const ParallaxLayer* layer, uint32_t now_ms) {
     furi_check(layer->frame_count > 0);
-    if(layer->frame_count == 1 || layer->fps == 0) return 0;
+    if(layer->frame_count == 1 || layer->fps == 0) {
+        return 0;
+    }
     return (uint32_t)(((uint64_t)now_ms * layer->fps / 1000) % layer->frame_count);
 }
 
-/* Time until the layer looks different: its next frame, or its next pixel of
- * motion (or the end of its entrance). UINT32_MAX if it stands still. */
+// Time until the layer looks different, UINT32_MAX if it stands still
 static uint32_t parallax_layer_next_change_ms(const Parallax* parallax, size_t i, uint32_t now_ms) {
     const ParallaxLayer* layer = &parallax->layers[i];
     uint32_t delay_ms = UINT32_MAX;
@@ -133,7 +137,9 @@ static uint32_t parallax_layer_next_change_ms(const Parallax* parallax, size_t i
         // Drawn at the rounded offset: the next pixel is at the next half
         const float edge = velocity > 0.f ? roundf(offset) + 0.5f : roundf(offset) - 0.5f;
         float distance = fabsf(edge - offset);
-        if(layer->arrive_speed > 0.f) distance = MIN(distance, fabsf(offset));
+        if(layer->arrive_speed > 0.f) {
+            distance = MIN(distance, fabsf(offset));
+        }
         delay_ms = MIN(delay_ms, (uint32_t)ceilf(distance * 1000.f / fabsf(velocity)));
     }
     return delay_ms;
@@ -148,7 +154,9 @@ static void parallax_draw_frame(Canvas* canvas, const ParallaxLayer* layer, uint
     for(uint8_t i = 0; i < composite->sprite_count; i++) {
         const ParallaxSprite* sprite = &composite->sprites[i];
         int32_t sprite_x = sprite->x;
-        if(mirror_x) sprite_x = parallax_mirror_x(sprite_x, sprite->image->width, layer->wrap_width);
+        if(mirror_x) {
+            sprite_x = parallax_mirror_x(sprite_x, sprite->image->width, layer->wrap_width);
+        }
         canvas_draw_image(canvas, x + sprite_x, y + sprite->y, sprite->image, mirror_x, sprite->alpha);
     }
 }
@@ -168,7 +176,9 @@ static void parallax_render(Canvas* canvas, const Clay_BoundingBox* bounding_box
 
     for(size_t i = 0; i < parallax->layer_count; i++) {
         const ParallaxLayer* layer = &parallax->layers[i];
-        if(!parallax_layer_shown(parallax, i, arriving)) continue;
+        if(!parallax_layer_shown(parallax, i, arriving)) {
+            continue;
+        }
         next_change_ms = MIN(next_change_ms, parallax_layer_next_change_ms(parallax, i, now_ms));
         uint32_t frame = parallax_layer_frame(layer, now_ms);
         bool mirror_x = layer->face_against_motion && mirror;
@@ -199,7 +209,7 @@ static void parallax_render(Canvas* canvas, const Clay_BoundingBox* bounding_box
         canvas_request_redraw(canvas, delay_ms);
         parallax->max_step_ms = delay_ms + PARALLAX_MIN_FRAME_MS;
     } else {
-        /* Nothing changes: the next pass starts the clock afresh. */
+        // Nothing changes: the next pass starts the clock afresh
         parallax->has_last_time = false;
     }
 }

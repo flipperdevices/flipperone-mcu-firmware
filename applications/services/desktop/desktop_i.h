@@ -37,7 +37,7 @@ typedef enum {
 
 void desktop_send_scene_event(Desktop* desktop, uint32_t event, void* data);
 
-/** A home screen tab: the menu that opens from it draws it active with the same values */
+// The menu that opens from a home screen tab draws it active with the same values
 typedef struct {
     size_t index;
     const char* label;

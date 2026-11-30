@@ -10,9 +10,8 @@
 
 #define TAG "Desktop"
 
-/* Home screen: an underwater scene in the artist's coordinates, centred on the
- * 258 px display and lifted by HOME_SCENE_Y. Layers are drawn bottom to top.
- * The scene stands still for now: its speed is meant to follow charging. */
+// Positions are the artist's, from the mock-up. The scene stands still for now:
+// its speed is meant to follow charging.
 #define HOME_SCENE_WIDTH 256
 #define HOME_SCENE_X     1
 #define HOME_SCENE_Y     -2
@@ -25,13 +24,8 @@ static const Image* const home_ground_frames[] = {&home_ground};
 static const Image* const home_water_top_frames[] = {&home_water_top};
 static const Image* const home_foliage_frames[] = {&home_foliage_1, &home_foliage_2};
 
-/* The fish wrap with the width of their wider frame, so the 34 px one does not jitter */
 #define HOME_FISH_WIDTH 35
 
-/* The sleeping dolphin: 14 composite frames on the artist's 113 px canvas,
- * three body poses bobbing by a pixel and bubbles rising from the blowhole
- * (right) and the tail (left) that fade as they go. The canvas sits at scene
- * (71, 39), which puts sleepd_1 at (71, 43) as in the scene layout. */
 #define HOME_DOLPHIN_X     71
 #define HOME_DOLPHIN_Y     39
 #define HOME_DOLPHIN_WIDTH 113
@@ -76,9 +70,6 @@ static const ParallaxComposite home_dolphin_frames[] = {
     DOLPHIN_FRAME(home_dolphin_f14),
 };
 
-/* The swimming dolphin: three poses of one tail stroke (down, mid, up, mid),
- * aligned on the eye so the head pitches with the stroke. Its 130 px canvas is
- * centred on the sleeping dolphin's (71 + 113 / 2), mid-water. */
 #define HOME_SWIM_X     62
 #define HOME_SWIM_Y     47
 #define HOME_SWIM_WIDTH 130
@@ -95,8 +86,6 @@ static const ParallaxComposite home_swim_frames[] = {
     DOLPHIN_FRAME(home_swim_f3),
 };
 
-/* Once after the MCU boots, the first time the screen is shown, the dolphin
- * swims in from beyond the left edge to its place and falls asleep there. */
 #define HOME_SWIM_IN_FROM  (-(HOME_SWIM_X + HOME_SWIM_WIDTH))
 #define HOME_SWIM_IN_SPEED 120.f
 
@@ -154,7 +143,6 @@ static const ParallaxLayer home_scene_layers[] = {
      .arrive_speed = HOME_SWIM_IN_SPEED},
 };
 
-// Firmware version over the scene, as the mock places it on the 256 px screen
 #define DESKTOP_VERSION_X (5 + HOME_SCENE_X)
 #define DESKTOP_VERSION_Y 112
 
