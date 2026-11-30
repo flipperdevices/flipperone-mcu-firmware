@@ -50,6 +50,16 @@
             "problemMatcher": []
         },
         {
+            "label": "Build f1 recovery",
+            "detail": "Configure and build the f1-recovery preset: firmware and recovery.uf2",
+            "type": "process",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
+            "args": ["--workflow", "--preset", "f1-recovery"],
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
             "label": "Build f1 debug",
             "detail": "Configure and build the f1-debug preset",
             "type": "process",
