@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "toolchain": "v5",
+  "toolchain": "v6",
   "repository": "flipperdevices/flipperone-mcu-toolchain",
-  "source_commit": "27ff2cfb0bdc3bebfcbc1eabfa9d4b2e05530238",
-  "image": "ghcr.io/flipperdevices/flipperone-mcu-toolchain@sha256:523e2c3d19d4181d0170bfcfb92cd2d429ab1b7c1a9638d7009a63254126d28f",
+  "source_commit": "045480b0b46ed51abb52834328c44ba8c63f84bf",
+  "image": "ghcr.io/flipperdevices/flipperone-mcu-toolchain@sha256:6686dd715b555e22b22825f1523a6e6aac0fd0a9ef81c78e482e28a5e5304a1f",
   "archives": {
-    "linux-x86_64": {"name": "flipperone-mcu-toolchain-v5-linux-x86_64.tar.gz", "sha256": "8e529a18f25f5e628449b8f106ab950baebf3c0bf0b406ee8a1268975c1605c3", "size": 517435549},
-    "linux-aarch64": {"name": "flipperone-mcu-toolchain-v5-linux-aarch64.tar.gz", "sha256": "6d4cdf9bb838ab89284b6d1d05a6a30b87ea7a51ac7ea15c2b2b978bfc8eaa23", "size": 489402576},
-    "darwin-arm64": {"name": "flipperone-mcu-toolchain-v5-darwin-arm64.tar.gz", "sha256": "823950b7bf6adb88eaf9449be8a7793dada4ed414d9299ce2ba6931278c8a66a", "size": 433637773},
-    "windows-x64": {"name": "flipperone-mcu-toolchain-v5-windows-x64.zip", "sha256": "bbb4d0eb22753dbac79d8b444ba815cf25eb029dc0a18c1c9da4aa7e96b65564", "size": 513876555},
-    "windows-arm64": {"name": "flipperone-mcu-toolchain-v5-windows-arm64.zip", "sha256": "b83591dd4e25e595be36c5896add40ba3d42464b869de6270f80c9d29d83aa6c", "size": 529951510}
+    "linux-x86_64": {"name": "flipperone-mcu-toolchain-v6-linux-x86_64.tar.gz", "sha256": "09bbb7984cb014ad77f2d396eafd475456fd9376b883464738b9da16b2f3c367", "size": 517438880},
+    "linux-aarch64": {"name": "flipperone-mcu-toolchain-v6-linux-aarch64.tar.gz", "sha256": "4744aa6b8833e7a11644448a3aa661c0cd20aaa5b924cede4570ee517c0a785a", "size": 489406857},
+    "darwin-arm64": {"name": "flipperone-mcu-toolchain-v6-darwin-arm64.tar.gz", "sha256": "9035a2589d01855958a3fa1d6ee29956abbc2e39c8ad4a54b772c127bf425fab", "size": 433637519},
+    "windows-x64": {"name": "flipperone-mcu-toolchain-v6-windows-x64.zip", "sha256": "ebdf8ba640b489253b796dabbab4aaada17e66a7b77998f6ba695d86a26d15d3", "size": 513877076},
+    "windows-arm64": {"name": "flipperone-mcu-toolchain-v6-windows-arm64.zip", "sha256": "6e963672077e4efcd904877ed7727d89729206c8aabbc22bd72e07f50b4e4a7b", "size": 529952148}
   },
   "components": {
     "arm-none-eabi-gcc": {"version": "14.2.1-1.1", "license": "GPL-3.0-or-later WITH GCC-exception-3.1 AND LicenseRef-newlib"},
@@ -19,7 +19,7 @@
     "hidapi": {"version": "0.13.1-1", "license": "GPL-3.0-only OR BSD-3-Clause OR LicenseRef-HIDAPI", "platforms": ["linux-aarch64", "linux-x86_64"]},
     "picotool": {"version": "2.3.1", "license": "BSD-3-Clause"},
     "pioasm": {"version": "2.3.1", "license": "BSD-3-Clause"},
-    "openocd": {"version": "0.12.0+dev-flipper-v1", "license": "GPL-2.0-or-later"},
+    "openocd": {"version": "0.12.0+dev-flipper-v2", "license": "GPL-2.0-or-later"},
     "cmake": {"version": "3.31.9-1", "license": "BSD-3-Clause"},
     "ninja": {"version": "1.13.1-1", "license": "Apache-2.0"},
     "python": {"version": "3.12.16+20261026", "license": "PSF-2.0"},
