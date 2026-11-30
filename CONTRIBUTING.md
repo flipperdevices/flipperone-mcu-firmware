@@ -80,17 +80,18 @@ release pinned in `toolchain.json`; the README shows how to set it up.
 
 ## Code style
 
-Format with `.clang-format`. The rules below apply to the lines a change adds or
-touches; leave the rest alone, and don't convert existing comments wholesale. Two rules
-reach past the touched lines: the `@file` block of a public header and the comment
-style of a whole enum or struct.
+The rules below cover first-party C sources and headers; generated and vendored files
+are out of scope. Format with `.clang-format`. The rules apply to the lines a change
+adds or touches; leave the rest alone, and don't convert existing comments wholesale.
+Two rules reach past the touched lines: the `@file` block of a public header and the
+comment style of a whole enum or struct.
 
 - Comments are `//`, and `/* ... */` inside a multi-line macro. The one exception is
   Doxygen in public headers; `.c` files and `_i.h` headers use no `/** ... */`. What a
   comment may say is check 2 of the [pull request](#pull-request) steps.
-- A public header is any header not named `_i.h`. A public header the change adds or
-  touches opens with a short `@file` block saying what the module is, even if the
-  change is elsewhere in the header. Comments on functions, types and macros are
+- A public header is any header whose name does not end in `_i.h`. A public header the
+  change adds or touches opens with a short `@file` block saying what the module is,
+  even if the change is elsewhere in the header. Comments on functions, types and macros are
   `/** ... */` with no `@brief`: the first line is the summary. Fields and enum values
   get a one-line `/**< ... */`. Keep one style per enum or struct: if one member needs
   more than one line, every comment in it goes above its member as `/** ... */`.
@@ -133,7 +134,8 @@ Then make these checks as separate passes, not along the way while editing:
    image shows): such a comment goes stale with the next asset. Don't do arithmetic in
    a comment: where its inputs exist in code, write the value as an expression of them,
    otherwise name the source (datasheet, mock-up). Don't retell the code next to it,
-   repeat an option's own description, give history or mark sections.
+   repeat an option's own description, give history or mark sections. Licence notices
+   and tool directives (`clang-format off`/`on`, `NOLINT`) stay.
 3. **Documentation.** Every passage of documentation the PR adds or touches is needed,
    current and short. User documentation follows the user's scenario. The product is in
    development and its procedures, buttons and names still change, so link the single
