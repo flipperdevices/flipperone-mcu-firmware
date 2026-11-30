@@ -136,7 +136,7 @@ jobs:
         "$BUILD_DIR"
         "$PICO_SDK_PATH"
 
-    # One MemBrowse target per board, named after the firmware artifact
+    # One MemBrowse target per board
     - name: Run MemBrowse analysis
       if: ${{ matrix.variant == 'firmware' }}
       uses: membrowse/membrowse-action@v1
@@ -144,7 +144,8 @@ jobs:
         GIT_DIR: ${{github.workspace}}/firmware/.git
         GIT_WORK_TREE: ${{github.workspace}}/firmware
       with:
-        target_name: flipper-one-mcu-${{ matrix.target }}
+        # f2 continues the history recorded before targets had their own names
+        target_name: ${{ matrix.target == 'f2' && 'rp2350-flipperone' || format('flipper-one-mcu-{0}', matrix.target) }}
         elf: firmware/build/${{ matrix.preset }}/flipperone-mcu-firmware.elf
         ld: firmware/build/${{ matrix.preset }}/ldscripts/memmap_default.ld
         map_file: firmware/build/${{ matrix.preset }}/flipperone-mcu-firmware.elf.map
