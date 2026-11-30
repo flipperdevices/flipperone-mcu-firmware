@@ -9,9 +9,7 @@
 
 #define MENU_ID(x) CLAY_SIDI(CLAY_STRING("PopupMenu"), x)
 
-/* The window from the mock, in pixels from its top left corner: a white box
- * with a black border, corners cut by 3 pixels, a gray header and the same
- * shape in black 3 pixels down and right as its shadow. */
+// From the mock-up, in pixels from the window's top left corner
 #define POPUP_MENU_CORNER        3
 #define POPUP_MENU_SHADOW        3
 #define POPUP_MENU_HEADER_BOTTOM 21 // The header is gray from below the border to here
@@ -21,20 +19,17 @@
 #define POPUP_MENU_LINES_X       19
 #define POPUP_MENU_LINES_Y       25
 
-/* A line of the list and its selector: the selector is 17 pixels tall with
- * its shadow, left aligned lines overlap by that shadow */
+// With its shadow, which left aligned lines overlap
 #define POPUP_MENU_SELECTOR_HEIGHT 17
 
 #define POPUP_MENU_HEADER_COLOR 0xE4
 
-/* A longer list scrolls. A window this tall would reach the tabs if centered,
- * so it stands at the top of the screen instead. */
+// A longer list scrolls. A window this tall would reach the tabs if centered,
+// so it stands at the top of the screen
 #define POPUP_MENU_MAX_LINES 5
 #define POPUP_MENU_TOP_Y     4
 
-/* The scrollbar from the mock, in the window's right padding: a dotted track
- * from just above the lines to 5 pixels above the bottom edge, and a 3 pixel
- * wide thumb over it, a pixel inside the track at both ends */
+// The scrollbar from the mock-up, in the window's right padding
 #define POPUP_MENU_SCROLLBAR_X      5 // From the window's right edge, the shadow not included
 #define POPUP_MENU_SCROLLBAR_WIDTH  3
 #define POPUP_MENU_SCROLLBAR_TOP    (POPUP_MENU_LINES_Y - 1)
@@ -107,7 +102,7 @@ typedef struct {
     // The widest label in the selected line's font: the selector and the window fit it
     uint16_t selected_label_width;
     size_t position;
-    size_t first_line; // The top visible line of a list that scrolls
+    size_t first_line;
     PopupMenuScroll scroll;
     bool visible;
     bool key_pressed;
@@ -157,7 +152,7 @@ static void popup_menu_render_window(Canvas* canvas, const Clay_BoundingBox* box
     }
 }
 
-// An outline with corners cut by 2 pixels and a 1 pixel shadow right and below
+// From the mock-up
 static void popup_menu_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
     UNUSED(context);
     const int32_t x = box->x;
@@ -280,7 +275,6 @@ static bool popup_menu_layout_callback(void* _model) {
     const PopupMenuAlignLayout* layout = &popup_menu_align_layouts[model->align];
     const size_t total = PopupMenuItemArray_size(model->items);
     const size_t lines = MIN(total, (size_t)POPUP_MENU_MAX_LINES);
-    // Scroll the selected line into view
     if(model->position < model->first_line) {
         model->first_line = model->position;
     } else if(model->position >= model->first_line + lines) {
@@ -586,7 +580,9 @@ void popup_menu_add_item(PopupMenu* menu, const char* label, size_t id) {
             PopupMenuItem* item = PopupMenuItemArray_push_new(model->items);
             item->label = strdup(label);
             item->id = id;
-            if(width > model->selected_label_width) model->selected_label_width = width;
+            if(width > model->selected_label_width) {
+                model->selected_label_width = width;
+            }
         },
         true);
 }

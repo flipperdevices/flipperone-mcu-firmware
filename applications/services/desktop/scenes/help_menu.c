@@ -36,7 +36,6 @@ static void help_menu_on_alloc(Scene* scene, void* context) {
     furi_check(view);
 
     scene_data->menu = popup_menu_alloc(view);
-    // It opens over the home screen, whose keys are the tabs
     const DesktopHomeTab* tab = &desktop_home_tab_help;
     popup_menu_set_softkey(scene_data->menu, PopupMenuSoftkeyStyleHomeTab, tab->index, tab->label, tab->key);
     popup_menu_set_title(scene_data->menu, "Flipper One - Help");

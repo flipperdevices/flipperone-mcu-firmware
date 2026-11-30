@@ -615,10 +615,11 @@ static inline bool render_mask_bit(const uint8_t* row, int32_t x) {
 
 void canvas_draw_image(Canvas* canvas, int32_t x, int32_t y, const Image* image, bool mirror_x, uint8_t alpha) {
     furi_check(image);
-    if(alpha == 0) return;
+    if(alpha == 0) {
+        return;
+    }
 
-    /* What is drawn is the image intersected with the scissors; a non-empty
-     * intersection lies inside the canvas, so the loops write without checks. */
+    // A non-empty intersection with the scissors lies inside the canvas: no checks below
     const int32_t x0 = MAX(x, canvas->scissors_x0);
     const int32_t y0 = MAX(y, canvas->scissors_y0);
     const int32_t x1 = MIN(x + (int32_t)image->width, canvas->scissors_x1);
@@ -641,26 +642,31 @@ void canvas_draw_image(Canvas* canvas, int32_t x, int32_t y, const Image* image,
 
     for(int32_t row = y0; row < y1; row++) {
         if(!mirror_x && alpha == 255) {
-            // Straight copies: whole rows, or a mask bit per pixel
             if(!gray8) {
                 render_mono1_row(dst, src, mask, src_x0, x1 - x0);
             } else if(!mask) {
                 memcpy(dst, src + src_x0, x1 - x0);
             } else {
                 for(int32_t i = 0, sx = src_x0; i < x1 - x0; i++, sx++) {
-                    if(render_mask_bit(mask, sx)) dst[i] = src[sx];
+                    if(render_mask_bit(mask, sx)) {
+                        dst[i] = src[sx];
+                    }
                 }
             }
         } else {
             for(int32_t i = 0; i < x1 - x0; i++) {
                 const int32_t sx = mirror_x ? (int32_t)image->width - 1 - (src_x0 + i) : src_x0 + i;
-                if(mask && !render_mask_bit(mask, sx)) continue;
+                if(mask && !render_mask_bit(mask, sx)) {
+                    continue;
+                }
                 const Color pixel = gray8 ? src[sx] : (render_mask_bit(src, sx) ? 0x00 : 0xFF);
                 dst[i] = alpha == 255 ? pixel : render_blend(dst[i], pixel, alpha);
             }
         }
         src += gray8 ? image->width : mono1_stride;
-        if(mask) mask += mono1_stride;
+        if(mask) {
+            mask += mono1_stride;
+        }
         dst += canvas->width;
     }
 }
@@ -670,12 +676,16 @@ uint32_t canvas_get_render_time(Canvas* canvas) {
 }
 
 void canvas_request_redraw(Canvas* canvas, uint32_t delay_ms) {
-    if(!canvas->redraw_pending || delay_ms < canvas->redraw_delay_ms) canvas->redraw_delay_ms = delay_ms;
+    if(!canvas->redraw_pending || delay_ms < canvas->redraw_delay_ms) {
+        canvas->redraw_delay_ms = delay_ms;
+    }
     canvas->redraw_pending = true;
 }
 
 bool canvas_get_redraw_delay(Canvas* canvas, uint32_t* delay_ms) {
-    if(canvas->redraw_pending) *delay_ms = canvas->redraw_delay_ms;
+    if(canvas->redraw_pending) {
+        *delay_ms = canvas->redraw_delay_ms;
+    }
     return canvas->redraw_pending;
 }
 
@@ -720,7 +730,6 @@ static void render_custom(Canvas* canvas, Clay_BoundingBox* bb, Clay_CustomRende
     RENDER_DEBUG(TAG, "Custom");
     RENDER_DEBUG(TAG, "    [x: %.1f, y: %.1f, w: %.1f, h: %.1f]", bb->x, bb->y, bb->width, bb->height);
 
-    // The element draws in its own box only
     const RenderScissors saved = render_scissors_narrow(canvas, bb);
     element->render(canvas, bb, element->context);
     render_scissors_restore(canvas, &saved);
