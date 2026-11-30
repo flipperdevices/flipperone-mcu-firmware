@@ -1,3 +1,6 @@
+/** @file
+ * Desktop scene: a view with enter, exit and event callbacks, switched by the desktop thread.
+ */
 #pragma once
 #include <gui/view.h>
 
@@ -21,6 +24,8 @@ View* scene_get_view(Scene* scene);
 void scene_enter(Scene* scene, void* app);
 
 void scene_exit(Scene* scene, void* app);
+
+bool scene_is_active(Scene* scene);
 
 bool scene_event(Scene* scene, uint32_t event, void* data);
 

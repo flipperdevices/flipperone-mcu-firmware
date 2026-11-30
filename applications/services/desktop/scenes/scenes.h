@@ -1,9 +1,13 @@
+/** @file
+ * The desktop's scenes.
+ */
 #pragma once
 #include "../scene.h"
 
 extern const SceneCallbacks scene_header_callbacks;
 extern const SceneCallbacks scene_desktop_callbacks;
 extern const SceneCallbacks scene_power_menu_callbacks;
+extern const SceneCallbacks scene_help_menu_callbacks;
 extern const SceneCallbacks scene_settings_menu_callbacks;
 extern const SceneCallbacks scene_display_settings_callbacks;
 extern const SceneCallbacks scene_power_settings_callbacks;
