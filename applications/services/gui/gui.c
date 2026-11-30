@@ -588,10 +588,6 @@ void gui_read_framebuffer(Gui* gui, GuiFramebufferCallback callback, void* conte
 
     // gui_redraw() fills the canvas and notifies consumers under the same lock
     gui_lock(gui);
-    callback(
-        canvas_get_data(gui->render_canvas),
-        canvas_get_width(gui->render_canvas),
-        canvas_get_height(gui->render_canvas),
-        context);
+    callback(canvas_get_data(gui->render_canvas), canvas_get_width(gui->render_canvas), canvas_get_height(gui->render_canvas), context);
     gui_unlock(gui);
 }

@@ -1,3 +1,8 @@
+/**
+ * @file
+ * GUI service: views, input routing, the display and framebuffer consumers.
+ */
+
 #pragma once
 #include <input/input.h>
 #include <input_touch/input_touch.h>
