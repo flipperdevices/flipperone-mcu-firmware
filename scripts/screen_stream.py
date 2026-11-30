@@ -27,8 +27,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from flipper.app import App  # noqa: E402
-from flipper.packets import rpc  # noqa: E402
+from flipperone.app import App  # noqa: E402
+from flipperone.packets import rpc  # noqa: E402
 
 KEYS = {
     "Up": "up", "w": "up", "Down": "down", "s": "down",

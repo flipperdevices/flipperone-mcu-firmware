@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from flipper.packets import host_shell, mcu_console, openocd_output, picobin, rpc, uboot, uf2
+from flipperone.packets import host_shell, mcu_console, openocd_output, picobin, rpc, uboot, uf2
 
 
 def uf2_block(number, total, address, payload):

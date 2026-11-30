@@ -180,7 +180,7 @@ The MCU log shows `Bq2579x` errors (`Failed to write reg 0x01`, `Failed to set c
 - Tools that need the MCU console use `mcu`. `--console mcu-usb` (accepted by `cli`, `screenshot`, `press` and `touch`) selects the USB one, but it vanishes mid-command when Linux powers up.
 - The probe runs its UART bridges at a fixed 1500000 baud whatever rate this machine asks for, unless custom baud rates are enabled on the probe (`f1.py probe "settings set_custom_baudrate 1"`).
 - A present `mcu-usb` port means the host is off. An absent one means nothing: there may simply be no cable. Use `linux state`.
-- Port lookup lives in `scripts/flipper/transport/ports.py`; `scripts/get_port.py` is a thin wrapper that also works on its own: `python3 scripts/get_port.py mcu` prints the device path, without arguments it lists all roles.
+- Port lookup lives in `scripts/flipperone/transport/ports.py`; `scripts/get_port.py` is a thin wrapper that also works on its own: `python3 scripts/get_port.py mcu` prints the device path, without arguments it lists all roles.
 - Ports are found by USB identity and CDC interface: probe `37c1:f131` serial `f1_debug_xxxx_`, control interface 1 for `linux`, 3 for `mcu`, 5 for `mcu-log`, 7 for `probe`; MCU `37c1:f101` serial `flip_one_mcu`, interface 0. macOS names a port after the data interface, which is the next number: `..._2` is `linux`, `..._4` is `mcu`, `..._6` is `mcu-log`, `..._8` is `probe`. Override a port with `F1_PORT_<ROLE>`, for example `F1_PORT_MCU_LOG=/dev/ttyACM2`.
 - Which command holds which port: `cli`, `screenshot`, `press`, `touch` use `mcu`; `log` uses `mcu-log`; `host` uses `linux`; `linux` uses `mcu` and `linux`; `probe` uses `probe`; `status` uses `probe` and SWD; `swd` uses SWD only. So a background `log` gets in the way of nothing but another `log`.
 - The UART consoles (`mcu`, `linux`) have no notion of a client connecting, so they print nothing when a port is opened; a prompt appears only after you send something. The tools send Ctrl+C and Enter first.
@@ -234,7 +234,7 @@ If the MCU console was left in a bad state (a command still running, or a crashe
 
 ## Firmware slots and SWD
 
-SWD goes through the RP2350-capable OpenOCD this repository needs anyway: the binary named in `F1_OPENOCD`, else the toolchain's (the one `scripts/toolchain/fbtenv.sh` set up in this shell, or the tree's `.toolchain` link once fbtenv has run here), else the Pico extension's (`~/.pico-sdk/openocd/<version>/openocd`); a stock OpenOCD without RP2350 support will not do. To call it yourself: `-f interface/cmsis-dap.cfg -c "adapter serial f1_debug_xxxx_" -f scripts/flipper/openocd/flipperone-mcu.cfg`. That board config sources `target/rp2350.cfg`, sets the adapter speed and holds all the board knowledge, so a debug session can reuse it too:
+SWD goes through the RP2350-capable OpenOCD this repository needs anyway: the binary named in `F1_OPENOCD`, else the toolchain's (the one `scripts/toolchain/fbtenv.sh` set up in this shell, or the tree's `.toolchain` link once fbtenv has run here), else the Pico extension's (`~/.pico-sdk/openocd/<version>/openocd`); a stock OpenOCD without RP2350 support will not do. To call it yourself: `-f interface/cmsis-dap.cfg -c "adapter serial f1_debug_xxxx_" -f scripts/flipperone/openocd/flipperone-mcu.cfg`. That board config sources `target/rp2350.cfg`, sets the adapter speed and holds all the board knowledge, so a debug session can reuse it too:
 
 | Proc | Use |
 |---|---|
@@ -318,22 +318,22 @@ The firmware does not reboot after a crash at this stage of development: it prin
 
 ## Source layout and tests
 
-The agent tools are a thin command layer over `scripts/flipper`, the library the human scripts in `scripts/` use too.
+The agent tools are a thin command layer over `scripts/flipperone`, the library the human scripts in `scripts/` use too.
 
 | Path | What |
 |---|---|
 | `agent_tools/f1.py` | Entry point: builds the parser and calls one command |
 | `agent_tools/cli/main.py` | The commands and their text output; nothing else |
-| `flipper/logic/` | Device services: console, RPC session, Linux host, SWD, slot flashing |
-| `flipper/transport/` | Byte and line movers: serial port, OpenOCD process, port discovery |
-| `flipper/packets/` | Pure codecs: UF2, picobin, RPC protobuf subset, console text, U-Boot text, OpenOCD output |
-| `flipper/openocd/flipperone-mcu.cfg` | Board config: the SDK RP2350 target plus the core and flashing helpers listed under [Firmware slots and SWD](#firmware-slots-and-swd) |
-| `flipper/tests/`, `agent_tools/tests/` | Unit tests with fake ports |
+| `flipperone/logic/` | Device services: console, RPC session, Linux host, SWD, slot flashing |
+| `flipperone/transport/` | Byte and line movers: serial port, OpenOCD process, port discovery |
+| `flipperone/packets/` | Pure codecs: UF2, picobin, RPC protobuf subset, console text, U-Boot text, OpenOCD output |
+| `flipperone/openocd/flipperone-mcu.cfg` | Board config: the SDK RP2350 target plus the core and flashing helpers listed under [Firmware slots and SWD](#firmware-slots-and-swd) |
+| `flipperone/tests/`, `agent_tools/tests/` | Unit tests with fake ports |
 
-Dependencies run one way, `cli` → `logic` → `transport` → `packets`, and nothing in `flipper` imports the scripts built on it; `flipper/tests/test_layers.py` fails the build on any import that points back up.
+Dependencies run one way, `cli` → `logic` → `transport` → `packets`, and nothing in `flipperone` imports the scripts built on it; `flipperone/tests/test_layers.py` fails the build on any import that points back up.
 
 ```shell
-python3 -m pytest scripts/flipper/tests scripts/agent_tools/tests -q
+python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
 ```
 
 The tests need the packages of `scripts/requirements-test.txt` and nothing else: no firmware build, no device, no probe. The logic tests pass in fake ports, so commands and timeouts run without hardware. `.github/workflows/agent-tools-tests.yml` runs the same command in CI.

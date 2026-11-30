@@ -1,4 +1,4 @@
-"""Architecture test for the flipper package: packets -> stdlib only, transport
+"""Architecture test for the flipperone package: packets -> stdlib only, transport
 may use packets, logic may use both; nothing in it imports the scripts built on it
 (agent_tools and the others). Run with pytest.
 """
@@ -18,7 +18,7 @@ ALLOWED = {
 
 
 def imported_modules(path):
-    """Internal flipper modules (dotted, relative to the package) imported by a file."""
+    """Internal flipperone modules (dotted, relative to the package) imported by a file."""
     tree = ast.parse(path.read_text(), filename=str(path))
     package_parts = list(path.relative_to(PACKAGE).parts[:-1])
     found = set()
@@ -28,7 +28,7 @@ def imported_modules(path):
             parts = (module or "").split(".")
             if parts[0] == "agent_tools":
                 return "agent_tools"
-            return ".".join(parts[1:]) if parts[0] == "flipper" else None
+            return ".".join(parts[1:]) if parts[0] == "flipperone" else None
         base = package_parts
         for _ in range(level - 1):
             base = base[:-1]
@@ -52,8 +52,8 @@ def imported_modules(path):
             for alias in node.names:
                 if alias.name.split(".")[0] == "agent_tools":
                     found.add("agent_tools")
-                elif alias.name.startswith("flipper."):
-                    found.add(alias.name[len("flipper.") :])
+                elif alias.name.startswith("flipperone."):
+                    found.add(alias.name[len("flipperone.") :])
     return found
 
 
@@ -75,16 +75,16 @@ def test_layer_direction():
 
 
 def test_package_imports():
-    import flipper.logic.console  # noqa: F401
-    import flipper.logic.device  # noqa: F401
-    import flipper.logic.flash  # noqa: F401
-    import flipper.logic.linux  # noqa: F401
-    import flipper.logic.rpc  # noqa: F401
-    import flipper.logic.swd  # noqa: F401
-    import flipper.packets.picobin  # noqa: F401
-    import flipper.packets.rpc  # noqa: F401
-    import flipper.packets.uf2  # noqa: F401
-    import flipper.transport.ports  # noqa: F401
+    import flipperone.logic.console  # noqa: F401
+    import flipperone.logic.device  # noqa: F401
+    import flipperone.logic.flash  # noqa: F401
+    import flipperone.logic.linux  # noqa: F401
+    import flipperone.logic.rpc  # noqa: F401
+    import flipperone.logic.swd  # noqa: F401
+    import flipperone.packets.picobin  # noqa: F401
+    import flipperone.packets.rpc  # noqa: F401
+    import flipperone.packets.uf2  # noqa: F401
+    import flipperone.transport.ports  # noqa: F401
 
 
 if __name__ == "__main__":

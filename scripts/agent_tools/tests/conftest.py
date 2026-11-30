@@ -1,4 +1,4 @@
-"""Make the scripts/ directory importable so tests can import `flipper` and `agent_tools`."""
+"""Make the scripts/ directory importable so tests can import `flipperone` and `agent_tools`."""
 
 import sys
 from pathlib import Path
