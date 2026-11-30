@@ -1,3 +1,8 @@
+/**
+ * @file furi_bsp_linux.h
+ * Host (Linux) power through the main expander: start, reset and maskrom.
+ */
+
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>

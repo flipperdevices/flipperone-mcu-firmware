@@ -152,7 +152,7 @@ static void furi_bsp_expander_main_init(void) {
         FURI_LOG_I(TAG, "Initializing Main Expander");
         uint32_t output_mask = furi_bsp_expander_main_read_output();
         if(output_mask & OutputExpMainVcc5v0SysS5En) {
-            // A host powered across an MCU reset keeps driving the expander: its outputs stay as they are
+            // A host powered across an MCU reset keeps the expander and its outputs
             FURI_LOG_I(TAG, "Host is powered: the CPU keeps the main expander");
             expander_main->control_state = FuriBspControlExpanderMainCpu;
         } else {
@@ -313,7 +313,7 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
 }
 
-// On this board the rail is always on, for the I2C erratum: set at init, or held by a running host
+// The rail is always on here, for the I2C erratum
 void furi_bsp_expander_up_ports_power_acquire(void) {
 }
 

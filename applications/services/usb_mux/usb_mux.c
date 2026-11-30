@@ -8,8 +8,7 @@
 
 #define TAG "UsbMux"
 
-/* Up ports power on to the HD3SS3220 answering on I2C: about 61 ms on the
- * bench, the datasheet gives no such time. With a margin. */
+// The mux answered 61 ms after power on at the bench, the datasheet gives no time
 #define USB_MUX_POWER_UP_MS 100
 
 #define USB_MUX_MAX_MESSAGES (8)
@@ -74,7 +73,6 @@ static UsbMux* usb_mux_alloc(void) {
     instance->event_loop = furi_event_loop_alloc();
     instance->message_queue = furi_message_queue_alloc(USB_MUX_MAX_MESSAGES, sizeof(UsbMuxMessage));
 
-    // Powered for the probe only: the self check wants to know it is there
     furi_bsp_expander_up_ports_power_acquire();
     furi_delay_ms(USB_MUX_POWER_UP_MS);
     instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);

@@ -157,7 +157,6 @@ static void host_power_on_internal(Host* instance) {
         host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
         return;
     }
-    // A powered host keeps running, its rails and the expander are its own already
     if(instance->state == HostStateOff) {
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
     }
