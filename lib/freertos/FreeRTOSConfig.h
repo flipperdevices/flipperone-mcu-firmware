@@ -250,7 +250,7 @@ header file. header file. Already defined unconditionally above as vFreeRTOSAsse
     }
 #endif
 
-// + 2 skips the nop at the start of freertos_task_return, see there
+// + 2: past the nop in freertos_task_return
 extern __attribute__((__noreturn__)) void freertos_task_return(void);
 #define configTASK_RETURN_ADDRESS (freertos_task_return + 2)
 
