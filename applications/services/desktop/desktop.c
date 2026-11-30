@@ -399,7 +399,9 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
 // The home screen draws its own top line
 static void desktop_update_header(Desktop* desktop) {
     const bool shown = !scene_is_active(desktop->main_scene);
-    if(shown == scene_is_active(desktop->header_scene)) return;
+    if(shown == scene_is_active(desktop->header_scene)) {
+        return;
+    }
     if(shown) {
         scene_enter(desktop->header_scene, desktop);
     } else {

@@ -349,7 +349,9 @@ static bool power_off_impl(Power* instance) {
 static void power_auto_off_timer_callback(void* context) {
     Power* instance = context;
     // A restart queued in the same event loop pass does not stop this expiry
-    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) return;
+    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
+        return;
+    }
     FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
     power_off_impl(instance);
     // Still up on external power: no countdown until the next activity
@@ -969,7 +971,9 @@ bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s) {
     furi_check(instance);
     furi_check(remaining_s);
     const uint32_t deadline = __atomic_load_n(&instance->auto_off_deadline, __ATOMIC_RELAXED);
-    if(!deadline) return false;
+    if(!deadline) {
+        return false;
+    }
     const int32_t left = (int32_t)(deadline - furi_get_tick());
     // Rounded up: it reads the full time right after a key press
     *remaining_s = left > 0 ? ((uint64_t)left * 1000 / furi_kernel_get_tick_frequency() + 999) / 1000 : 0;
@@ -980,7 +984,9 @@ bool power_get_battery_charge(Power* instance, uint8_t* percent) {
     furi_check(instance);
     furi_check(percent);
     // Both written before the record exists, never after
-    if(instance->battery_charge_known) *percent = instance->battery_charge;
+    if(instance->battery_charge_known) {
+        *percent = instance->battery_charge;
+    }
     return instance->battery_charge_known;
 }
 

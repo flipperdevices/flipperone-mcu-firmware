@@ -259,7 +259,9 @@ static void desktop_battery_layout(DesktopViewModel* model) {
 }
 
 static void desktop_auto_off_layout(DesktopViewModel* model) {
-    if(!model->auto_off_shown) return;
+    if(!model->auto_off_shown) {
+        return;
+    }
     CLAY(
         CLAY_APP_ID("AutoOffIcon"),
         {
@@ -292,7 +294,9 @@ static void desktop_update_auto_off(Scene* scene) {
     furi_record_close(RECORD_POWER);
 
     FuriString* text = furi_string_alloc();
-    if(shown) desktop_format_auto_off(text, remaining_s);
+    if(shown) {
+        desktop_format_auto_off(text, remaining_s);
+    }
     bool changed = false;
     with_view_model(
         scene_get_view(scene),
@@ -425,7 +429,9 @@ static void desktop_on_enter(Scene* scene, void* app) {
 
 static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
     UNUSED(data);
-    if(event != DesktopSceneEventTypePowerUpdate) return false;
+    if(event != DesktopSceneEventTypePowerUpdate) {
+        return false;
+    }
     desktop_update_auto_off(scene);
     return true;
 }
