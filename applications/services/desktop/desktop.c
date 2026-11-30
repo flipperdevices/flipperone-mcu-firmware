@@ -11,7 +11,7 @@
 #define DESKTOP_APP_MESSAGE_QUEUE_SIZE         4
 #define DESKTOP_SCENE_EVENT_MESSAGE_QUEUE_SIZE 16
 
-// Every second on any screen: the auto power off countdown shows seconds in its last minute
+// The auto power off countdown shows seconds in its last minute
 #define DESKTOP_POWER_UPDATE_PERIOD_MS 1000
 
 #define TAG "DesktopSrv"
@@ -396,7 +396,7 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     }
 }
 
-// The home screen draws its own top line, the header is for the other screens
+// The home screen draws its own top line
 static void desktop_update_header(Desktop* desktop) {
     const bool shown = !scene_is_active(desktop->main_scene);
     if(shown == scene_is_active(desktop->header_scene)) return;

@@ -153,7 +153,7 @@ const DesktopHomeTab desktop_home_tab_help = {.index = 1, .label = "Help", .key 
 const DesktopHomeTab desktop_home_tab_power = {.index = 2, .label = "Power", .key = InputKeyPower};
 const DesktopHomeTab desktop_home_tab_settings = {.index = 3, .label = "Settings", .key = InputKey4};
 
-// The auto power off countdown in the top left corner, as the mock places it
+// From the mock
 #define DESKTOP_AUTO_OFF_ICON_X (5 + HOME_SCENE_X)
 #define DESKTOP_AUTO_OFF_ICON_Y 4
 #define DESKTOP_AUTO_OFF_TEXT_X (22 + HOME_SCENE_X)
@@ -168,15 +168,13 @@ typedef struct {
     bool battery_known;
     uint8_t battery_fill;
     FuriString* battery_text;
-    // "Charge: ..." or "Discharge: ...", no source yet: hidden while it has no text
+    // No source yet: hidden while empty
     FuriString* power_flow_text;
     bool auto_off_shown;
     FuriString* auto_off_text;
 } DesktopViewModel;
 
-/* The battery in the top right corner and the power flow before it, as the
- * mock places them: the fill grows from the left, the charge is written in
- * the middle, white over the fill and black over the rest */
+// From the mock
 #define DESKTOP_BATTERY_X           (212 + HOME_SCENE_X)
 #define DESKTOP_BATTERY_Y           3
 #define DESKTOP_BATTERY_FILL_X      2
@@ -187,7 +185,6 @@ typedef struct {
 #define DESKTOP_POWER_FLOW_RIGHT    (210 + HOME_SCENE_X)
 #define DESKTOP_POWER_FLOW_Y        8
 
-// The charge at the frame's middle, in white or black
 static void desktop_battery_text(DesktopViewModel* model, Clay_ElementId id, Clay_Color color) {
     CLAY(
         id,
@@ -203,7 +200,7 @@ static void desktop_battery_text(DesktopViewModel* model, Clay_ElementId id, Cla
     }
 }
 
-// A one pixel row of the fill above or below its main part, a pixel shorter at the rounded corner
+// A row above or below the fill, a pixel shorter for the rounded corner
 static void desktop_battery_fill_edge(Clay_ElementId id, uint8_t width, float y) {
     CLAY(
         id,
@@ -229,7 +226,7 @@ static void desktop_battery_layout(DesktopViewModel* model) {
                 desktop_battery_fill_edge(CLAY_APP_ID("BatteryFillBottom"), model->battery_fill, DESKTOP_BATTERY_FILL_Y + DESKTOP_BATTERY_FILL_HEIGHT);
             }
             if(model->battery_fill) {
-                // The white copy of the text sits where the black one does, cut to the fill
+                // A white copy of the text over the black one, clipped to the fill
                 CLAY(
                     CLAY_APP_ID("BatteryFill"),
                     {
@@ -277,7 +274,6 @@ static void desktop_auto_off_layout(DesktopViewModel* model) {
     }
 }
 
-// Whole hours, then minutes, then seconds in the last one, each rounded up
 static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
     const uint32_t minutes = (remaining_s + 59) / 60;
     if(minutes >= 60) {
@@ -289,7 +285,6 @@ static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
     }
 }
 
-// Redraws only when the text changes
 static void desktop_update_auto_off(Scene* scene) {
     Power* power = furi_record_open(RECORD_POWER);
     uint32_t remaining_s = 0;
@@ -305,8 +300,6 @@ static void desktop_update_auto_off(Scene* scene) {
         {
             changed = model->auto_off_shown != shown || !furi_string_equal(model->auto_off_text, text);
             if(changed) {
-                // The layout reads the text only while shown
-                model->auto_off_shown = false;
                 furi_string_set(model->auto_off_text, text);
                 model->auto_off_shown = shown;
             }
@@ -411,13 +404,12 @@ static void desktop_on_alloc(Scene* scene, void* context) {
                 furi_string_alloc_printf("[%c] %s %s /%s", slot, version_get_version(version), version_get_githash(version), version_get_gitbranch(version));
             model->auto_off_text = furi_string_alloc();
             model->power_flow_text = furi_string_alloc();
-            // Read once at start: it does not change after
             uint8_t charge = 0;
             Power* power = furi_record_open(RECORD_POWER);
             model->battery_known = power_get_battery_charge(power, &charge);
             furi_record_close(RECORD_POWER);
             model->battery_text = furi_string_alloc_printf("%u", charge);
-            // Rounded up, as the mock draws it
+            // Rounded up, as in the mock
             model->battery_fill = (charge * DESKTOP_BATTERY_FILL_WIDTH + 99) / 100;
         },
         false);
