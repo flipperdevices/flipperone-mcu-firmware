@@ -6,9 +6,7 @@
 
 #define TAG "About"
 
-/* The pages from the mock, which starts at the screen's x 1: the path, a page,
- * its number at the bottom, tabs on the edges to the pages before and after.
- * The first page tells this device; the others are pictures of the mock. */
+// From the mock-up, which starts at the screen's x 1
 #define ABOUT_X           1
 #define ABOUT_PAGES       4
 #define ABOUT_PATH_X      (ABOUT_X + 4)
@@ -23,7 +21,7 @@
 #define ABOUT_TITLE_Y     30
 #define ABOUT_HARDWARE_X  (ABOUT_X + 95)
 #define ABOUT_HARDWARE_Y  33
-#define ABOUT_LABEL_RIGHT (ABOUT_X + 49) // Right after the labels
+#define ABOUT_LABEL_RIGHT (ABOUT_X + 49)
 #define ABOUT_VALUE_X     (ABOUT_X + 52)
 #define ABOUT_NAME_Y      47
 #define ABOUT_SERIAL_Y    59
@@ -76,7 +74,6 @@ static void about_image(Clay_ElementId id, float x, float y, const Image* image)
         }){};
 }
 
-// A gray label ending before its value
 static void about_field(Clay_ElementId label_id, Clay_ElementId value_id, float y, const char* label, FuriString* value) {
     CLAY(
         label_id,
@@ -116,10 +113,14 @@ static bool about_layout(void* _model) {
         } else {
             about_device_page(model);
         }
-        if(model->page > 0) about_image(CLAY_APP_ID("TabLeft"), ABOUT_TAB_LEFT_X, ABOUT_TAB_Y, &about_page_left);
-        if(model->page + 1 < ABOUT_PAGES) about_image(CLAY_APP_ID("TabRight"), ABOUT_TAB_RIGHT_X, ABOUT_TAB_Y, &about_page_right);
+        if(model->page > 0) {
+            about_image(CLAY_APP_ID("TabLeft"), ABOUT_TAB_LEFT_X, ABOUT_TAB_Y, &about_page_left);
+        }
+        if(model->page + 1 < ABOUT_PAGES) {
+            about_image(CLAY_APP_ID("TabRight"), ABOUT_TAB_RIGHT_X, ABOUT_TAB_Y, &about_page_right);
+        }
 
-        // The number centered at the bottom: the mock's middle is the screen's
+        // The mock-up's middle is the screen's
         CLAY(
             CLAY_APP_ID("Number"),
             {.floating = {
@@ -150,7 +151,9 @@ static void about_turn(View* view, int8_t delta) {
 static bool about_input(InputEvent* event, void* context) {
     Scene* scene = context;
     AboutData* data = scene_get_data(scene);
-    if(event->type != InputTypePress && event->type != InputTypeRepeat) return false;
+    if(event->type != InputTypePress && event->type != InputTypeRepeat) {
+        return false;
+    }
     if(event->key == InputKeyLeft || event->key == InputKeyRight) {
         about_turn(scene_get_view(scene), event->key == InputKeyLeft ? -1 : 1);
         return true;
@@ -191,7 +194,6 @@ static void about_on_alloc(Scene* scene, void* context) {
 
 static void about_on_enter(Scene* scene, void* app) {
     UNUSED(app);
-    // From the first page each time
     with_view_model(
         scene_get_view(scene),
         AboutModel * model,

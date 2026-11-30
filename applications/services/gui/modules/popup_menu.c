@@ -341,12 +341,16 @@ void popup_menu_free(PopupMenu* menu) {
         menu->view,
         PopupMenuViewModel * model,
         {
-            if(model->title) free(model->title);
+            if(model->title) {
+                free(model->title);
+            }
             PopupMenuItemArray_it_t it;
             for(PopupMenuItemArray_it(it, model->items); !PopupMenuItemArray_end_p(it); PopupMenuItemArray_next(it)) {
                 PopupMenuItem* item = PopupMenuItemArray_ref(it);
 
-                if(item->label) free(item->label);
+                if(item->label) {
+                    free(item->label);
+                }
             }
             PopupMenuItemArray_clear(model->items);
         },
@@ -362,7 +366,9 @@ void popup_menu_set_title(PopupMenu* menu, const char* title) {
         menu->view,
         PopupMenuViewModel * model,
         {
-            if(model->title) free(model->title);
+            if(model->title) {
+                free(model->title);
+            }
             model->title = title ? strdup(title) : NULL;
         },
         true);

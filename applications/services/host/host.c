@@ -13,14 +13,14 @@
 
 #define TAG "Host"
 
-#define HOST_MAX_MESSAGES          (8)
-#define HOST_POWER_OFF_DELAY_MS    (300) // after powered-off, unless a switch is armed
-#define HOST_MASKROM_RELEASE_MS    (1000)
-#define HOST_CPU_APP_RETRY_MS      (1000) // wait for self_check to release the desktop
+#define HOST_MAX_MESSAGES         (8)
+#define HOST_POWER_OFF_DELAY_MS   (300) // after powered-off, unless a switch is armed
+#define HOST_MASKROM_RELEASE_MS   (1000)
+#define HOST_CPU_APP_RETRY_MS     (1000) // wait for self_check to release the desktop
 // How long Linux gets to write its CPU state before the host counts as not
 // responding. Its driver replays the state ~350 ms after an MCU reset; a cold
 // boot first reports ~3 s in, the margin is for a slower loader.
-#define HOST_RUNNING_RESPONSE_MS (5000)
+#define HOST_RUNNING_RESPONSE_MS  (5000)
 #define HOST_STARTING_RESPONSE_MS (30000)
 
 // Set before a switch when the host restarts, so the image that boots next
@@ -85,7 +85,9 @@ static void host_request_frame(void) {
 }
 
 static void host_set_state(Host* instance, HostState state) {
-    if(instance->state == state) return;
+    if(instance->state == state) {
+        return;
+    }
     const HostState was = instance->state;
     instance->state = state;
     FURI_LOG_I(TAG, "Host state: %d", state);
@@ -113,7 +115,9 @@ static void host_response_timer_callback(void* context) {
 }
 
 static void host_reported(Host* instance, CpuState cpu_state) {
-    if(instance->state == HostStateOff) return;
+    if(instance->state == HostStateOff) {
+        return;
+    }
     // A kernel booted after maskrom too: flashed, then reset from the PC
     const bool booting = instance->state == HostStateStarting || instance->state == HostStateHandover || instance->state == HostStateMaskrom;
     // While booting only a live state answers: a kernel going down still reports
@@ -128,8 +132,7 @@ static void host_reported(Host* instance, CpuState cpu_state) {
 
 // Host power. Runs on the host thread only, so the rails have one owner.
 
-// PD and the charger back to their defaults: no PD contract and no charger
-// setting outlives the host's power or the MCU firmware
+// No PD contract or charger setting outlives the host's power or the firmware
 static void host_reset_pd_and_charger(Host* instance) {
     Pd* pd = furi_record_open(RECORD_PD);
     pd_reset_config(pd);
@@ -170,7 +173,9 @@ static void host_power_on_internal(Host* instance) {
 // Both the host going down and the CPU app leaving its screen power the host
 // off: the second one finds it off already.
 static void host_power_off_internal(Host* instance) {
-    if(instance->state == HostStateOff) return;
+    if(instance->state == HostStateOff) {
+        return;
+    }
     host_power_cut(instance);
     host_set_state(instance, HostStateOff);
 }
@@ -188,9 +193,6 @@ static void host_power_maskrom_internal(Host* instance) {
     host_set_state(instance, HostStateMaskrom);
 }
 
-// The MCU leaves its firmware. A running host stays up through the
-// bootloader; the reboot power-cycles it with the rest.
-
 static void host_enter_bootloader_internal(Host* instance) {
     host_reset_pd_and_charger(instance);
     furi_hal_power_enter_bootsel();
@@ -198,12 +200,14 @@ static void host_enter_bootloader_internal(Host* instance) {
 
 #define HOST_SYSTEM_REBOOT_ATTEMPTS 3
 
-// A charger that does not answer would hold the host thread: a few tries
+// A charger that does not answer would hold the host thread
 static bool host_system_reboot_internal(Host* instance) {
     host_reset_pd_and_charger(instance);
     furi_delay_ms(100);
     for(size_t i = 0; i < HOST_SYSTEM_REBOOT_ATTEMPTS; i++) {
-        if(power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) return true;
+        if(power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) {
+            return true;
+        }
         furi_delay_ms(1000);
     }
     FURI_LOG_E(TAG, "System reboot: the charger did not take the power reset");
@@ -246,8 +250,7 @@ static bool host_is_down(Host* instance, CpuState cpu_state) {
 
 static void host_down_state_changed(Host* instance, CpuState cpu_state) {
     if(host_is_down(instance, cpu_state)) {
-        uint32_t delay_ms = host_switch_armed(instance) ? (uint32_t)instance->reset_delay_100ms * 100 :
-                                                          HOST_POWER_OFF_DELAY_MS;
+        uint32_t delay_ms = host_switch_armed(instance) ? (uint32_t)instance->reset_delay_100ms * 100 : HOST_POWER_OFF_DELAY_MS;
         FURI_LOG_I(TAG, "Host is going down (state %d), in %lu ms", cpu_state, (unsigned long)delay_ms);
         furi_event_loop_timer_start(instance->down_timer, delay_ms);
     } else if(furi_event_loop_timer_is_running(instance->down_timer) && host_state_is_live(cpu_state)) {
@@ -261,7 +264,9 @@ static void host_down_state_changed(Host* instance, CpuState cpu_state) {
 static void host_down_timer_callback(void* context) {
     furi_assert(context);
     Host* instance = context;
-    if(!host_is_down(instance, instance->cpu_state)) return; // disarmed meanwhile
+    if(!host_is_down(instance, instance->cpu_state)) {
+        return; // disarmed meanwhile
+    }
     bool armed = host_switch_armed(instance);
     // The cut forgets the CPU state
     const bool restarting = instance->cpu_state == CpuStateRestarting;
@@ -292,7 +297,9 @@ static void host_set_cpu_state_internal(Host* instance, CpuState cpu_state) {
     instance->cpu_state = cpu_state;
     FURI_LOG_I(TAG, "CPU State: %d", instance->cpu_state);
 
-    if(cpu_state != CpuStateUnknown) host_reported(instance, cpu_state);
+    if(cpu_state != CpuStateUnknown) {
+        host_reported(instance, cpu_state);
+    }
     host_down_state_changed(instance, cpu_state);
 
     // Boot phases a running host goes through by itself. Shutting down right
@@ -348,7 +355,9 @@ static void host_message_queue_callback(FuriEventLoopObject* object, void* conte
         host_enter_bootloader_internal(instance);
         break;
     case HostMessageTypeSystemReboot:
-        if(msg.result) *msg.result = host_system_reboot_internal(instance);
+        if(msg.result) {
+            *msg.result = host_system_reboot_internal(instance);
+        }
         break;
     case HostMessageTypeSetResetResponse:
         host_set_reset_response_internal(instance, msg.as.reset_response);
@@ -404,7 +413,9 @@ static bool host_state_is_live(CpuState cpu_state) {
 // retries on a timer until it releases the slot.
 static void host_start_cpu_app(Host* instance) {
     // A state queued before a cut must not bring the app, and with it the power, back
-    if(instance->state == HostStateOff || host_cpu_app_running()) return;
+    if(instance->state == HostStateOff || host_cpu_app_running()) {
+        return;
+    }
     const char* appid = desktop_get_running_app_id();
 
     if(appid && strcmp(appid, "self_check") == 0) {
@@ -472,7 +483,9 @@ static void host_i2c_post(void* context, HostMessage message) {
     Host* instance = context;
     FuriStatus status = furi_message_queue_put(instance->message_queue, &message, 0);
     furi_check(status != FuriStatusErrorParameter);
-    if(status != FuriStatusOk) host_dropped_messages = host_dropped_messages + 1;
+    if(status != FuriStatusOk) {
+        host_dropped_messages = host_dropped_messages + 1;
+    }
 }
 
 static void host_on_i2c_cpu_state_write(void* context, uint16_t address, uint16_t value) {

@@ -41,8 +41,7 @@ void scene_set_data(Scene* scene, void* data);
 
 void* scene_get_data(Scene* scene);
 
-/** A word the scene keeps between exit and the next enter, 0 at first: where
- * its menu was, for one */
+/** Kept from exit to the next enter, 0 at first */
 void scene_set_state(Scene* scene, uint32_t state);
 
 uint32_t scene_get_state(Scene* scene);

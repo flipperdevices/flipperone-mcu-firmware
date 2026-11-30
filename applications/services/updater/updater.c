@@ -68,7 +68,7 @@ struct Updater {
     // by the updater thread, read by updater_activate() from the host's.
     volatile size_t staged_base;
 
-    // An update has erased the other slot in this boot: the previous image is gone
+    // Erased by an update in this boot: the previous image is gone
     volatile bool other_slot_rewritten;
 
     UpdaterBootType boot_type;
@@ -104,7 +104,9 @@ typedef struct {
 
 // ISR queue put: overflow records an error instead of crashing
 static void __isr __not_in_flash_func(updater_message_queue_put_from_isr)(Updater* updater, const UpdaterMessage* msg) {
-    if(furi_message_queue_put(updater->message_queue, msg, 0) == FuriStatusOk) return;
+    if(furi_message_queue_put(updater->message_queue, msg, 0) == FuriStatusOk) {
+        return;
+    }
 
     updater->isr_error |= UPDATER_ISR_ERROR_QUEUE_FULL;
     furi_event_loop_set_custom_event(updater->event_loop, UPDATER_CUSTOM_EVENT_ERROR);
@@ -141,7 +143,9 @@ static void __isr __not_in_flash_func(updater_on_i2c_command_reg_write)(void* co
     furi_check(updater);
 
     // Only exact command values are meaningful (guards against bus mis-sync)
-    if(value != UpdaterCommandStart && value != UpdaterCommandAbort) return;
+    if(value != UpdaterCommandStart && value != UpdaterCommandAbort) {
+        return;
+    }
 
     const UpdaterMessage msg = {
         .type = (value == UpdaterCommandStart) ? UpdaterMessageStartUpdate : UpdaterMessageAbortUpdate,
@@ -155,7 +159,9 @@ static bool __isr __not_in_flash_func(updater_on_i2c_data_write)(void* context, 
     Updater* updater = context;
     furi_check(updater);
 
-    if((size_t)offset + length > sizeof(updater->i2c_rx.raw)) return false;
+    if((size_t)offset + length > sizeof(updater->i2c_rx.raw)) {
+        return false;
+    }
 
     if(offset == 0) {
         // New frame: announce it only once complete, so a truncated frame
@@ -211,8 +217,12 @@ static void updater_state_change(Updater* updater, UpdaterState new_state, Updat
 }
 
 static bool fw_version_less(const FuriHalFwVersion* a, const FuriHalFwVersion* b) {
-    if(a->major != b->major) return a->major < b->major;
-    if(a->minor != b->minor) return a->minor < b->minor;
+    if(a->major != b->major) {
+        return a->major < b->major;
+    }
+    if(a->minor != b->minor) {
+        return a->minor < b->minor;
+    }
     return a->patch < b->patch;
 }
 
@@ -244,10 +254,7 @@ static void updater_finalize_update(Updater* updater) {
 
     // Program page by page to keep IRQ-masked windows short
     for(size_t offset = 0; offset < FLASH_SECTOR_SIZE; offset += FLASH_PAGE_SIZE) {
-        if(!furi_hal_flash_write(
-               updater->inactive_partition_address + offset,
-               updater->first_sector_buf + offset,
-               FLASH_PAGE_SIZE)) {
+        if(!furi_hal_flash_write(updater->inactive_partition_address + offset, updater->first_sector_buf + offset, FLASH_PAGE_SIZE)) {
             updater_state_change(updater, UpdaterStateError, UpdaterErrorFwWriteError);
             return;
         }
@@ -290,10 +297,7 @@ static void updater_process_block(Updater* updater, const UpdaterMessage* msg) {
 
     if(msg->block.block_idx < UPDATER_BLOCKS_PER_SECTOR) {
         memcpy(updater->first_sector_buf + (msg->block.block_idx * UPDATER_BLOCK_SIZE), msg->block.data, UPDATER_BLOCK_SIZE);
-    } else if(!furi_hal_flash_write(
-                  updater->inactive_partition_address + (msg->block.block_idx * UPDATER_BLOCK_SIZE),
-                  msg->block.data,
-                  UPDATER_BLOCK_SIZE)) {
+    } else if(!furi_hal_flash_write(updater->inactive_partition_address + (msg->block.block_idx * UPDATER_BLOCK_SIZE), msg->block.data, UPDATER_BLOCK_SIZE)) {
         updater_state_change(updater, UpdaterStateError, UpdaterErrorFwWriteError);
         return;
     }
@@ -303,10 +307,7 @@ static void updater_process_block(Updater* updater, const UpdaterMessage* msg) {
     if(updater->current_block == updater->update_params.blocks) {
         const uint8_t* flash_ptr = furi_hal_flash_get_read_ptr(updater->inactive_partition_address);
         uint16_t crc_final = updater_crc16(updater->first_sector_buf, FLASH_SECTOR_SIZE, 0x0000);
-        crc_final = updater_crc16(
-            flash_ptr + FLASH_SECTOR_SIZE,
-            updater->update_params.blocks * UPDATER_BLOCK_SIZE - FLASH_SECTOR_SIZE,
-            crc_final);
+        crc_final = updater_crc16(flash_ptr + FLASH_SECTOR_SIZE, updater->update_params.blocks * UPDATER_BLOCK_SIZE - FLASH_SECTOR_SIZE, crc_final);
         if(crc_final != updater->update_params.crc) {
             FURI_LOG_E(TAG, "Image CRC mismatch: expected %04X, got %04X", updater->update_params.crc, crc_final);
             updater_state_change(updater, UpdaterStateError, UpdaterErrorFwCrcError);
@@ -328,7 +329,9 @@ static uint32_t updater_isr_error_get_and_clear(Updater* updater) {
 }
 
 static bool updater_promote_isr_error(Updater* updater) {
-    if(!updater_isr_error_get_and_clear(updater)) return false;
+    if(!updater_isr_error_get_and_clear(updater)) {
+        return false;
+    }
 
     FURI_LOG_E(TAG, "I2C protocol error");
     updater->update_params.crc_set = false;
@@ -382,8 +385,7 @@ static void updater_start_update(Updater* updater) {
         updater_state_change(updater, UpdaterStateError, UpdaterErrorFwParamsError);
         return;
     }
-    if((updater->update_params.blocks < UPDATER_MIN_BLOCKS) ||
-       (updater->update_params.blocks * UPDATER_BLOCK_SIZE > updater->inactive_partition_size)) {
+    if((updater->update_params.blocks < UPDATER_MIN_BLOCKS) || (updater->update_params.blocks * UPDATER_BLOCK_SIZE > updater->inactive_partition_size)) {
         updater_state_change(updater, UpdaterStateError, UpdaterErrorSizeError);
         return;
     }
@@ -415,11 +417,11 @@ static void updater_write_block_done(Updater* updater, const UpdaterMessage* msg
     }
 }
 
-// The previous image is the bought one in the other slot: an update started in
-// this boot leaves a part of the new image there or all of it, and one written
-// before stays pending, which a normal boot does not start
+// A normal boot starts only a bought image
 static bool updater_rollback_allowed(Updater* updater) {
-    if(!updater->update_supported || updater->other_slot_rewritten) return false;
+    if(!updater->update_supported || updater->other_slot_rewritten) {
+        return false;
+    }
     return furi_hal_flash_fw_partition_is_bought(updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
 }
 
@@ -429,7 +431,7 @@ static bool updater_rollback_impl(Updater* updater) {
         FURI_LOG_W(TAG, "Rollback refused: no previous image");
         return false;
     }
-    // Invalidated, the active image boots no more: the boot ROM starts the other
+    // The boot ROM then starts the other image
     if(!furi_hal_flash_fw_partition_invalidate(updater->active_partition)) {
         FURI_LOG_E(TAG, "Rollback: failed to invalidate the active image");
         return false;
@@ -443,16 +445,22 @@ static void updater_handle_message(Updater* updater, const UpdaterMessage* msg) 
     furi_check(updater);
     furi_check(msg);
 
-    // Promote ISR errors first, but never drop Abort: it is the recovery path;
-    // nor Rollback, whose caller waits for the answer
-    if(updater_promote_isr_error(updater) && msg->type != UpdaterMessageAbortUpdate && msg->type != UpdaterMessageRollback) return;
+    // Promote ISR errors first, but never drop Abort, the recovery path, nor
+    // Rollback, whose caller waits
+    if(updater_promote_isr_error(updater) && msg->type != UpdaterMessageAbortUpdate && msg->type != UpdaterMessageRollback) {
+        return;
+    }
 
     switch(msg->type) {
     case UpdaterMessageStartUpdate:
-        if(updater->state == UpdaterStateIdle) updater_start_update(updater);
+        if(updater->state == UpdaterStateIdle) {
+            updater_start_update(updater);
+        }
         break;
     case UpdaterMessageAbortUpdate:
-        if(updater->state != UpdaterStateIdle) updater_abort_update(updater);
+        if(updater->state != UpdaterStateIdle) {
+            updater_abort_update(updater);
+        }
         break;
     case UpdaterMessageWriteBlockStart:
         if(updater->state == UpdaterStateRunning) {
@@ -460,7 +468,9 @@ static void updater_handle_message(Updater* updater, const UpdaterMessage* msg) 
         }
         break;
     case UpdaterMessageWriteBlockDone:
-        if(updater->state == UpdaterStateBusy) updater_write_block_done(updater, msg);
+        if(updater->state == UpdaterStateBusy) {
+            updater_write_block_done(updater, msg);
+        }
         break;
     case UpdaterMessageSetCrc:
         if(updater->state == UpdaterStateIdle) {
@@ -497,7 +507,9 @@ static void updater_message_callback(FuriEventLoopObject* object, void* context)
 // A TBYB flash-update boot must buy before the bootrom's ~16.7s watchdog.
 static void updater_commit_flash_update_boot(void) {
     static uint32_t explicit_buy_scratch[1024];
-    if(rom_get_last_boot_type() != BOOT_TYPE_FLASH_UPDATE) return;
+    if(rom_get_last_boot_type() != BOOT_TYPE_FLASH_UPDATE) {
+        return;
+    }
 
     FURI_LOG_I(TAG, "Flash-update boot: committing new image");
     // The buy rewrites flash: keep the core off the XIP window.
@@ -521,10 +533,14 @@ static void updater_commit_flash_update_boot(void) {
 // reason and the switch marker still set. The watchdog alone is not enough:
 // the bootrom also leaves BOOTSEL through it.
 static UpdaterBootType updater_detect_boot_type(void) {
-    if(rom_get_last_boot_type() == BOOT_TYPE_FLASH_UPDATE) return UpdaterBootTypeFlashUpdate;
+    if(rom_get_last_boot_type() == BOOT_TYPE_FLASH_UPDATE) {
+        return UpdaterBootTypeFlashUpdate;
+    }
     bool switching = UPDATER_SWITCH_MARKER == UPDATER_SWITCH_MARKER_MAGIC;
     UPDATER_SWITCH_MARKER = 0;
-    if(switching && (watchdog_hw->reason & WATCHDOG_REASON_TIMER_BITS)) return UpdaterBootTypeReverted;
+    if(switching && (watchdog_hw->reason & WATCHDOG_REASON_TIMER_BITS)) {
+        return UpdaterBootTypeReverted;
+    }
     return UpdaterBootTypeNormal;
 }
 
@@ -571,10 +587,9 @@ int32_t updater_srv(void* p) {
 
     // Whatever the partitions, the record has to come: the I2C slave waits for it
     if(furi_hal_flash_get_active_fw_partition(&instance->active_partition)) {
-        FlashPartitionId inactive_partition =
-            instance->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA;
-        instance->update_supported = furi_hal_flash_get_partition_info(
-            inactive_partition, &instance->inactive_partition_address, &instance->inactive_partition_size);
+        FlashPartitionId inactive_partition = instance->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA;
+        instance->update_supported =
+            furi_hal_flash_get_partition_info(inactive_partition, &instance->inactive_partition_address, &instance->inactive_partition_size);
         if(instance->update_supported) {
             instance->update_supported = instance->inactive_partition_address % FLASH_SECTOR_SIZE == 0;
         }
@@ -585,10 +600,8 @@ int32_t updater_srv(void* p) {
 
     // Old images have no VERSION item; default to version 0
     size_t active_part_base = 0;
-    bool active_partition_ok =
-        furi_hal_flash_get_partition_info(instance->active_partition, &active_part_base, NULL);
-    if(active_partition_ok &&
-       furi_hal_flash_get_image_version(furi_hal_flash_get_read_ptr(active_part_base), &instance->current_version)) {
+    bool active_partition_ok = furi_hal_flash_get_partition_info(instance->active_partition, &active_part_base, NULL);
+    if(active_partition_ok && furi_hal_flash_get_image_version(furi_hal_flash_get_read_ptr(active_part_base), &instance->current_version)) {
         FURI_LOG_I(
             TAG,
             "Current FW slot: %c, version: %u.%u.%u",
@@ -646,8 +659,10 @@ bool updater_can_rollback(Updater* updater) {
 
 bool updater_rollback(Updater* updater) {
     furi_check(updater);
-    // Refused at once: an update erasing the slot keeps the queue busy for long
-    if(!updater_rollback_allowed(updater)) return false;
+    // An erasing update keeps the queue busy for long
+    if(!updater_rollback_allowed(updater)) {
+        return false;
+    }
     bool result = false;
     const UpdaterMessage msg = {
         .type = UpdaterMessageRollback,

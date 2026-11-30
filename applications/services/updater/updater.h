@@ -1,3 +1,7 @@
+/** @file
+ * MCU firmware updater: Linux writes a new image over I2C into the other slot,
+ * which is then booted to try it; the user can roll back to the previous one.
+ */
 #pragma once
 
 #include <furi.h>
@@ -92,22 +96,11 @@ bool updater_has_staged_image(Updater* updater);
  */
 void updater_activate(Updater* updater);
 
-/**
- * @brief Whether the other slot holds the previous image: bought, so a normal
- *        boot starts it, and not rewritten by an update since this boot.
- *
- * @param updater Updater instance.
- * @return true if updater_rollback() would go back to it now.
- */
+/** Whether the other slot holds a bought image no update rewrote in this boot */
 bool updater_can_rollback(Updater* updater);
 
-/**
- * @brief Go back to the previous image: the running one is invalidated and
- *        the MCU resets. Checked again in the updater thread.
- *
- * @param updater Updater instance.
- * @return false when refused or failed; does not return on success.
- */
+/** Invalidates the running image and resets the MCU into the other one,
+ * checked again in the updater thread. Returns only when refused or failed. */
 bool updater_rollback(Updater* updater);
 
 /**

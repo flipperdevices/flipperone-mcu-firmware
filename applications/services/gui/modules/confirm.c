@@ -4,25 +4,23 @@
 
 #define TAG "GuiConfirm"
 
-/* The window from the mock, in pixels from its top left corner: this wide, as
- * tall as its lines, centered on the screen. The title in the header, the
- * lines centered below it, then the two buttons. */
+// From the mock-up, from the window's top left corner
 #define CONFIRM_WIDTH          183
 #define CONFIRM_TITLE_X        5
 #define CONFIRM_TITLE_Y        7
 #define CONFIRM_LINES_X        6
 #define CONFIRM_LINES_WIDTH    171
-#define CONFIRM_LINES_Y        28 // The first line's top
+#define CONFIRM_LINES_Y        28
 #define CONFIRM_LINE_HEIGHT    11
-#define CONFIRM_LINE_Y         2 // The text's top in its line
+#define CONFIRM_LINE_Y         2 // In its line
 #define CONFIRM_BOLD_LINE_Y    1
-#define CONFIRM_BUTTONS_GAP    7 // From the last line to the buttons
-#define CONFIRM_BUTTON_X       12 // Cancel; Continue follows it
+#define CONFIRM_BUTTONS_GAP    7
+#define CONFIRM_BUTTON_X       12 // Cancel's
 #define CONFIRM_BUTTON_STEP    77
 #define CONFIRM_BUTTON_WIDTH   73
 #define CONFIRM_BUTTON_HEIGHT  17
 #define CONFIRM_BUTTON_LABEL_Y 4
-#define CONFIRM_BOTTOM         6 // Below the buttons, the border included
+#define CONFIRM_BOTTOM         6 // The border included
 
 struct Confirm {
     View* view;
@@ -53,7 +51,7 @@ static void confirm_button(ConfirmModel* model, size_t index, const char* label,
                 {
                     .sizing = {.width = CLAY_SIZING_FIXED(CONFIRM_BUTTON_WIDTH), .height = CLAY_SIZING_FIXED(CONFIRM_BUTTON_HEIGHT)},
                     .childAlignment = {.x = CLAY_ALIGN_X_CENTER},
-                    // An unchosen label a pixel left, as the mock places it
+                    // The mock-up puts an unchosen label a pixel left
                     .padding = {.top = CONFIRM_BUTTON_LABEL_Y, .right = chosen ? 0 : 2},
                 },
             .floating =
@@ -80,10 +78,12 @@ static bool confirm_layout_callback(void* _model) {
     ConfirmModel* model = _model;
     furi_assert(model);
     const ConfirmContent* content = model->content;
-    if(!content) return false;
+    if(!content) {
+        return false;
+    }
 
     const uint16_t height = confirm_buttons_y(content) + CONFIRM_BUTTON_HEIGHT + CONFIRM_BOTTOM;
-    // Centered without its shadow, on whole pixels of the screen with even sides
+    // Centered without the shadow, on whole pixels
     const float x = (WINDOW_SHADOW - CONFIRM_WIDTH % 2) / 2.0f;
     const float y = (WINDOW_SHADOW - height % 2) / 2.0f;
 
@@ -93,7 +93,7 @@ static bool confirm_layout_callback(void* _model) {
         .attach_points = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_CENTER_CENTER},
     };
     window_layout_begin(&model->window, &window);
-    // The title in the bold font: not the window's own
+    // Bold, unlike the window's own title
     CLAY(CLAY_APP_ID("Title"), {.floating = {.offset = {CONFIRM_TITLE_X, CONFIRM_TITLE_Y}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX}}) {
         confirm_text(content->title, FontBig);
     }
@@ -121,7 +121,9 @@ static bool confirm_layout_callback(void* _model) {
 
 static bool confirm_input_callback(InputEvent* event, void* context) {
     Confirm* confirm = context;
-    if(event->type != InputTypePress) return true;
+    if(event->type != InputTypePress) {
+        return true;
+    }
     if(event->key == InputKeyLeft || event->key == InputKeyRight) {
         with_view_model(confirm->view, ConfirmModel * model, { model->continue_chosen = event->key == InputKeyRight; }, true);
     } else if(event->key == InputKeyOk || event->key == InputKeyBack) {
@@ -129,9 +131,10 @@ static bool confirm_input_callback(InputEvent* event, void* context) {
         if(event->key == InputKeyOk) {
             with_view_model(confirm->view, ConfirmModel * model, { confirmed = model->continue_chosen; }, false);
         }
-        if(confirm->callback) confirm->callback(confirmed, confirm->context);
+        if(confirm->callback) {
+            confirm->callback(confirmed, confirm->context);
+        }
     }
-    // The window has all the keys while it is open
     return true;
 }
 

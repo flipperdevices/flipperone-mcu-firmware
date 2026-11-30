@@ -1,3 +1,7 @@
+/** @file
+ * Flash HAL: the partition table, the firmware slots and their images, raw
+ * erase, write and read.
+ */
 #pragma once
 
 #include <stdbool.h>
@@ -37,13 +41,8 @@ bool furi_hal_flash_get_active_fw_partition(FlashPartitionId* partition_id);
  */
 bool furi_hal_flash_fw_partition_is_valid(FlashPartitionId partition_id);
 
-/** Check if firmware partition holds an image a normal boot starts: valid and
- * not try-before-you-buy pending (a pending one starts only by a flash-update
- * boot)
- *
- * @param[in]  partition_id  partition id
- * @return     true if the image is bought or no TBYB image
- */
+/** Whether the slot holds an image a normal boot starts: valid and not pending
+ * try-before-you-buy, which only a flash-update boot starts */
 bool furi_hal_flash_fw_partition_is_bought(FlashPartitionId partition_id);
 
 /** Invalidate firmware partition (clear IMAGE_DEF block header)

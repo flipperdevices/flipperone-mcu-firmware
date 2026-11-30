@@ -21,7 +21,9 @@ static uint8_t* find_picobin_block(const uint8_t* start, size_t size) {
             break;
         }
     }
-    if(!start_ptr) return NULL;
+    if(!start_ptr) {
+        return NULL;
+    }
 
     for(uint8_t* ptr = start_ptr; ptr < (start + size); ptr += 4) {
         if(*(uint32_t*)ptr == PICOBIN_BLOCK_MARKER_END) {
@@ -34,7 +36,9 @@ static uint8_t* find_picobin_block(const uint8_t* start, size_t size) {
 static uint8_t* find_picobin_item(const uint8_t* picobin_ptr, size_t picobin_size, uint8_t wanted_item_type, size_t* out_item_size) {
     size_t offset = 4;
     while(offset < picobin_size) {
-        if(*(uint32_t*)&picobin_ptr[offset] == PICOBIN_BLOCK_MARKER_END) break;
+        if(*(uint32_t*)&picobin_ptr[offset] == PICOBIN_BLOCK_MARKER_END) {
+            break;
+        }
 
         uint8_t item_type = picobin_ptr[offset];
         size_t item_size = 0;
@@ -44,14 +48,20 @@ static uint8_t* find_picobin_item(const uint8_t* picobin_ptr, size_t picobin_siz
             item_size = *(uint16_t*)&picobin_ptr[offset + 1];
         }
 
-        if(item_size == 0) break;
+        if(item_size == 0) {
+            break;
+        }
 
         if(item_type == wanted_item_type) {
-            if(out_item_size) *out_item_size = item_size;
+            if(out_item_size) {
+                *out_item_size = item_size;
+            }
             return (uint8_t*)&picobin_ptr[offset];
         }
 
-        if(item_type == PICOBIN_BLOCK_ITEM_2BS_LAST) break;
+        if(item_type == PICOBIN_BLOCK_ITEM_2BS_LAST) {
+            break;
+        }
         offset += item_size * 4;
     }
 
@@ -74,8 +84,12 @@ bool furi_hal_flash_get_partition_info(FlashPartitionId partition_id, size_t* ba
         if(id == partition_id) {
             uint32_t start = (buffer[offset] & PICOBIN_PARTITION_LOCATION_FIRST_SECTOR_BITS) >> PICOBIN_PARTITION_LOCATION_FIRST_SECTOR_LSB;
             uint32_t end = (buffer[offset] & PICOBIN_PARTITION_LOCATION_LAST_SECTOR_BITS) >> PICOBIN_PARTITION_LOCATION_LAST_SECTOR_LSB;
-            if(size) *size = (end - start + 1) * 4096;
-            if(base) *base = start * 4096;
+            if(size) {
+                *size = (end - start + 1) * 4096;
+            }
+            if(base) {
+                *base = start * 4096;
+            }
             return true;
         }
     }
@@ -103,7 +117,9 @@ bool furi_hal_flash_get_active_fw_partition(FlashPartitionId* partition_id) {
 bool furi_hal_flash_fw_partition_is_valid(FlashPartitionId partition_id) {
     size_t part_base;
     bool ret = furi_hal_flash_get_partition_info(partition_id, &part_base, NULL);
-    if(!ret) return false;
+    if(!ret) {
+        return false;
+    }
 
     const uint8_t* start_ptr = furi_hal_flash_get_read_ptr(part_base);
     uint8_t* picobin_ptr = find_picobin_block(start_ptr, 4096 - PICOBIN_MAX_BLOCK_SIZE);
@@ -113,12 +129,18 @@ bool furi_hal_flash_fw_partition_is_valid(FlashPartitionId partition_id) {
 
 bool furi_hal_flash_fw_partition_is_bought(FlashPartitionId partition_id) {
     size_t part_base;
-    if(!furi_hal_flash_get_partition_info(partition_id, &part_base, NULL)) return false;
+    if(!furi_hal_flash_get_partition_info(partition_id, &part_base, NULL)) {
+        return false;
+    }
 
     uint8_t* picobin_ptr = find_picobin_block(furi_hal_flash_get_read_ptr(part_base), 4096 - PICOBIN_MAX_BLOCK_SIZE);
-    if(!picobin_ptr) return false;
+    if(!picobin_ptr) {
+        return false;
+    }
     uint8_t* image_type_ptr = find_picobin_item(picobin_ptr, PICOBIN_MAX_BLOCK_SIZE, PICOBIN_BLOCK_ITEM_1BS_IMAGE_TYPE, NULL);
-    if(!image_type_ptr) return false;
+    if(!image_type_ptr) {
+        return false;
+    }
     // The buy clears the flag in flash
     const uint16_t image_type = *(uint16_t*)&image_type_ptr[2];
     return (image_type & PICOBIN_IMAGE_TYPE_EXE_TBYB_BITS) == 0;
@@ -127,11 +149,15 @@ bool furi_hal_flash_fw_partition_is_bought(FlashPartitionId partition_id) {
 bool furi_hal_flash_fw_partition_invalidate(FlashPartitionId partition_id) {
     size_t part_base;
     bool ret = furi_hal_flash_get_partition_info(partition_id, &part_base, NULL);
-    if(!ret) return false;
+    if(!ret) {
+        return false;
+    }
 
     const uint8_t* start_ptr = furi_hal_flash_get_read_ptr(part_base);
     uint8_t* picobin_ptr = find_picobin_block(start_ptr, 4096);
-    if(!picobin_ptr) return false;
+    if(!picobin_ptr) {
+        return false;
+    }
 
     size_t offset = picobin_ptr - start_ptr;
     size_t page_nb = offset / FLASH_PAGE_SIZE;
@@ -155,11 +181,12 @@ bool furi_hal_flash_get_image_version(const uint8_t* start, FuriHalFwVersion* ve
     furi_check(start);
     furi_check(version);
     uint8_t* picobin_ptr = find_picobin_block(start, 4096 - PICOBIN_MAX_BLOCK_SIZE);
-    if(!picobin_ptr) return false;
+    if(!picobin_ptr) {
+        return false;
+    }
 
     size_t version_size = 2;
-    uint8_t* version_item_ptr =
-        find_picobin_item(picobin_ptr, PICOBIN_MAX_BLOCK_SIZE, PICOBIN_BLOCK_ITEM_1BS_VERSION, &version_size);
+    uint8_t* version_item_ptr = find_picobin_item(picobin_ptr, PICOBIN_MAX_BLOCK_SIZE, PICOBIN_BLOCK_ITEM_1BS_VERSION, &version_size);
 
     if(version_item_ptr && version_size == 2) {
         // Major slot: MAJOR<<8|MINOR, minor slot: PATCH
@@ -172,7 +199,6 @@ bool furi_hal_flash_get_image_version(const uint8_t* start, FuriHalFwVersion* ve
 
     return false;
 }
-
 
 void furi_hal_flash_erase_sector(size_t address) {
     FURI_CRITICAL_ENTER();

@@ -9,19 +9,16 @@
 
 #define MENU_ID(x) CLAY_SIDI(CLAY_STRING("Menu"), x)
 
-/* The settings style from the mock, which starts at the screen's x 1: the
- * path in gray, then lines 16 pixels tall, 21 apart, gray dividers between
- * them. A line: an optional 14 pixel icon and the label, the value at the right
- * edge; the selected one in the bold font in a frame, its value between < and >. */
+// From the mock-up, which starts at the screen's x 1
 #define MENU_X               1
 #define MENU_TITLE_X         (MENU_X + 4)
 #define MENU_TITLE_Y         17
-#define MENU_LIST_X          (MENU_X + 7) // The dividers' left end, a pixel left of the lines
+#define MENU_LIST_X          (MENU_X + 7) // The dividers' left end
 #define MENU_LIST_Y          30
 #define MENU_LIST_WIDTH      241
 #define MENU_LINE_HEIGHT     16
 #define MENU_LINE_GAP        5
-#define MENU_DIVIDER_Y       2 // In the gap between two lines
+#define MENU_DIVIDER_Y       2 // In the gap
 #define MENU_ICON_Y          1
 #define MENU_ICON_GAP        4
 #define MENU_TEXT_Y          3
@@ -31,11 +28,10 @@
 #define MENU_SELECTOR_WIDTH  248
 #define MENU_SELECTOR_HEIGHT 23
 #define MENU_SCROLLBAR_X     (MENU_X + 252)
-#define MENU_LIST_HEIGHT     (144 - MENU_LIST_Y) // To the bottom of the screen
+#define MENU_LIST_HEIGHT     (144 - MENU_LIST_Y) // To the screen's bottom
 #define MENU_SCROLL_STEP     15 // Pixels a frame
 
-/* The list's box takes in the selection frame around any line, so the frame
- * is cut where the list scrolls and shows whole at either end of it */
+// The list's box takes in the selection frame, so the list clips it
 #define MENU_LINE_X     (MENU_LIST_X + 1)
 #define MENU_LINE_WIDTH (MENU_LIST_WIDTH - 2)
 #define MENU_BOX_LEFT   (-MENU_SELECTOR_X)
@@ -44,8 +40,7 @@
 #define MENU_BOX_BOTTOM (MENU_SELECTOR_HEIGHT + MENU_SELECTOR_Y - MENU_LINE_HEIGHT)
 #define MENU_BOX_HEIGHT (MENU_LIST_HEIGHT + MENU_BOX_TOP)
 
-/* The help of a line: a key at the bottom while the line is selected, and a
- * window over the menu while it is open, as the mock places them */
+// From the mock-up
 #define MENU_HELP_KEY_X       (MENU_X + 52)
 #define MENU_HELP_KEY_Y       130
 #define MENU_HELP_KEY         InputKey2
@@ -56,7 +51,7 @@
 #define MENU_HELP_TEXT_X      8
 #define MENU_HELP_TEXT_Y      24
 #define MENU_HELP_LINE_HEIGHT 11
-#define MENU_HELP_BOTTOM      3 // Below the last line, the border included
+#define MENU_HELP_BOTTOM      3 // The border included
 
 static const Clay_Color COLOR_TITLE = {0xCC, 0xCC, 0xCC, 0xFF};
 static const Clay_Color COLOR_DIVIDER = {0xCC, 0xCC, 0xCC, 0xFF};
@@ -93,14 +88,11 @@ typedef struct {
     size_t position;
     bool help_open;
 
-    /* The list's scroll is the menu's own, not Clay's: Clay keeps a scroll by
-     * the container's ID, which every menu's list shares, so a menu would open
-     * scrolled as the one before it */
+    // The menu's own: Clay keeps a scroll per container ID, which all menus share
     int32_t scroll_y; // Pixels of the list above the box
-    bool scroll_jump; // To the selected line at once: the menu opened or was set
+    bool scroll_jump; // The next layout scrolls to the selection at once
 
-    // What the scrollbar shows, written by the layout for its render
-    WindowScroll scroll;
+    WindowScroll scroll; // The scrollbar's context
     ClayCustomElement selector;
     ClayCustomElement scrollbar;
     Window help_window;
@@ -110,7 +102,6 @@ static void menu_text(const char* text, uint16_t font, Clay_Color color) {
     CLAY_TEXT(clay_helper_string_from_chars(text), CLAY_TEXT_CONFIG({.fontId = font, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
 }
 
-// The value at the right edge: gray, or between < and > on the selected line
 static void menu_draw_value(MenuItem* item, bool selected) {
     const char* value = NULL;
     bool has_previous = false;
@@ -122,13 +113,19 @@ static void menu_draw_value(MenuItem* item, bool selected) {
         has_previous = item->selector.value_index > 0;
         has_next = item->selector.value_index + 1 < item->selector.max_index;
     }
-    if(!value) return;
+    if(!value) {
+        return;
+    }
 
     CLAY(CLAY_ID_LOCAL("Value"), {.layout = {.layoutDirection = CLAY_LEFT_TO_RIGHT, .childGap = MENU_VALUE_GAP, .padding = {.top = MENU_TEXT_Y}}}) {
         const Clay_Color color = selected ? COLOR_BLACK : COLOR_VALUE;
-        if(selected && has_previous) menu_text("<", FontBusy9, color);
+        if(selected && has_previous) {
+            menu_text("<", FontBusy9, color);
+        }
         menu_text(value, FontBusy9, color);
-        if(selected && has_next) menu_text(">", FontBusy9, color);
+        if(selected && has_next) {
+            menu_text(">", FontBusy9, color);
+        }
     }
 }
 
@@ -160,8 +157,7 @@ static void menu_draw_item(MenuViewModel* model, MenuItem* item, size_t line_ind
         menu_draw_value(item, selected);
 
         if(selected) {
-            /* An explicit, line-independent ID: only one line is ever selected,
-             * so it keeps one slot in Clay's element-id hashmap */
+            // One ID for every line: only one is selected, so it takes one hashmap slot
             CLAY(
                 CLAY_ID("MenuSelector"),
                 {
@@ -180,7 +176,6 @@ static void menu_draw_item(MenuViewModel* model, MenuItem* item, size_t line_ind
     }
 }
 
-// The gap above a line with a divider across the list
 static void menu_draw_divider(size_t line_index) {
     CLAY(CLAY_SIDI(CLAY_STRING("MenuGap"), line_index), {.layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_FIXED(MENU_LINE_GAP)}}}) {
         CLAY(
@@ -198,11 +193,13 @@ static MenuItem* menu_selected(MenuViewModel* model) {
     return model->position < MenuItemArray_size(model->items) ? MenuItemArray_get(model->items, model->position) : NULL;
 }
 
-// The window with the selected line's help, its label as the title
 static void menu_draw_help(MenuItem* item, Window* window) {
     size_t lines = 1;
-    for(const char* c = item->help; *c; c++)
-        if(*c == '\n') lines++;
+    for(const char* c = item->help; *c; c++) {
+        if(*c == '\n') {
+            lines++;
+        }
+    }
     const uint16_t height = MENU_HELP_TEXT_Y + lines * MENU_HELP_LINE_HEIGHT + MENU_HELP_BOTTOM;
 
     const WindowLayout layout = {
@@ -236,13 +233,16 @@ static int32_t menu_content_height(MenuViewModel* model) {
     return MENU_BOX_TOP + count * (MENU_LINE_HEIGHT + MENU_LINE_GAP) - MENU_LINE_GAP + MENU_BOX_BOTTOM;
 }
 
-// The scroll that shows the selected line's frame whole; the box's padding holds
-// the frame of the first and the last line, so it is never out of the list
+// Shows the selected line's frame whole; the box's padding keeps it within the content
 static int32_t menu_scroll_target(MenuViewModel* model) {
     const int32_t frame_top = MENU_BOX_TOP + (int32_t)model->position * (MENU_LINE_HEIGHT + MENU_LINE_GAP) + MENU_SELECTOR_Y;
     const int32_t frame_bottom = frame_top + MENU_SELECTOR_HEIGHT;
-    if(frame_top < model->scroll_y) return frame_top;
-    if(frame_bottom > model->scroll_y + MENU_BOX_HEIGHT) return frame_bottom - MENU_BOX_HEIGHT;
+    if(frame_top < model->scroll_y) {
+        return frame_top;
+    }
+    if(frame_bottom > model->scroll_y + MENU_BOX_HEIGHT) {
+        return frame_bottom - MENU_BOX_HEIGHT;
+    }
     return model->scroll_y;
 }
 
@@ -284,7 +284,9 @@ static bool menu_layout_callback(void* _model) {
             size_t line_index = 0;
             MenuItemArray_it_t it;
             for(MenuItemArray_it(it, model->items); !MenuItemArray_end_p(it); MenuItemArray_next(it)) {
-                if(line_index) menu_draw_divider(line_index);
+                if(line_index) {
+                    menu_draw_divider(line_index);
+                }
                 menu_draw_item(model, MenuItemArray_ref(it), line_index, line_index == model->position);
                 line_index++;
             }
@@ -298,7 +300,9 @@ static bool menu_layout_callback(void* _model) {
                     .floating = {.offset = {MENU_HELP_KEY_X, MENU_HELP_KEY_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
                     .image = {.imageData = (void*)&menu_help_key},
                 }){};
-            if(model->help_open) menu_draw_help(selected, &model->help_window);
+            if(model->help_open) {
+                menu_draw_help(selected, &model->help_window);
+            }
         }
         if(show_scrollbar) {
             CLAY(
@@ -314,13 +318,14 @@ static bool menu_layout_callback(void* _model) {
     return false;
 }
 
-// A step a frame toward the selected line
 static bool menu_post_layout_callback(void* _model) {
     MenuViewModel* model = _model;
     furi_check(model);
 
     const int32_t target = menu_scroll_target(model);
-    if(target == model->scroll_y) return false;
+    if(target == model->scroll_y) {
+        return false;
+    }
     model->scroll_y += CLAY__MAX(-MENU_SCROLL_STEP, CLAY__MIN(MENU_SCROLL_STEP, target - model->scroll_y));
     return true;
 }
@@ -361,7 +366,7 @@ static void menu_process_left_right(Menu* menu, int8_t delta) {
                 } else {
                     new_index += delta;
                 }
-                // At the end of the values a press changes nothing
+                // Callbacks write settings: none for a press that changes nothing
                 if(new_index != old_index) {
                     callback = selected_item->selector.callback;
                     furi_check(callback);
@@ -379,7 +384,6 @@ static bool menu_input_callback(InputEvent* event, void* context) {
     Menu* menu = context;
     bool consumed = false;
 
-    // The help key opens the selected line's help; while it is open, it or Back closes it
     bool help_open = false;
     bool has_help = false;
     with_view_model(
@@ -469,16 +473,24 @@ void menu_free(Menu* menu) {
         menu->view,
         MenuViewModel * model,
         {
-            if(model->title) free(model->title);
+            if(model->title) {
+                free(model->title);
+            }
             MenuItemArray_it_t it;
             for(MenuItemArray_it(it, model->items); !MenuItemArray_end_p(it); MenuItemArray_next(it)) {
                 MenuItem* item = MenuItemArray_ref(it);
 
-                if(item->label) free(item->label);
-                if(item->help) free(item->help);
+                if(item->label) {
+                    free(item->label);
+                }
+                if(item->help) {
+                    free(item->help);
+                }
 
                 if(item->type == MenuItemSubTypeLabel) {
-                    if(item->sub_label) free(item->sub_label);
+                    if(item->sub_label) {
+                        free(item->sub_label);
+                    }
                 } else if(item->type == MenuItemSubTypeSelector) {
                     furi_string_free(item->selector.value_text);
                 }
@@ -498,7 +510,9 @@ void menu_set_title(Menu* menu, const char* title) {
         menu->view,
         MenuViewModel * model,
         {
-            if(model->title) free(model->title);
+            if(model->title) {
+                free(model->title);
+            }
             model->title = title ? strdup(title) : NULL;
         },
         true);
@@ -533,7 +547,9 @@ size_t menu_get_selected_id(Menu* menu) {
         MenuViewModel * model,
         {
             MenuItem* selected = menu_selected(model);
-            if(selected) id = selected->id;
+            if(selected) {
+                id = selected->id;
+            }
         },
         false);
     return id;
@@ -575,7 +591,9 @@ void menu_item_sublabel_set(Menu* menu, MenuItem* item, const char* text) {
         menu->view,
         MenuViewModel * model,
         {
-            if(item->sub_label) free(item->sub_label);
+            if(item->sub_label) {
+                free(item->sub_label);
+            }
             item->sub_label = text ? strdup(text) : NULL;
         },
         true);
@@ -634,10 +652,14 @@ void menu_item_set_help(Menu* menu, MenuItem* item, const char* help) {
         menu->view,
         MenuViewModel * model,
         {
-            if(item->help) free(item->help);
+            if(item->help) {
+                free(item->help);
+            }
             item->help = help ? strdup(help) : NULL;
-            // Its window closes with it, or it would take the keys unseen
-            if(!item->help && menu_selected(model) == item) model->help_open = false;
+            // Or its window would take the keys unseen
+            if(!item->help && menu_selected(model) == item) {
+                model->help_open = false;
+            }
         },
         true);
 }

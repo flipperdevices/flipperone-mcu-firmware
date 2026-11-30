@@ -191,10 +191,14 @@ static void desktop_app_cleanup_worker_state_callback(FuriThread* thread, FuriTh
 
 static bool desktop_is_known_appid(const char* appid) {
     for(size_t i = 0; i < FLIPPER_APPS_COUNT; i++) {
-        if(strcmp(FLIPPER_APPS[i].appid, appid) == 0) return true;
+        if(strcmp(FLIPPER_APPS[i].appid, appid) == 0) {
+            return true;
+        }
     }
     for(size_t i = 0; i < FLIPPER_AUTORUN_APPS_COUNT; i++) {
-        if(strcmp(FLIPPER_AUTORUN_APPS[i].appid, appid) == 0) return true;
+        if(strcmp(FLIPPER_AUTORUN_APPS[i].appid, appid) == 0) {
+            return true;
+        }
     }
     return false;
 }
@@ -414,7 +418,7 @@ static void desktop_update_header(Desktop* desktop) {
     }
 }
 
-// The menus remember their lines while one walks the settings; from home they start at the top
+// From home the settings start at the top
 static void desktop_settings_reset_positions(Desktop* desktop) {
     Scene* const scenes[] = {
         desktop->settings_menu_scene,
@@ -465,53 +469,75 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         consumed = true;
         break;
     case DesktopSceneEventTypeReturnToDesktop:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->main_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterSettingsMenu:
-        if(message.data == desktop->main_scene) desktop_settings_reset_positions(desktop);
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data == desktop->main_scene) {
+            desktop_settings_reset_positions(desktop);
+        }
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->settings_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterDisplaySettings:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->display_settings_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterPowerSettings:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->power_settings_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterSystemMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->system_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterHapticsLedsMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->haptics_leds_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterAbout:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->about_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterCpuRecoveryMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->cpu_recovery_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterTestingMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->testing_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterLedsMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->leds_menu_scene, desktop);
         consumed = true;
         break;

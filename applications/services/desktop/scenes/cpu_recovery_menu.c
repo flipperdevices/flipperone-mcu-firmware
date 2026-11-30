@@ -12,7 +12,7 @@ typedef enum {
 typedef struct {
     Desktop* desktop;
     Menu* menu;
-    View* confirm_view; // A layer of the scene
+    View* confirm_view; // The scene's layer
     Confirm* confirm;
 } CpuRecoveryMenuData;
 
@@ -28,7 +28,7 @@ static const ConfirmContent cpu_recovery_menu_confirm_content = {
     .line_count = COUNT_OF(cpu_recovery_menu_confirm_lines),
 };
 
-// In the GUI thread, from the window's input
+// In the GUI thread
 static void cpu_recovery_menu_confirm_callback(bool confirmed, void* context) {
     Scene* scene = context;
     CpuRecoveryMenuData* scene_data = scene_get_data(scene);
@@ -57,7 +57,6 @@ static void cpu_recovery_menu_on_alloc(Scene* scene, void* context) {
     scene_data->menu = NULL;
     scene_set_data(scene, scene_data);
 
-    // Over the menu while it asks
     scene_data->confirm_view = scene_add_layer(scene);
     scene_data->confirm = confirm_alloc(scene_data->confirm_view);
     confirm_set_callback(scene_data->confirm, cpu_recovery_menu_confirm_callback, scene);

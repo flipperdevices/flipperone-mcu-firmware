@@ -189,8 +189,7 @@ static const PowerCmd power_cmds[] = {
     {"off", "", "Power off the device, WARNING: Powers on only when connected via USB.", power_cli_off},
     {"ship", "", "Enter ship mode", power_cli_ship_mode},
     {"reboot", "", "Reboot the device", power_cli_reboot},
-    {"boot", "", "Boot MCU to bootloader", power_cli_boot}
-};
+    {"boot", "", "Boot MCU to bootloader", power_cli_boot}};
 
 static void power_cli_print_usage(void) {
     printf("Usage:\r\npower <cmd>\r\nCmd list:\r\n");

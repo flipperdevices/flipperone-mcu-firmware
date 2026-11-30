@@ -1,3 +1,7 @@
+/** @file
+ * Haptic service: plays DRV2605L effects from its thread; the user can turn the
+ * haptics off.
+ */
 #pragma once
 #include <furi.h>
 
@@ -36,10 +40,8 @@ bool haptic_is_device_initialized(Haptic* instance, HapticDevice* device);
  */
 bool haptic_play_effect(Haptic* instance, Drv2605lEffect effect_index, uint32_t time_ms);
 
-/**
- * @brief Turns the haptics on or off: while off, effects do not play and
- * haptic_play_effect() and haptic_start() return false. Kept in NVM, on by default.
- */
+/** Kept in NVM, on by default. While off, haptic_play_effect() and
+ * haptic_start() play nothing and return false. */
 void haptic_set_enabled(Haptic* instance, bool enabled);
 
 bool haptic_is_enabled(Haptic* instance);

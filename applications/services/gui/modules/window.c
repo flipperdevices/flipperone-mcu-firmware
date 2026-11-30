@@ -3,12 +3,12 @@
 #include <gui/clay_helper.h>
 
 // From the mock-up
-#define WINDOW_CORNER          3
-#define WINDOW_HEADER_COLOR    0xE4
-#define WINDOW_ICON_X          5
-#define WINDOW_ICON_Y          4
-#define WINDOW_TITLE_Y         7
-#define WINDOW_SCROLLBAR_X     5 // From the right edge without the shadow
+#define WINDOW_CORNER       3
+#define WINDOW_HEADER_COLOR 0xE4
+#define WINDOW_ICON_X       5
+#define WINDOW_ICON_Y       4
+#define WINDOW_TITLE_Y      7
+#define WINDOW_SCROLLBAR_X  5 // From the right edge without the shadow
 
 // One module lays out every window
 #define WINDOW_ID(window, label) CLAY_IDI(label, (uint32_t)(uintptr_t)(window))

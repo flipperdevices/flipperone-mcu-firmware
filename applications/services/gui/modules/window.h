@@ -1,6 +1,6 @@
 /** @file
- * Window from the mock-up for the popup menu and the text page: frame, shadow,
- * gray header and scrollbar over a dimmed screen.
+ * Window from the mock-up: frame, shadow, gray header and scrollbar over a
+ * dimmed screen, and the selection frame of lines and buttons.
  */
 #pragma once
 
@@ -45,10 +45,10 @@ typedef struct {
 
 void window_init(Window* window);
 
-/** Render callback of a ClayCustomElement: the selection frame of a line or a button, from the mock-up */
+/** Render callback of a ClayCustomElement */
 void window_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context);
 
-/** Render callback of a ClayCustomElement: a scrollbar; the context is a WindowScroll that outlives the render */
+/** Render callback of a ClayCustomElement; the context is a WindowScroll that outlives the render */
 void window_render_scrollbar(Canvas* canvas, const Clay_BoundingBox* box, void* context);
 
 /** Open the dimmed screen and the window with its header; close both with window_layout_end() */

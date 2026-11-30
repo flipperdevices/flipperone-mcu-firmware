@@ -19,9 +19,9 @@ typedef enum {
 typedef struct {
     Desktop* desktop;
     Menu* menu;
-    View* confirm_view; // A layer of the scene
+    View* confirm_view; // The scene's layer
     Confirm* confirm;
-    SystemMenuItem confirming; // The line whose action the window asks about
+    SystemMenuItem confirming;
 } SystemMenuData;
 
 static const ConfirmLine mcu_recovery_lines[] = {
@@ -46,12 +46,14 @@ static const ConfirmContent mcu_rollback_content = {
     .line_count = COUNT_OF(mcu_rollback_lines),
 };
 
-// In the GUI thread, from the window's input
+// In the GUI thread
 static void system_menu_confirm_callback(bool confirmed, void* context) {
     Scene* scene = context;
     SystemMenuData* scene_data = scene_get_data(scene);
     view_set_enabled(scene_data->confirm_view, false);
-    if(!confirmed) return;
+    if(!confirmed) {
+        return;
+    }
     if(scene_data->confirming == SystemMenuItemMcuRecovery) {
         Host* host = furi_record_open(RECORD_HOST);
         host_enter_bootloader(host);
@@ -89,7 +91,6 @@ static void system_menu_on_alloc(Scene* scene, void* context) {
     scene_data->menu = NULL;
     scene_set_data(scene, scene_data);
 
-    // Over the menu while it asks
     scene_data->confirm_view = scene_add_layer(scene);
     scene_data->confirm = confirm_alloc(scene_data->confirm_view);
     confirm_set_callback(scene_data->confirm, system_menu_confirm_callback, scene);

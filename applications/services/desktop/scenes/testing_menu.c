@@ -58,7 +58,7 @@ static void testing_menu_on_enter(Scene* scene, void* context) {
     menu_add_item(scene_data->menu, "Keypad Test", TestingMenuItemKeypad, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "Touchpad Test", TestingMenuItemTouchpad, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "Haptic Test", TestingMenuItemHaptic, MenuItemSubTypeNone);
-    // Not in the mock
+    // Not in the mock-up
     menu_add_item(scene_data->menu, "Touchpad Test V2", TestingMenuItemTouchpadV2, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "Display Test", TestingMenuItemDisplay, MenuItemSubTypeNone);
     menu_add_item(scene_data->menu, "Font Test", TestingMenuItemFont, MenuItemSubTypeNone);
