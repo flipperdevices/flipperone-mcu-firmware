@@ -52,17 +52,21 @@ struct Power {
     uint8_t battery_charge;
 
     uint32_t outputs_enabled; // Bits of PowerOutput
+    bool up_ports_power_held; // Power thread only
 };
 
 static const struct {
     const char* key;
-    uint16_t expander_bit; // 0: not switched yet
+    uint16_t mask;
+    uint16_t on;
+    uint16_t off;
+    bool up_ports_power; // Its switches sit on the shared up ports rail
 } power_outputs[PowerOutputCount] = {
-    [PowerOutputGpio5v0] = {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En},
-    [PowerOutputGpio3v3] = {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En},
-    // TODO: switch the USB-A and USB-C2 5V: the up ports' VCC5V0_DEVICE_S0 taken
-    // through its users counter, then TYPE-A_UP_SW_EN on and nMUX_EN low
-    [PowerOutputUpPorts] = {SETTINGS_POWER_UP_PORTS, 0},
+    [PowerOutputGpio5v0] = {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En, OutputExpMainGpio5v0En, 0, false},
+    [PowerOutputGpio3v3] = {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En, OutputExpMainGpio3v3En, 0, false},
+    // USB-C2's switch turns on when nMUX_EN is low and the mux sees a sink
+    [PowerOutputUpPorts] =
+        {SETTINGS_POWER_UP_PORTS, OutputExpMainTypeAUpSwEn | OutputExpMainNMuxEn, OutputExpMainTypeAUpSwEn, OutputExpMainNMuxEn, true},
 };
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
@@ -394,18 +398,40 @@ static void power_auto_off_input_callback(const void* value, void* context) {
     furi_event_loop_set_custom_event(instance->event_loop, PowerEventTypeActivity);
 }
 
+static void power_output_take_up_ports_power(Power* instance) {
+    if(!instance->up_ports_power_held) {
+        furi_bsp_expander_up_ports_power_acquire();
+        instance->up_ports_power_held = true;
+    }
+}
+
+static void power_output_let_go_up_ports_power(Power* instance) {
+    if(instance->up_ports_power_held) {
+        furi_bsp_expander_up_ports_power_release();
+        instance->up_ports_power_held = false;
+    }
+}
+
 static void power_output_apply(Power* instance) {
     const uint32_t enabled = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
     uint16_t mask = 0;
     uint16_t value = 0;
+    bool up_ports_power = false;
     for(size_t i = 0; i < PowerOutputCount; i++) {
-        mask |= power_outputs[i].expander_bit;
-        if(enabled & (1u << i)) {
-            value |= power_outputs[i].expander_bit;
-        }
+        const bool on = enabled & (1u << i);
+        mask |= power_outputs[i].mask;
+        value |= on ? power_outputs[i].on : power_outputs[i].off;
+        up_ports_power |= on && power_outputs[i].up_ports_power;
+    }
+    // The rail before the switches on it, and after them when it goes
+    if(up_ports_power) {
+        power_output_take_up_ports_power(instance);
     }
     if(!furi_bsp_expander_main_modify_output(mask, value)) {
         FURI_LOG_E(TAG, "Failed to restore the outputs");
+    }
+    if(!up_ports_power) {
+        power_output_let_go_up_ports_power(instance);
     }
 }
 
@@ -420,14 +446,29 @@ static bool power_output_set_enabled_impl(Power* instance, const PowerOutputSwit
         FURI_LOG_W(TAG, "The host drives the expander: %s not switched", power_outputs[output_switch->output].key);
         return false;
     }
-    const uint16_t expander_bit = power_outputs[output_switch->output].expander_bit;
-    if(expander_bit && !furi_bsp_expander_main_modify_output(expander_bit, output_switch->enabled ? expander_bit : 0)) {
+    const bool up_ports_power = power_outputs[output_switch->output].up_ports_power;
+    const bool took = up_ports_power && output_switch->enabled && !instance->up_ports_power_held;
+    if(took) {
+        power_output_take_up_ports_power(instance);
+    }
+    // Not kept on while it goes off: its power good drop is no fault
+    const uint32_t bit = 1u << output_switch->output;
+    const uint32_t kept = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
+    __atomic_store_n(&instance->outputs_enabled, kept & ~bit, __ATOMIC_RELAXED);
+    const uint16_t mask = power_outputs[output_switch->output].mask;
+    const uint16_t value = output_switch->enabled ? power_outputs[output_switch->output].on : power_outputs[output_switch->output].off;
+    if(!furi_bsp_expander_main_modify_output(mask, value)) {
         FURI_LOG_E(TAG, "Failed to switch %s", power_outputs[output_switch->output].key);
+        __atomic_store_n(&instance->outputs_enabled, kept, __ATOMIC_RELAXED);
+        if(took) {
+            power_output_let_go_up_ports_power(instance);
+        }
         return false;
     }
-    const uint32_t bit = 1u << output_switch->output;
-    const uint32_t enabled = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
-    __atomic_store_n(&instance->outputs_enabled, output_switch->enabled ? enabled | bit : enabled & ~bit, __ATOMIC_RELAXED);
+    if(up_ports_power && !output_switch->enabled) {
+        power_output_let_go_up_ports_power(instance);
+    }
+    __atomic_store_n(&instance->outputs_enabled, output_switch->enabled ? kept | bit : kept & ~bit, __ATOMIC_RELAXED);
     if(furi_hal_nvm_set_bool(power_outputs[output_switch->output].key, output_switch->enabled) != FuriHalNvmStorageOK) {
         FURI_LOG_E(TAG, "Failed to keep %s", power_outputs[output_switch->output].key);
     }
@@ -439,11 +480,17 @@ static bool power_output_restore_impl(Power* instance) {
     return true;
 }
 
+static bool power_output_hand_over_impl(Power* instance) {
+    power_output_let_go_up_ports_power(instance);
+    return true;
+}
+
 API_WRAPPER(power_off_impl, bool, Power*);
 API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
 API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
 API_WRAPPER_PARAM(power_output_set_enabled_impl, bool, Power*, const PowerOutputSwitch*);
 API_WRAPPER(power_output_restore_impl, bool, Power*);
+API_WRAPPER(power_output_hand_over_impl, bool, Power*);
 
 // End of API wrappers
 
@@ -487,14 +534,22 @@ static void power_gpio_3v3_fault_callback(void* context) {
     FURI_LOG_W(TAG, "GPIO 3.3V fault");
 }
 
-static void power_type_a_up_power_bad_callback(void* context) {
-    UNUSED(context);
-    FURI_LOG_W(TAG, "USB-A 5V switch: power not good");
+// Power good drops with the switch, so only an output kept on reports it
+static bool power_up_ports_kept_on(Power* instance) {
+    return __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED) & (1u << PowerOutputUpPorts);
 }
 
+static void power_type_a_up_power_bad_callback(void* context) {
+    if(power_up_ports_kept_on(context)) {
+        FURI_LOG_W(TAG, "USB-A 5V switch: power not good");
+    }
+}
+
+// USB-C2's switch is on only with a sink: a sink unplugged drops it too
 static void power_type_c_up_power_bad_callback(void* context) {
-    UNUSED(context);
-    FURI_LOG_W(TAG, "USB-C2 5V switch: power not good");
+    if(power_up_ports_kept_on(context)) {
+        FURI_LOG_I(TAG, "USB-C2 5V switch off: the sink left, or a fault");
+    }
 }
 
 static void power_send_message(Power* instance, const PowerMessage* message) {
@@ -1109,6 +1164,13 @@ void power_output_restore(Power* instance) {
     furi_check(instance);
     bool result;
     POWER_API_CALL(0, power_output_restore_impl, instance, result);
+    UNUSED(result);
+}
+
+void power_output_hand_over(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_output_hand_over_impl, instance, result);
     UNUSED(result);
 }
 

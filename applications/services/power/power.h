@@ -16,7 +16,7 @@ typedef struct Power Power;
 typedef enum {
     PowerOutputGpio5v0,
     PowerOutputGpio3v3,
-    PowerOutputUpPorts, /**< USB-A and USB-C2 5V: kept only, not switched yet */
+    PowerOutputUpPorts, /**< USB-A and USB-C2 5V */
     PowerOutputCount,
 } PowerOutput;
 
@@ -131,6 +131,10 @@ bool power_output_is_enabled(Power* instance, PowerOutput output);
 /** Apply the kept outputs. Only with the host off: the host calls it at boot
  * and after its power cut, which resets the expander. */
 void power_output_restore(Power* instance);
+
+/** The host takes the expander: let go of the up ports rail the outputs hold.
+ * The host calls it before each expander reset; restore takes the rail again. */
+void power_output_hand_over(Power* instance);
 
 /** False when the charger did not answer */
 bool power_get_charge_state(Power* instance, PowerChargeState* state);

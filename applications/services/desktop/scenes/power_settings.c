@@ -21,7 +21,7 @@ static const struct {
     const char* help; // Or NULL
     PowerOutput output;
 } output_items[] = {
-    {"TBD USB-A & USB-C2 5V", "TBD Energy usage will be higher\nwhen USB-A & USB-C2\npower is ON", PowerOutputUpPorts},
+    {"USB-A & USB-C2 5V", "Energy usage will be higher when\nUSB-A & USB-C2 power is ON", PowerOutputUpPorts},
     {"GPIO 5V", NULL, PowerOutputGpio5v0},
     {"GPIO 3.3V", NULL, PowerOutputGpio3v3},
 };

@@ -146,6 +146,7 @@ static void host_reset_pd_and_charger(Host* instance) {
 static void host_power_cut(Host* instance) {
     host_reset_pd_and_charger(instance);
 
+    power_output_hand_over(instance->power);
     furi_bsp_linux_reset();
     // What the host reported is gone with its power, so a stale state does not
     // read as part of the next boot: Unknown until it reports again
@@ -166,6 +167,7 @@ static bool host_is_powered(void) {
 
 static void host_power_on_internal(Host* instance) {
     if(!host_is_powered()) {
+        power_output_hand_over(instance->power);
         furi_bsp_linux_reset();
         furi_bsp_linux_start();
         host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
