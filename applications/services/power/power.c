@@ -10,6 +10,10 @@
 #include <drivers/bq2579x/bq2579x.h>
 #include <drivers/bq28z620/bq28z620.h>
 #include <furi_bsp.h>
+#include <furi_hal_nvm.h>
+#include <settings/settings.h>
+#include <input/input.h>
+#include <input_touch/input_touch.h>
 
 #define TAG "Power"
 
@@ -21,7 +25,8 @@
 
 typedef enum {
     PowerEventTypeIsr = (1 << 0),
-    PowerEventTypeAll = (PowerEventTypeIsr),
+    PowerEventTypeActivity = (1 << 1), // A key press or a touch
+    PowerEventTypeAll = (PowerEventTypeIsr | PowerEventTypeActivity),
 } PowerEventType;
 
 struct Power {
@@ -35,6 +40,48 @@ struct Power {
     FuriEventLoopTimer* otg_watchdog_timer;
     volatile bool otg_enabled;
     FuriCallbackWithContext otg_overcurrent;
+
+    // Auto power off: the power thread writes, others read the time and the deadline
+    FuriEventLoopTimer* auto_off_timer;
+    uint32_t auto_off_time_s; // 0: never
+    bool auto_off_held;
+    uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
+    uint32_t auto_off_expiry; // The deadline without its mark, power thread only
+
+    bool battery_charge_known;
+    uint8_t battery_charge;
+
+    uint32_t outputs_enabled; // Bits of PowerOutput
+    bool up_ports_power_held; // Power thread only
+    bool outputs_handed_over;
+    FuriEventLoopTimer* outputs_check_timer;
+};
+
+// A margin over the switches' soft start, not measured
+#define POWER_OUTPUT_SETTLE_MS 50
+
+static const struct {
+    const char* key;
+    uint16_t mask;
+    uint16_t on;
+    uint16_t off;
+    bool up_ports_power;
+    InputExpMain fault; // Low on a fault
+    const char* fault_log;
+} power_outputs[PowerOutputCount] = {
+    [PowerOutputGpio5v0] = {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En, OutputExpMainGpio5v0En, 0, false, InputExpMainGpio5v0Flt, "GPIO 5V fault"},
+    [PowerOutputGpio3v3] = {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En, OutputExpMainGpio3v3En, 0, false, InputExpMainGpio3v3Flt, "GPIO 3.3V fault"},
+    // USB-C2's switch turns on when nMUX_EN is low and the mux sees a sink, so only USB-A's power good tells a fault
+    [PowerOutputUpPorts] =
+        {
+            SETTINGS_POWER_UP_PORTS,
+            OutputExpMainTypeAUpSwEn | OutputExpMainNMuxEn,
+            OutputExpMainTypeAUpSwEn,
+            OutputExpMainNMuxEn,
+            true,
+            InputExpMainTypeAUpSwPg,
+            "USB-A 5V switch: power not good",
+        },
 };
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
@@ -305,6 +352,182 @@ API_WRAPPER_PARAM(bq28z620_get_charging_voltage, Bq28z620Status, Bq28z620*, floa
 API_WRAPPER_PARAM(bq28z620_get_charging_current, Bq28z620Status, Bq28z620*, int16_t*);
 API_WRAPPER_PARAM(bq28z620_get_design_capacity, Bq28z620Status, Bq28z620*, uint16_t*);
 
+#define POWER_AUTO_OFF_TIME_DEFAULT_S (60 * 60)
+#define POWER_AUTO_OFF_TIME_MAX_S     (60 * 60) // The longest the settings offer
+
+static void power_auto_off_restart(Power* instance) {
+    uint32_t deadline = 0;
+    if(instance->auto_off_time_s && !instance->auto_off_held) {
+        const uint32_t timeout = furi_ms_to_ticks(instance->auto_off_time_s * 1000);
+        furi_event_loop_timer_start(instance->auto_off_timer, timeout);
+        instance->auto_off_expiry = furi_get_tick() + timeout;
+        // 0 means not counting down
+        deadline = instance->auto_off_expiry | 1;
+    } else {
+        furi_event_loop_timer_stop(instance->auto_off_timer);
+    }
+    __atomic_store_n(&instance->auto_off_deadline, deadline, __ATOMIC_RELAXED);
+}
+
+static bool power_off_impl(Power* instance) {
+    if(!instance->bq2579x_header) {
+        FURI_LOG_E(TAG, "No charger: cannot power off");
+        return false;
+    }
+    return bq2579x_set_power_switch(instance->bq2579x_header, Bq2579xPowerShipMode) == Bq2579xStatusOk;
+}
+
+static void power_auto_off_timer_callback(void* context) {
+    Power* instance = context;
+    // A restart queued in the same event loop pass does not stop this expiry
+    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
+        return;
+    }
+    FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
+    power_off_impl(instance);
+    // Still up on external power: no countdown until the next activity
+    __atomic_store_n(&instance->auto_off_deadline, 0, __ATOMIC_RELAXED);
+}
+
+static bool power_auto_off_set_time_impl(Power* instance, uint32_t time_s) {
+    instance->auto_off_time_s = MIN(time_s, POWER_AUTO_OFF_TIME_MAX_S);
+    if(furi_hal_nvm_set_uint32(SETTINGS_POWER_AUTO_OFF_TIME, instance->auto_off_time_s) != FuriHalNvmStorageOK) {
+        FURI_LOG_E(TAG, "Failed to save %s: lost on reset", SETTINGS_POWER_AUTO_OFF_TIME);
+    }
+    power_auto_off_restart(instance);
+    return true;
+}
+
+static bool power_auto_off_hold_impl(Power* instance, bool hold) {
+    if(instance->auto_off_held != hold) {
+        instance->auto_off_held = hold;
+        power_auto_off_restart(instance);
+    }
+    return true;
+}
+
+// Any thread: custom events coalesce
+static void power_auto_off_input_callback(const void* value, void* context) {
+    UNUSED(value);
+    Power* instance = context;
+    furi_event_loop_set_custom_event(instance->event_loop, PowerEventTypeActivity);
+}
+
+static bool power_output_take_up_ports_power(Power* instance) {
+    if(!instance->up_ports_power_held) {
+        if(!furi_bsp_expander_up_ports_power_acquire()) {
+            FURI_LOG_E(TAG, "Failed to switch the up ports rail on");
+            return false;
+        }
+        instance->up_ports_power_held = true;
+    }
+    return true;
+}
+
+static void power_output_let_go_up_ports_power(Power* instance) {
+    if(instance->up_ports_power_held) {
+        furi_bsp_expander_up_ports_power_release();
+        instance->up_ports_power_held = false;
+    }
+}
+
+// A fault line already low when the switch goes on gives no edge: its level is checked once settled
+static void power_output_check_later(Power* instance) {
+    furi_event_loop_timer_start(instance->outputs_check_timer, furi_ms_to_ticks(POWER_OUTPUT_SETTLE_MS));
+}
+
+static void power_output_apply(Power* instance) {
+    const uint32_t enabled = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
+    bool up_ports_power = false;
+    for(size_t i = 0; i < PowerOutputCount; i++) {
+        up_ports_power |= (enabled & (1u << i)) && power_outputs[i].up_ports_power;
+    }
+    // The switches are fed from the rail: it goes on first and off last
+    if(up_ports_power && !power_output_take_up_ports_power(instance)) {
+        up_ports_power = false;
+    }
+    uint16_t mask = 0;
+    uint16_t value = 0;
+    for(size_t i = 0; i < PowerOutputCount; i++) {
+        const bool on = (enabled & (1u << i)) && (up_ports_power || !power_outputs[i].up_ports_power);
+        mask |= power_outputs[i].mask;
+        value |= on ? power_outputs[i].on : power_outputs[i].off;
+    }
+    if(!furi_bsp_expander_main_modify_output(mask, value)) {
+        FURI_LOG_E(TAG, "Failed to restore the outputs");
+    }
+    if(!up_ports_power) {
+        power_output_let_go_up_ports_power(instance);
+    }
+    power_output_check_later(instance);
+}
+
+typedef struct {
+    PowerOutput output;
+    bool enabled;
+} PowerOutputSwitch;
+
+// Switched before kept: a failed switch is not kept
+static bool power_output_set_enabled_impl(Power* instance, const PowerOutputSwitch* output_switch) {
+    const PowerOutput output = output_switch->output;
+    if(furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainMcu) {
+        FURI_LOG_W(TAG, "The host drives the expander: %s not switched", power_outputs[output].key);
+        return false;
+    }
+    const bool up_ports_power = power_outputs[output].up_ports_power;
+    const bool took = up_ports_power && output_switch->enabled && !instance->up_ports_power_held;
+    if(took && !power_output_take_up_ports_power(instance)) {
+        return false;
+    }
+    // Kept on before it goes on and off before it goes off: the callbacks then
+    // report a fault at switch on, and not the lines dropping with the switch
+    const uint32_t bit = 1u << output;
+    const uint32_t kept = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
+    __atomic_store_n(&instance->outputs_enabled, output_switch->enabled ? kept | bit : kept & ~bit, __ATOMIC_RELAXED);
+    const uint16_t value = output_switch->enabled ? power_outputs[output].on : power_outputs[output].off;
+    if(!furi_bsp_expander_main_modify_output(power_outputs[output].mask, value)) {
+        FURI_LOG_E(TAG, "Failed to switch %s", power_outputs[output].key);
+        __atomic_store_n(&instance->outputs_enabled, kept, __ATOMIC_RELAXED);
+        if(took) {
+            power_output_let_go_up_ports_power(instance);
+        }
+        return false;
+    }
+    if(up_ports_power && !output_switch->enabled) {
+        power_output_let_go_up_ports_power(instance);
+    }
+    if(output_switch->enabled) {
+        power_output_check_later(instance);
+    }
+    if(furi_hal_nvm_set_bool(power_outputs[output].key, output_switch->enabled) != FuriHalNvmStorageOK) {
+        FURI_LOG_E(TAG, "Failed to keep %s", power_outputs[output].key);
+    }
+    return true;
+}
+
+static bool power_output_restore_impl(Power* instance) {
+    if(furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainMcu) {
+        FURI_LOG_W(TAG, "The host drives the expander: outputs not restored");
+        return false;
+    }
+    __atomic_store_n(&instance->outputs_handed_over, false, __ATOMIC_RELAXED);
+    power_output_apply(instance);
+    return true;
+}
+
+static bool power_output_hand_over_impl(Power* instance) {
+    __atomic_store_n(&instance->outputs_handed_over, true, __ATOMIC_RELAXED);
+    power_output_let_go_up_ports_power(instance);
+    return true;
+}
+
+API_WRAPPER(power_off_impl, bool, Power*);
+API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
+API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
+API_WRAPPER_PARAM(power_output_set_enabled_impl, bool, Power*, const PowerOutputSwitch*);
+API_WRAPPER(power_output_restore_impl, bool, Power*);
+API_WRAPPER(power_output_hand_over_impl, bool, Power*);
+
 // End of API wrappers
 
 static void power_message_queue_callback(FuriEventLoopObject* object, void* context) {
@@ -330,6 +553,51 @@ static void power_custom_event_callback(uint32_t events, void* context) {
     Power* instance = (Power*)context;
 
     if(events & PowerEventTypeIsr) {
+    }
+    if(events & PowerEventTypeActivity) {
+        power_auto_off_restart(instance);
+    }
+}
+
+static bool power_output_kept_on(Power* instance, PowerOutput output) {
+    return !__atomic_load_n(&instance->outputs_handed_over, __ATOMIC_RELAXED) &&
+           (__atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED) & (1u << output));
+}
+
+static void power_output_report(Power* instance, PowerOutput output) {
+    if(power_output_kept_on(instance, output)) {
+        FURI_LOG_W(TAG, "%s", power_outputs[output].fault_log);
+    }
+}
+
+// Run on the expander's thread, only while the MCU drives the expander. A switch
+// going off drops its fault and power good lines too, so only one kept on reports.
+static void power_gpio_5v0_fault_callback(void* context) {
+    power_output_report(context, PowerOutputGpio5v0);
+}
+
+static void power_gpio_3v3_fault_callback(void* context) {
+    power_output_report(context, PowerOutputGpio3v3);
+}
+
+static void power_type_a_up_power_bad_callback(void* context) {
+    power_output_report(context, PowerOutputUpPorts);
+}
+
+// USB-C2's switch is on only with a sink: a sink unplugged drops it too
+static void power_type_c_up_power_bad_callback(void* context) {
+    if(power_output_kept_on(context, PowerOutputUpPorts)) {
+        FURI_LOG_I(TAG, "USB-C2 5V switch off: the sink left, or a fault");
+    }
+}
+
+static void power_outputs_check_timer_callback(void* context) {
+    Power* instance = context;
+    const InputExpMain low = furi_bsp_expander_main_get_low_inputs();
+    for(size_t i = 0; i < PowerOutputCount; i++) {
+        if(low & power_outputs[i].fault) {
+            power_output_report(instance, i);
+        }
     }
 }
 
@@ -364,7 +632,8 @@ static Power* power_alloc(void) {
     }
 
     // init ina219
-    instance->ina219_header = ina219_init(&furi_hal_i2c_handle_main, INA219_ADDRESS, FURI_POWER_CONFIG_INA_SHUNT_RESISTOR_OHMS, FURI_POWER_CONFIG_INA_BUS_CURRENT_MAX);
+    instance->ina219_header =
+        ina219_init(&furi_hal_i2c_handle_main, INA219_ADDRESS, FURI_POWER_CONFIG_INA_SHUNT_RESISTOR_OHMS, FURI_POWER_CONFIG_INA_BUS_CURRENT_MAX);
     if(instance->ina219_header) {
         instance->devices |= PowerDeviceIna219;
     } else {
@@ -379,11 +648,46 @@ static Power* power_alloc(void) {
         FURI_LOG_E(TAG, "Failed to initialize BQ28Z620");
     }
 
+    instance->outputs_enabled = 0;
+    // Until the host leaves itself off and restores them
+    instance->outputs_handed_over = true;
+    for(size_t i = 0; i < PowerOutputCount; i++) {
+        bool enabled = false;
+        if(furi_hal_nvm_get_bool(power_outputs[i].key, &enabled) == FuriHalNvmStorageOK && enabled) {
+            instance->outputs_enabled |= 1u << i;
+        }
+    }
+    furi_bsp_expander_main_attach_gpio_5v0_flt_callback(power_gpio_5v0_fault_callback, instance);
+    furi_bsp_expander_main_attach_gpio_3v3_flt_callback(power_gpio_3v3_fault_callback, instance);
+    furi_bsp_expander_main_attach_type_a_up_sw_pg_callback(power_type_a_up_power_bad_callback, instance);
+    furi_bsp_expander_main_attach_type_c_up_sw_pg_callback(power_type_c_up_power_bad_callback, instance);
+
     furi_event_loop_subscribe_message_queue(instance->event_loop, instance->message_queue, FuriEventLoopEventIn, power_message_queue_callback, instance);
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
 
+    // Only while the host is off: its own transactions share the bus
+    if(instance->bq28z620_header && furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu) {
+        uint8_t charge = 0;
+        if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
+            instance->battery_charge = MIN(charge, 100);
+            instance->battery_charge_known = true;
+        }
+    }
+
+    instance->outputs_check_timer = furi_event_loop_timer_alloc(instance->event_loop, power_outputs_check_timer_callback, FuriEventLoopTimerTypeOnce, instance);
+    instance->auto_off_timer = furi_event_loop_timer_alloc(instance->event_loop, power_auto_off_timer_callback, FuriEventLoopTimerTypeOnce, instance);
+    if(furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &instance->auto_off_time_s) != FuriHalNvmStorageOK ||
+       instance->auto_off_time_s > POWER_AUTO_OFF_TIME_MAX_S) {
+        instance->auto_off_time_s = POWER_AUTO_OFF_TIME_DEFAULT_S;
+    }
+    power_auto_off_restart(instance);
+
     instance->event_pubsub = furi_pubsub_alloc();
     furi_record_create(RECORD_POWER, instance);
+
+    // After our record: the input services do not wait for it
+    furi_pubsub_subscribe(furi_record_open(RECORD_INPUT_EVENTS), power_auto_off_input_callback, instance);
+    furi_pubsub_subscribe(furi_record_open(RECORD_INPUT_TOUCH_EVENTS), power_auto_off_input_callback, instance);
 
     return instance;
 }
@@ -410,6 +714,7 @@ FuriPubSub* power_get_pubsub(Power* power) {
     return power->event_pubsub;
 }
 
+// A missing device breaks out before res is written: callers initialise it to an error
 #define POWER_API_CALL_PARAM(dev, fn, ctx, par, res)                             \
     do {                                                                         \
         if(0) {                                                                  \
@@ -490,161 +795,161 @@ float_t power_ina219_get_shunt_voltage_mv(Power* instance) {
 
 bool power_bq2579x_reset_config(Power* instance) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL(PowerDeviceBq2579x, power_bq2579x_reset_and_load_config, instance, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_set_power_switch(Power* instance, Bq2579xPowerSwitch power_switch) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_set_power_switch, instance->bq2579x_header, power_switch, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_ibus_ma(Power* instance, int16_t* ibus) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_ibus_ma, instance->bq2579x_header, ibus, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_ibat_ma(Power* instance, int16_t* ibat) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_ibat_ma, instance->bq2579x_header, ibat, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_vbus_mv(Power* instance, uint16_t* vbus) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_vbus_mv, instance->bq2579x_header, vbus, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_vbat_mv(Power* instance, uint16_t* vbat) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_vbat_mv, instance->bq2579x_header, vbat, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_vsys_mv(Power* instance, uint16_t* vsys) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_vsys_mv, instance->bq2579x_header, vsys, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_charger_temperature(Power* instance, float* temperature) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_charger_temperature, instance->bq2579x_header, temperature, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_temperature_battery_celsius(Power* instance, float* temperature) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_temperature_battery_celsius, instance->bq2579x_header, temperature, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_input_current_limit_ma(Power* instance, uint16_t* input_current_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_input_current_limit_ma, instance->bq2579x_header, input_current_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_set_input_current_limit_ma(Power* instance, uint16_t input_current_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_set_input_current_limit_ma, instance->bq2579x_header, input_current_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_charge_voltage_limit_ma(Power* instance, uint16_t* charge_voltage_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_charge_voltage_limit_ma, instance->bq2579x_header, charge_voltage_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_set_charge_voltage_limit_ma(Power* instance, uint16_t charge_voltage_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_set_charge_voltage_limit_ma, instance->bq2579x_header, charge_voltage_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_charge_current_limit_ma(Power* instance, uint16_t* charge_current_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_charge_current_limit_ma, instance->bq2579x_header, charge_current_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_set_charge_current_limit_ma(Power* instance, uint16_t charge_current_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_set_charge_current_limit_ma, instance->bq2579x_header, charge_current_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_charge_enable(Power* instance, bool enable) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_charge_enable, instance->bq2579x_header, enable, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_charge_is_enabled(Power* instance, bool* enabled) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_charge_is_enabled, instance->bq2579x_header, enabled, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_charger_status(Power* instance, Bq2579xChargerStatusReg* status) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_charger_status, instance->bq2579x_header, status, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_charger_fault(Power* instance, Bq2579xFaultStatusReg* fault) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_charger_fault, instance->bq2579x_header, fault, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_get_charger_irq_flags(Power* instance, Bq2579xChargerFlagReg* irq_flags) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_charger_irq_flags, instance->bq2579x_header, irq_flags, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_adc_enable(Power* instance, bool enable) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_adc_enable, instance->bq2579x_header, enable, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_watchdog_reset(Power* instance) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL(PowerDeviceBq2579x, bq2579x_watchdog_reset, instance->bq2579x_header, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_set_otg_params(Power* instance, uint16_t voltage_mv, uint16_t current_ma) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     PowerBq2579xOtgParams params = {.voltage_mv = voltage_mv, .current_ma = current_ma};
     PowerBq2579xOtgParams* params_ptr = &params;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, power_bq2579x_set_otg_params_internal, instance, params_ptr, result);
@@ -653,7 +958,7 @@ bool power_bq2579x_set_otg_params(Power* instance, uint16_t voltage_mv, uint16_t
 
 bool power_bq2579x_otg_enable(Power* instance, bool enable) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, power_bq2579x_otg_enable_internal, instance, enable, result);
     return result == Bq2579xStatusOk;
 }
@@ -668,14 +973,14 @@ void power_bq2579x_set_otg_overcurrent_callback(Power* instance, FuriCallback ca
 
 bool power_bq2579x_get_ico_current_limit_ma(Power* instance, uint16_t* ico_current_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_ico_current_limit_ma, instance->bq2579x_header, ico_current_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_usb_is_connected(Power* instance, bool* usb_connected) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, power_bq2579x_is_usb_connected, instance, usb_connected, result);
     return result == Bq2579xStatusOk;
 }
@@ -684,161 +989,261 @@ bool power_bq2579x_usb_is_connected(Power* instance, bool* usb_connected) {
 
 bool power_bq28z620_get_control_status(Power* instance, Bq28z620StdCmdControlStatusRegBits* control_status) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_control_status, instance->bq28z620_header, control_status, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_time_to_empty(Power* instance, uint16_t* time_to_empty) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_time_to_empty, instance->bq28z620_header, time_to_empty, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_temperature(Power* instance, float* temperature) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_temperature, instance->bq28z620_header, temperature, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_voltage(Power* instance, float* voltage) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_voltage, instance->bq28z620_header, voltage, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_battery_status(Power* instance, Bq28z620StdCmdBatteryStatusRegBits* battery_status) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_battery_status, instance->bq28z620_header, battery_status, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_current(Power* instance, int16_t* current) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_current, instance->bq28z620_header, current, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_remaining_capacity(Power* instance, uint16_t* remaining_capacity) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_remaining_capacity, instance->bq28z620_header, remaining_capacity, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_full_charge_capacity(Power* instance, uint16_t* full_charge_capacity) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_full_charge_capacity, instance->bq28z620_header, full_charge_capacity, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_average_current(Power* instance, int16_t* average_current) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_average_current, instance->bq28z620_header, average_current, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_average_time_to_empty(Power* instance, uint16_t* average_time_to_empty) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_average_time_to_empty, instance->bq28z620_header, average_time_to_empty, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_average_time_to_full(Power* instance, uint16_t* average_time_to_full) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_average_time_to_full, instance->bq28z620_header, average_time_to_full, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_standby_current(Power* instance, int16_t* standby_current) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_standby_current, instance->bq28z620_header, standby_current, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_standby_time_to_empty(Power* instance, uint16_t* standby_time_to_empty) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_standby_time_to_empty, instance->bq28z620_header, standby_time_to_empty, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_max_load_current(Power* instance, int16_t* max_load_current) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_max_load_current, instance->bq28z620_header, max_load_current, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_max_load_time_to_empty(Power* instance, uint16_t* max_load_time_to_empty) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_max_load_time_to_empty, instance->bq28z620_header, max_load_time_to_empty, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_average_power(Power* instance, int16_t* average_power) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_average_power, instance->bq28z620_header, average_power, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_internal_temperature(Power* instance, float* internal_temperature) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_internal_temperature, instance->bq28z620_header, internal_temperature, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_cycle_count(Power* instance, uint16_t* cycle_count) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_cycle_count, instance->bq28z620_header, cycle_count, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_relative_state_of_charge(Power* instance, uint8_t* relative_state_of_charge) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_relative_state_of_charge, instance->bq28z620_header, relative_state_of_charge, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_state_of_health(Power* instance, uint8_t* state_of_health) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_state_of_health, instance->bq28z620_header, state_of_health, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_charging_voltage(Power* instance, float* charging_voltage) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_charging_voltage, instance->bq28z620_header, charging_voltage, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_charging_current(Power* instance, int16_t* charging_current) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_charging_current, instance->bq28z620_header, charging_current, result);
     return result == Bq28z620StatusOk;
 }
 
 bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capacity) {
     furi_check(instance);
-    Bq28z620Status result;
+    Bq28z620Status result = Bq28z620StatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_design_capacity, instance->bq28z620_header, design_capacity, result);
     return result == Bq28z620StatusOk;
+}
+
+void power_auto_off_set_time(Power* instance, uint32_t time_s) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL_PARAM(0, power_auto_off_set_time_impl, instance, time_s, result);
+    UNUSED(result);
+}
+
+uint32_t power_auto_off_get_time(Power* instance) {
+    furi_check(instance);
+    return __atomic_load_n(&instance->auto_off_time_s, __ATOMIC_RELAXED);
+}
+
+void power_auto_off_hold(Power* instance, bool hold) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL_PARAM(0, power_auto_off_hold_impl, instance, hold, result);
+    UNUSED(result);
+}
+
+bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s) {
+    furi_check(instance);
+    furi_check(remaining_s);
+    const uint32_t deadline = __atomic_load_n(&instance->auto_off_deadline, __ATOMIC_RELAXED);
+    if(!deadline) {
+        return false;
+    }
+    const int32_t left = (int32_t)(deadline - furi_get_tick());
+    // Rounded up: it reads the full time right after a key press
+    *remaining_s = left > 0 ? ((uint64_t)left * 1000 / furi_kernel_get_tick_frequency() + 999) / 1000 : 0;
+    return true;
+}
+
+bool power_get_battery_charge(Power* instance, uint8_t* percent) {
+    furi_check(instance);
+    furi_check(percent);
+    // Both written before the record exists, never after
+    if(instance->battery_charge_known) {
+        *percent = instance->battery_charge;
+    }
+    return instance->battery_charge_known;
+}
+
+bool power_off(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_off_impl, instance, result);
+    return result;
+}
+
+bool power_output_set_enabled(Power* instance, PowerOutput output, bool enabled) {
+    furi_check(instance);
+    furi_check(output < PowerOutputCount);
+    const PowerOutputSwitch output_switch = {.output = output, .enabled = enabled};
+    const PowerOutputSwitch* param = &output_switch;
+    bool result = false;
+    POWER_API_CALL_PARAM(0, power_output_set_enabled_impl, instance, param, result);
+    return result;
+}
+
+bool power_output_is_enabled(Power* instance, PowerOutput output) {
+    furi_check(instance);
+    furi_check(output < PowerOutputCount);
+    return __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED) & (1u << output);
+}
+
+void power_output_restore(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_output_restore_impl, instance, result);
+    UNUSED(result);
+}
+
+void power_output_hand_over(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_output_hand_over_impl, instance, result);
+    UNUSED(result);
+}
+
+bool power_get_charge_state(Power* instance, PowerChargeState* state) {
+    furi_check(instance);
+    furi_check(state);
+    Bq2579xChargerStatusReg status = {0};
+    if(!power_bq2579x_get_charger_status(instance, &status)) {
+        return false;
+    }
+    switch(status.stat1.chg_stat) {
+    case Bq2579xChargerStatus1ChargeNot:
+        *state = PowerChargeStateDischarging;
+        break;
+    case Bq2579xChargerStatus1ChargeTermination:
+        *state = PowerChargeStateCharged;
+        break;
+    default:
+        *state = PowerChargeStateCharging;
+        break;
+    }
+    return true;
 }
