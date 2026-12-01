@@ -39,7 +39,10 @@ struct Canvas {
 typedef struct {
     Canvas* canvas;
     ColorA color;
+    int32_t x, y; // The text's origin, for FontBig2x
 } RenderTextContext;
+
+#define RENDER_FONT_SCALE_2X 2
 
 static U8G2FontRender render_font_renderers[FontMax];
 
@@ -54,6 +57,7 @@ static const void* render_get_font_by_id(Font font_id) {
     case FontBusy9:
         return u8g2_font_busy9_tr;
     case FontBig:
+    case FontBig2x:
         return u8g2_font_born2bsporty2_tn;
     default:
         return u8g2_font_haxrcorp4090_tr;
@@ -94,6 +98,17 @@ static inline void render_set_pixel(Canvas* canvas, int32_t x, int32_t y, ColorA
 static void render_draw_pixel_fg(int32_t x, int32_t y, void* context) {
     RenderTextContext* ctx = context;
     render_set_pixel(ctx->canvas, x, y, ctx->color);
+}
+
+static void render_draw_pixel_fg_2x(int32_t x, int32_t y, void* context) {
+    RenderTextContext* ctx = context;
+    const int32_t x0 = ctx->x + (x - ctx->x) * RENDER_FONT_SCALE_2X;
+    const int32_t y0 = ctx->y + (y - ctx->y) * RENDER_FONT_SCALE_2X;
+    for(int32_t dy = 0; dy < RENDER_FONT_SCALE_2X; dy++) {
+        for(int32_t dx = 0; dx < RENDER_FONT_SCALE_2X; dx++) {
+            render_set_pixel(ctx->canvas, x0 + dx, y0 + dy, ctx->color);
+        }
+    }
 }
 
 static inline void render_draw_hline(Canvas* canvas, int32_t x0, int32_t y, int32_t x1, ColorA color) {
@@ -545,6 +560,8 @@ static void render_text(Canvas* canvas, Clay_BoundingBox* bb, Clay_TextRenderDat
     RenderTextContext ctx = {
         .canvas = canvas,
         .color = render_color(text_data->textColor),
+        .x = bb->x,
+        .y = bb->y,
     };
 
     if(ctx.color.alpha == 0) {
@@ -638,7 +655,7 @@ void canvas_draw_image(Canvas* canvas, int32_t x, int32_t y, const Image* image,
 
     Color* dst = &canvas->data[y0 * canvas->width + x0];
     const uint8_t* mask = image->mask ? image->mask + src_y0 * mono1_stride : NULL;
-    const uint8_t* src = (const uint8_t*)image->data + src_y0 * (gray8 ? image->width : mono1_stride);
+    const uint8_t* src = (const uint8_t*)image->data + src_y0 * image_stride(image);
 
     for(int32_t row = y0; row < y1; row++) {
         if(!mirror_x && alpha == 255) {
@@ -830,6 +847,10 @@ Clay_Dimensions clay_render_measure_text(Clay_StringSlice text, Clay_TextElement
         .width = u8g2_font_render_get_string_width_multiline(font_render, text.chars, text.length),
         .height = u8g2_font_render_get_height(font_render),
     };
+    if(config->fontId == FontBig2x) {
+        dimensions.width *= RENDER_FONT_SCALE_2X;
+        dimensions.height *= RENDER_FONT_SCALE_2X;
+    }
 
     return dimensions;
 }
@@ -837,7 +858,7 @@ Clay_Dimensions clay_render_measure_text(Clay_StringSlice text, Clay_TextElement
 void canvas_init(void) {
     for(int i = 0; i < FontMax; i++) {
         const void* font = render_get_font_by_id(i);
-        render_font_renderers[i] = u8g2_font_render_init(font, render_draw_pixel_fg, NULL);
+        render_font_renderers[i] = u8g2_font_render_init(font, i == FontBig2x ? render_draw_pixel_fg_2x : render_draw_pixel_fg, NULL);
     }
 }
 
