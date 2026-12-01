@@ -35,6 +35,18 @@ static const ConfirmContent mcu_recovery_content = {
     .line_count = COUNT_OF(mcu_recovery_lines),
 };
 
+// Without the white label the boot ROM names its drive so
+static const ConfirmLine mcu_recovery_plain_lines[] = {
+    {.text = "Upload .UF2 firmware to RP2350"},
+    {.text = "Mass Storage Device through USB-C1"},
+};
+
+static const ConfirmContent mcu_recovery_plain_content = {
+    .title = "MCU Recovery",
+    .lines = mcu_recovery_plain_lines,
+    .line_count = COUNT_OF(mcu_recovery_plain_lines),
+};
+
 static const ConfirmLine mcu_rollback_lines[] = {
     {.text = "Restart into the previous"},
     {.text = "MCU firmware"},
@@ -78,7 +90,8 @@ static void system_menu_callback(MenuItem* item, size_t item_id, void* context) 
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterCpuRecoveryMenu, scene);
     } else if(item_id == SystemMenuItemMcuRecovery || item_id == SystemMenuItemMcuRollback) {
         scene_data->confirming = item_id;
-        confirm_set_content(scene_data->confirm, item_id == SystemMenuItemMcuRecovery ? &mcu_recovery_content : &mcu_rollback_content);
+        const ConfirmContent* recovery = furi_hal_otp_usb_white_label_valid() ? &mcu_recovery_content : &mcu_recovery_plain_content;
+        confirm_set_content(scene_data->confirm, item_id == SystemMenuItemMcuRecovery ? recovery : &mcu_rollback_content);
         view_set_enabled(scene_data->confirm_view, true);
     } else if(item_id == SystemMenuItemTesting) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterTestingMenu, scene);
