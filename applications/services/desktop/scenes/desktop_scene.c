@@ -5,6 +5,7 @@
 #include <gui/modules/parallax.h>
 #include <version.h>
 #include <furi_hal_flash.h>
+#include <power/power.h>
 #include "../scene.h"
 #include "../desktop_i.h"
 
@@ -152,11 +153,164 @@ const DesktopHomeTab desktop_home_tab_help = {.index = 1, .label = "Help", .key 
 const DesktopHomeTab desktop_home_tab_power = {.index = 2, .label = "Power", .key = InputKeyPower};
 const DesktopHomeTab desktop_home_tab_settings = {.index = 3, .label = "Settings", .key = InputKey4};
 
+// From the mock
+#define DESKTOP_AUTO_OFF_ICON_X (5 + HOME_SCENE_X)
+#define DESKTOP_AUTO_OFF_ICON_Y 4
+#define DESKTOP_AUTO_OFF_TEXT_X (22 + HOME_SCENE_X)
+#define DESKTOP_AUTO_OFF_TEXT_Y 7
+
+static const Clay_Color COLOR_AUTO_OFF = {0xAA, 0xAA, 0xAA, 0xFF};
+
 typedef struct {
     Desktop* desktop;
     Parallax* scene;
     FuriString* version_text;
+    bool battery_known;
+    uint8_t battery_fill;
+    FuriString* battery_text;
+    // No source yet: hidden while empty
+    FuriString* power_flow_text;
+    bool auto_off_shown;
+    FuriString* auto_off_text;
 } DesktopViewModel;
+
+// From the mock
+#define DESKTOP_BATTERY_X           (212 + HOME_SCENE_X)
+#define DESKTOP_BATTERY_Y           3
+#define DESKTOP_BATTERY_FILL_X      2
+#define DESKTOP_BATTERY_FILL_Y      3
+#define DESKTOP_BATTERY_FILL_WIDTH  34
+#define DESKTOP_BATTERY_FILL_HEIGHT 11
+#define DESKTOP_BATTERY_TEXT_Y      5
+#define DESKTOP_POWER_FLOW_RIGHT    (210 + HOME_SCENE_X)
+#define DESKTOP_POWER_FLOW_Y        8
+
+static void desktop_battery_text(DesktopViewModel* model, Clay_ElementId id, Clay_Color color) {
+    CLAY(
+        id,
+        {
+            .layout =
+                {
+                    .sizing = {.width = CLAY_SIZING_FIXED(desktop_battery_frame.width), .height = CLAY_SIZING_FIXED(desktop_battery_frame.height)},
+                    .childAlignment = {.x = CLAY_ALIGN_X_CENTER},
+                    .padding = {.top = DESKTOP_BATTERY_TEXT_Y},
+                },
+        }) {
+        CLAY_TEXT(clay_helper_string_from(model->battery_text), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = color, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+    }
+}
+
+// A row above or below the fill, a pixel shorter for the rounded corner
+static void desktop_battery_fill_edge(Clay_ElementId id, uint8_t width, float y) {
+    CLAY(
+        id,
+        {
+            .backgroundColor = COLOR_BLACK,
+            .layout = {.sizing = {.width = CLAY_SIZING_FIXED(width - 1), .height = CLAY_SIZING_FIXED(1)}},
+            .floating = {.offset = {DESKTOP_BATTERY_FILL_X + 1, y}, .attachTo = CLAY_ATTACH_TO_PARENT},
+        }){};
+}
+
+static void desktop_battery_layout(DesktopViewModel* model) {
+    CLAY(
+        CLAY_APP_ID("Battery"),
+        {
+            .layout = {.sizing = {.width = CLAY_SIZING_FIXED(desktop_battery_frame.width), .height = CLAY_SIZING_FIXED(desktop_battery_frame.height)}},
+            .floating = {.offset = {DESKTOP_BATTERY_X, DESKTOP_BATTERY_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+            .image = {.imageData = (void*)&desktop_battery_frame},
+        }) {
+        if(model->battery_known) {
+            desktop_battery_text(model, CLAY_APP_ID("BatteryTextBlack"), COLOR_BLACK);
+            if(model->battery_fill > 1) {
+                desktop_battery_fill_edge(CLAY_APP_ID("BatteryFillTop"), model->battery_fill, DESKTOP_BATTERY_FILL_Y - 1);
+                desktop_battery_fill_edge(CLAY_APP_ID("BatteryFillBottom"), model->battery_fill, DESKTOP_BATTERY_FILL_Y + DESKTOP_BATTERY_FILL_HEIGHT);
+            }
+            if(model->battery_fill) {
+                // A white copy of the text over the black one, clipped to the fill
+                CLAY(
+                    CLAY_APP_ID("BatteryFill"),
+                    {
+                        .backgroundColor = COLOR_BLACK,
+                        .layout = {.sizing = {.width = CLAY_SIZING_FIXED(model->battery_fill), .height = CLAY_SIZING_FIXED(DESKTOP_BATTERY_FILL_HEIGHT)}},
+                        .floating = {.offset = {DESKTOP_BATTERY_FILL_X, DESKTOP_BATTERY_FILL_Y}, .attachTo = CLAY_ATTACH_TO_PARENT},
+                        .clip = {.horizontal = true, .vertical = true, .childOffset = {-DESKTOP_BATTERY_FILL_X, -DESKTOP_BATTERY_FILL_Y}},
+                    }) {
+                    desktop_battery_text(model, CLAY_APP_ID("BatteryTextWhite"), COLOR_WHITE);
+                }
+            }
+        }
+    }
+    if(furi_string_size(model->power_flow_text)) {
+        CLAY(
+            CLAY_APP_ID("PowerFlow"),
+            {
+                .floating =
+                    {
+                        .offset = {DESKTOP_POWER_FLOW_RIGHT, DESKTOP_POWER_FLOW_Y},
+                        .attachPoints = {.element = CLAY_ATTACH_POINT_RIGHT_TOP, .parent = CLAY_ATTACH_POINT_LEFT_TOP},
+                        .attachTo = CLAY_ATTACH_TO_ROOT,
+                    },
+            }) {
+            CLAY_TEXT(
+                clay_helper_string_from(model->power_flow_text),
+                CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+        }
+    }
+}
+
+static void desktop_auto_off_layout(DesktopViewModel* model) {
+    if(!model->auto_off_shown) {
+        return;
+    }
+    CLAY(
+        CLAY_APP_ID("AutoOffIcon"),
+        {
+            .layout = {.sizing = {.width = CLAY_SIZING_FIXED(desktop_auto_off_icon.width), .height = CLAY_SIZING_FIXED(desktop_auto_off_icon.height)}},
+            .floating = {.offset = {DESKTOP_AUTO_OFF_ICON_X, DESKTOP_AUTO_OFF_ICON_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
+            .image = {.imageData = (void*)&desktop_auto_off_icon},
+        }){};
+    CLAY(CLAY_APP_ID("AutoOffText"), {.floating = {.offset = {DESKTOP_AUTO_OFF_TEXT_X, DESKTOP_AUTO_OFF_TEXT_Y}, .attachTo = CLAY_ATTACH_TO_ROOT}}) {
+        CLAY_TEXT(
+            clay_helper_string_from(model->auto_off_text),
+            CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_AUTO_OFF, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+    }
+}
+
+static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
+    const uint32_t minutes = (remaining_s + 59) / 60;
+    if(minutes >= 60) {
+        furi_string_printf(text, "Power OFF in %luh", (unsigned long)((minutes + 59) / 60));
+    } else if(remaining_s >= 60) {
+        furi_string_printf(text, "Power OFF in %lum", (unsigned long)minutes);
+    } else {
+        furi_string_printf(text, "Power OFF in %lus", (unsigned long)remaining_s);
+    }
+}
+
+static void desktop_update_auto_off(Scene* scene) {
+    Power* power = furi_record_open(RECORD_POWER);
+    uint32_t remaining_s = 0;
+    const bool shown = power_auto_off_get_remaining(power, &remaining_s);
+    furi_record_close(RECORD_POWER);
+
+    FuriString* text = furi_string_alloc();
+    if(shown) {
+        desktop_format_auto_off(text, remaining_s);
+    }
+    bool changed = false;
+    with_view_model(
+        scene_get_view(scene),
+        DesktopViewModel * model,
+        {
+            changed = model->auto_off_shown != shown || !furi_string_equal(model->auto_off_text, text);
+            if(changed) {
+                furi_string_set(model->auto_off_text, text);
+                model->auto_off_shown = shown;
+            }
+        },
+        changed);
+    furi_string_free(text);
+}
 
 static bool desktop_layout(void* _model) {
     DesktopViewModel* model = _model;
@@ -199,6 +353,9 @@ static bool desktop_layout(void* _model) {
                 clay_helper_string_from(model->version_text),
                 CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_VERSION, .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
+
+        desktop_auto_off_layout(model);
+        desktop_battery_layout(model);
 
         elements_home_tab_element(desktop_home_tab_help.index, desktop_home_tab_help.label, false, false);
         elements_home_tab_element(desktop_home_tab_power.index, desktop_home_tab_power.label, false, false);
@@ -249,6 +406,15 @@ static void desktop_on_alloc(Scene* scene, void* context) {
             const Version* version = version_get();
             model->version_text =
                 furi_string_alloc_printf("[%c] %s %s /%s", slot, version_get_version(version), version_get_githash(version), version_get_gitbranch(version));
+            model->auto_off_text = furi_string_alloc();
+            model->power_flow_text = furi_string_alloc();
+            uint8_t charge = 0;
+            Power* power = furi_record_open(RECORD_POWER);
+            model->battery_known = power_get_battery_charge(power, &charge);
+            furi_record_close(RECORD_POWER);
+            model->battery_text = furi_string_alloc_printf("%u", charge);
+            // Rounded up, as in the mock
+            model->battery_fill = (charge * DESKTOP_BATTERY_FILL_WIDTH + 99) / 100;
         },
         false);
 
@@ -256,9 +422,23 @@ static void desktop_on_alloc(Scene* scene, void* context) {
     view_set_input_callback(view, desktop_input, scene);
 }
 
+static void desktop_on_enter(Scene* scene, void* app) {
+    UNUSED(app);
+    desktop_update_auto_off(scene);
+}
+
+static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
+    UNUSED(data);
+    if(event != DesktopSceneEventTypePowerUpdate) {
+        return false;
+    }
+    desktop_update_auto_off(scene);
+    return true;
+}
+
 const SceneCallbacks scene_desktop_callbacks = {
     .on_alloc = desktop_on_alloc,
-    .on_enter = NULL,
+    .on_enter = desktop_on_enter,
     .on_exit = NULL,
-    .on_event = NULL,
+    .on_event = desktop_on_event,
 };

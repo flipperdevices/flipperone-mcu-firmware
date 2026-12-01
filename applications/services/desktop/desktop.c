@@ -11,7 +11,8 @@
 #define DESKTOP_APP_MESSAGE_QUEUE_SIZE         4
 #define DESKTOP_SCENE_EVENT_MESSAGE_QUEUE_SIZE 16
 
-#define DESKTOP_POWER_UPDATE_PERIOD_MS 5000
+// The auto power off countdown shows seconds in its last minute
+#define DESKTOP_POWER_UPDATE_PERIOD_MS 1000
 
 #define TAG "DesktopSrv"
 
@@ -395,6 +396,19 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     }
 }
 
+// The home screen draws its own top line
+static void desktop_update_header(Desktop* desktop) {
+    const bool shown = !scene_is_active(desktop->main_scene);
+    if(shown == scene_is_active(desktop->header_scene)) {
+        return;
+    }
+    if(shown) {
+        scene_enter(desktop->header_scene, desktop);
+    } else {
+        scene_exit(desktop->header_scene, desktop);
+    }
+}
+
 static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context) {
     furi_check(context);
     Desktop* desktop = context;
@@ -499,6 +513,11 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     }
     }
 
+    desktop_update_header(desktop);
+
+    if(message.event == DesktopSceneEventTypePowerUpdate) {
+        scene_event(desktop->main_scene, message.event, message.data);
+    }
     if(!consumed) {
         consumed = scene_event(desktop->header_scene, message.event, message.data);
     }
@@ -551,8 +570,8 @@ static Desktop* desktop_alloc(void) {
     gui_add_view(desktop->gui, scene_get_view(desktop->debug_menu_scene), GuiViewPriorityApplication - 1);
     gui_add_view(desktop->gui, scene_get_view(desktop->power_menu_scene), GuiViewPriorityPowerMenu);
 
-    scene_enter(desktop->header_scene, desktop);
     scene_enter(desktop->main_scene, desktop);
+    desktop_update_header(desktop);
 
     furi_record_create(RECORD_DESKTOP, desktop);
 
@@ -665,10 +684,4 @@ bool desktop_unregister_app(const char* appid) {
     furi_record_close(RECORD_DESKTOP);
 
     return result;
-}
-
-void desktop_power_off(void) {
-    Power* power_off = furi_record_open(RECORD_POWER);
-    power_bq2579x_set_power_switch(power_off, Bq2579xPowerShipMode);
-    furi_record_close(RECORD_POWER);
 }

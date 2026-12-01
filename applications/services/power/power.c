@@ -10,6 +10,10 @@
 #include <drivers/bq2579x/bq2579x.h>
 #include <drivers/bq28z620/bq28z620.h>
 #include <furi_bsp.h>
+#include <furi_hal_nvm.h>
+#include <settings/settings.h>
+#include <input/input.h>
+#include <input_touch/input_touch.h>
 
 #define TAG "Power"
 
@@ -21,7 +25,8 @@
 
 typedef enum {
     PowerEventTypeIsr = (1 << 0),
-    PowerEventTypeAll = (PowerEventTypeIsr),
+    PowerEventTypeActivity = (1 << 1), // A key press or a touch
+    PowerEventTypeAll = (PowerEventTypeIsr | PowerEventTypeActivity),
 } PowerEventType;
 
 struct Power {
@@ -35,6 +40,16 @@ struct Power {
     FuriEventLoopTimer* otg_watchdog_timer;
     volatile bool otg_enabled;
     FuriCallbackWithContext otg_overcurrent;
+
+    // Auto power off: the power thread writes, others read the time and the deadline
+    FuriEventLoopTimer* auto_off_timer;
+    uint32_t auto_off_time_s; // 0: never
+    bool auto_off_held;
+    uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
+    uint32_t auto_off_expiry; // The deadline without its mark, power thread only
+
+    bool battery_charge_known;
+    uint8_t battery_charge;
 };
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
@@ -305,6 +320,71 @@ API_WRAPPER_PARAM(bq28z620_get_charging_voltage, Bq28z620Status, Bq28z620*, floa
 API_WRAPPER_PARAM(bq28z620_get_charging_current, Bq28z620Status, Bq28z620*, int16_t*);
 API_WRAPPER_PARAM(bq28z620_get_design_capacity, Bq28z620Status, Bq28z620*, uint16_t*);
 
+#define POWER_AUTO_OFF_TIME_DEFAULT_S (60 * 60)
+#define POWER_AUTO_OFF_TIME_MAX_S     (60 * 60) // The longest the settings offer
+
+static void power_auto_off_restart(Power* instance) {
+    uint32_t deadline = 0;
+    if(instance->auto_off_time_s && !instance->auto_off_held) {
+        const uint32_t timeout = furi_ms_to_ticks(instance->auto_off_time_s * 1000);
+        furi_event_loop_timer_start(instance->auto_off_timer, timeout);
+        instance->auto_off_expiry = furi_get_tick() + timeout;
+        // 0 means not counting down
+        deadline = instance->auto_off_expiry | 1;
+    } else {
+        furi_event_loop_timer_stop(instance->auto_off_timer);
+    }
+    __atomic_store_n(&instance->auto_off_deadline, deadline, __ATOMIC_RELAXED);
+}
+
+static bool power_off_impl(Power* instance) {
+    if(!instance->bq2579x_header) {
+        FURI_LOG_E(TAG, "No charger: cannot power off");
+        return false;
+    }
+    return bq2579x_set_power_switch(instance->bq2579x_header, Bq2579xPowerShipMode) == Bq2579xStatusOk;
+}
+
+static void power_auto_off_timer_callback(void* context) {
+    Power* instance = context;
+    // A restart queued in the same event loop pass does not stop this expiry
+    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
+        return;
+    }
+    FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
+    power_off_impl(instance);
+    // Still up on external power: no countdown until the next activity
+    __atomic_store_n(&instance->auto_off_deadline, 0, __ATOMIC_RELAXED);
+}
+
+static bool power_auto_off_set_time_impl(Power* instance, uint32_t time_s) {
+    instance->auto_off_time_s = MIN(time_s, POWER_AUTO_OFF_TIME_MAX_S);
+    if(furi_hal_nvm_set_uint32(SETTINGS_POWER_AUTO_OFF_TIME, instance->auto_off_time_s) != FuriHalNvmStorageOK) {
+        FURI_LOG_E(TAG, "Failed to save %s: lost on reset", SETTINGS_POWER_AUTO_OFF_TIME);
+    }
+    power_auto_off_restart(instance);
+    return true;
+}
+
+static bool power_auto_off_hold_impl(Power* instance, bool hold) {
+    if(instance->auto_off_held != hold) {
+        instance->auto_off_held = hold;
+        power_auto_off_restart(instance);
+    }
+    return true;
+}
+
+// Any thread: custom events coalesce
+static void power_auto_off_input_callback(const void* value, void* context) {
+    UNUSED(value);
+    Power* instance = context;
+    furi_event_loop_set_custom_event(instance->event_loop, PowerEventTypeActivity);
+}
+
+API_WRAPPER(power_off_impl, bool, Power*);
+API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
+API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
+
 // End of API wrappers
 
 static void power_message_queue_callback(FuriEventLoopObject* object, void* context) {
@@ -330,6 +410,9 @@ static void power_custom_event_callback(uint32_t events, void* context) {
     Power* instance = (Power*)context;
 
     if(events & PowerEventTypeIsr) {
+    }
+    if(events & PowerEventTypeActivity) {
+        power_auto_off_restart(instance);
     }
 }
 
@@ -364,7 +447,8 @@ static Power* power_alloc(void) {
     }
 
     // init ina219
-    instance->ina219_header = ina219_init(&furi_hal_i2c_handle_main, INA219_ADDRESS, FURI_POWER_CONFIG_INA_SHUNT_RESISTOR_OHMS, FURI_POWER_CONFIG_INA_BUS_CURRENT_MAX);
+    instance->ina219_header =
+        ina219_init(&furi_hal_i2c_handle_main, INA219_ADDRESS, FURI_POWER_CONFIG_INA_SHUNT_RESISTOR_OHMS, FURI_POWER_CONFIG_INA_BUS_CURRENT_MAX);
     if(instance->ina219_header) {
         instance->devices |= PowerDeviceIna219;
     } else {
@@ -382,8 +466,28 @@ static Power* power_alloc(void) {
     furi_event_loop_subscribe_message_queue(instance->event_loop, instance->message_queue, FuriEventLoopEventIn, power_message_queue_callback, instance);
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
 
+    // Only while the host is off: its own transactions share the bus
+    if(instance->bq28z620_header && furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu) {
+        uint8_t charge = 0;
+        if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
+            instance->battery_charge = MIN(charge, 100);
+            instance->battery_charge_known = true;
+        }
+    }
+
+    instance->auto_off_timer = furi_event_loop_timer_alloc(instance->event_loop, power_auto_off_timer_callback, FuriEventLoopTimerTypeOnce, instance);
+    if(furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &instance->auto_off_time_s) != FuriHalNvmStorageOK ||
+       instance->auto_off_time_s > POWER_AUTO_OFF_TIME_MAX_S) {
+        instance->auto_off_time_s = POWER_AUTO_OFF_TIME_DEFAULT_S;
+    }
+    power_auto_off_restart(instance);
+
     instance->event_pubsub = furi_pubsub_alloc();
     furi_record_create(RECORD_POWER, instance);
+
+    // After our record: the input services do not wait for it
+    furi_pubsub_subscribe(furi_record_open(RECORD_INPUT_EVENTS), power_auto_off_input_callback, instance);
+    furi_pubsub_subscribe(furi_record_open(RECORD_INPUT_TOUCH_EVENTS), power_auto_off_input_callback, instance);
 
     return instance;
 }
@@ -841,4 +945,53 @@ bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capaci
     Bq28z620Status result;
     POWER_API_CALL_PARAM(PowerDeviceBq28z620, bq28z620_get_design_capacity, instance->bq28z620_header, design_capacity, result);
     return result == Bq28z620StatusOk;
+}
+
+void power_auto_off_set_time(Power* instance, uint32_t time_s) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL_PARAM(0, power_auto_off_set_time_impl, instance, time_s, result);
+    UNUSED(result);
+}
+
+uint32_t power_auto_off_get_time(Power* instance) {
+    furi_check(instance);
+    return __atomic_load_n(&instance->auto_off_time_s, __ATOMIC_RELAXED);
+}
+
+void power_auto_off_hold(Power* instance, bool hold) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL_PARAM(0, power_auto_off_hold_impl, instance, hold, result);
+    UNUSED(result);
+}
+
+bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s) {
+    furi_check(instance);
+    furi_check(remaining_s);
+    const uint32_t deadline = __atomic_load_n(&instance->auto_off_deadline, __ATOMIC_RELAXED);
+    if(!deadline) {
+        return false;
+    }
+    const int32_t left = (int32_t)(deadline - furi_get_tick());
+    // Rounded up: it reads the full time right after a key press
+    *remaining_s = left > 0 ? ((uint64_t)left * 1000 / furi_kernel_get_tick_frequency() + 999) / 1000 : 0;
+    return true;
+}
+
+bool power_get_battery_charge(Power* instance, uint8_t* percent) {
+    furi_check(instance);
+    furi_check(percent);
+    // Both written before the record exists, never after
+    if(instance->battery_charge_known) {
+        *percent = instance->battery_charge;
+    }
+    return instance->battery_charge_known;
+}
+
+bool power_off(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_off_impl, instance, result);
+    return result;
 }

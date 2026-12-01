@@ -2,6 +2,7 @@
 #include <gui/gui.h>
 #include <gui/modules/popup_menu.h>
 #include <gui/clay_helper.h>
+#include <power/power.h>
 #include "../scene.h"
 #include "../desktop_i.h"
 
@@ -26,7 +27,9 @@ static void power_menu_item_selected(size_t item_id, void* context) {
         desktop_send_scene_event(desktop, DesktopSceneEventTypeStartCpuApp, desktop);
         desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, desktop);
     } else if(item_id == PowerMenuItemPowerOff) {
-        desktop_power_off();
+        Power* power = furi_record_open(RECORD_POWER);
+        power_off(power);
+        furi_record_close(RECORD_POWER);
     }
 }
 
