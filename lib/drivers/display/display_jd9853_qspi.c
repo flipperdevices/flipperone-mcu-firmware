@@ -408,6 +408,8 @@ static void display_jd9853_qspi_clear(DisplayJd9853QSPI* display) {
 
 static void __isr __not_in_flash_func(display_jd9853_te_callback)(void* ctx) {
     DisplayJd9853QSPI* display = (DisplayJd9853QSPI*)ctx;
+    // No waiting in here: skip this frame while the one before is still going
+    // out, the next TE tries again
     if(dma_channel_is_busy(display->dma_tx_channel) || !(hstx_fifo_hw->stat & HSTX_FIFO_STAT_EMPTY_BITS)) {
         return;
     }

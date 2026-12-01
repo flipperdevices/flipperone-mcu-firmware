@@ -1,3 +1,6 @@
+/** @file
+ * Power service: battery, charger and power meter, auto power off.
+ */
 #pragma once
 #include <furi.h>
 #include <drivers/bq2579x/bq2579x_reg.h>
@@ -8,6 +11,20 @@
 #define RECORD_POWER "power"
 
 typedef struct Power Power;
+
+/** Rails the device feeds out to its ports */
+typedef enum {
+    PowerOutputGpio5v0,
+    PowerOutputGpio3v3,
+    PowerOutputUpPorts, /**< USB-A and USB-C2 5V */
+    PowerOutputCount,
+} PowerOutput;
+
+typedef enum {
+    PowerChargeStateDischarging,
+    PowerChargeStateCharging,
+    PowerChargeStateCharged,
+} PowerChargeState;
 
 typedef enum {
     PowerDeviceIna219 = (1 << 0),
@@ -81,6 +98,46 @@ bool power_bq28z620_get_state_of_health(Power* instance, uint8_t* state_of_healt
 bool power_bq28z620_get_charging_voltage(Power* instance, float* charging_voltage);
 bool power_bq28z620_get_charging_current(Power* instance, int16_t* charging_current);
 bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capacity);
+
+/** Switch the whole device off; false when the charger did not take it.
+ * It stays on while external power keeps the system up. */
+bool power_off(Power* instance);
+
+/** The battery charge in percent, read once when the service started with
+ * the host off; false when it is not known. */
+bool power_get_battery_charge(Power* instance, uint8_t* percent);
+
+/** Power off after time_s without a key press or a touch: 0 never, at most
+ * an hour. Kept in NVM. */
+void power_auto_off_set_time(Power* instance, uint32_t time_s);
+
+uint32_t power_auto_off_get_time(Power* instance);
+
+/** While held the countdown stops, on release it starts over. The host holds
+ * it while it is powered. */
+void power_auto_off_hold(Power* instance, bool hold);
+
+/** Seconds until the auto power off, rounded up; false when not counting down. */
+bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s);
+
+/** Switch an output now and keep it in NVM. Only with the host off: false,
+ * nothing kept, while the host drives the expander or when the switch failed.
+ * A failed NVM write still switches it, until a reset. */
+bool power_output_set_enabled(Power* instance, PowerOutput output, bool enabled);
+
+/** The kept state, not the pin */
+bool power_output_is_enabled(Power* instance, PowerOutput output);
+
+/** Apply the kept outputs after an expander reset; nothing while the host drives
+ * the expander. */
+void power_output_restore(Power* instance);
+
+/** The host takes the expander: let go of the up ports rail the outputs hold.
+ * The host calls it before each expander reset; restore takes the rail again. */
+void power_output_hand_over(Power* instance);
+
+/** False when the charger did not answer */
+bool power_get_charge_state(Power* instance, PowerChargeState* state);
 
 #ifdef __cplusplus
 }

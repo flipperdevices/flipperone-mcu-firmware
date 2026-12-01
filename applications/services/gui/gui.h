@@ -1,3 +1,8 @@
+/**
+ * @file
+ * GUI service: views, input routing, the display and framebuffer consumers.
+ */
+
 #pragma once
 #include <input/input.h>
 #include <input_touch/input_touch.h>
@@ -38,6 +43,13 @@ typedef struct {
 
 void gui_add_framebuffer_callback(Gui* gui, GuiFramebufferCallback callback, void* context);
 void gui_remove_framebuffer_callback(Gui* gui, GuiFramebufferCallback callback, void* context);
+
+/**
+ * Call `callback` once with the frame last drawn to the display, without
+ * redrawing. It runs in the calling thread with the GUI locked, so it must
+ * not call back into the GUI.
+ */
+void gui_read_framebuffer(Gui* gui, GuiFramebufferCallback callback, void* context);
 
 size_t gui_get_width(Gui* gui);
 size_t gui_get_height(Gui* gui);
