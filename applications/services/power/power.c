@@ -69,20 +69,19 @@ static const struct {
     InputExpMain fault; // Low on a fault
     const char* fault_log;
 } power_outputs[PowerOutputCount] = {
-    [PowerOutputGpio5v0] =
-        {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En, OutputExpMainGpio5v0En, 0, false, InputExpMainGpio5v0Flt, "GPIO 5V fault"},
-    [PowerOutputGpio3v3] =
-        {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En, OutputExpMainGpio3v3En, 0, false, InputExpMainGpio3v3Flt, "GPIO 3.3V fault"},
+    [PowerOutputGpio5v0] = {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En, OutputExpMainGpio5v0En, 0, false, InputExpMainGpio5v0Flt, "GPIO 5V fault"},
+    [PowerOutputGpio3v3] = {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En, OutputExpMainGpio3v3En, 0, false, InputExpMainGpio3v3Flt, "GPIO 3.3V fault"},
     // USB-C2's switch turns on when nMUX_EN is low and the mux sees a sink, so only USB-A's power good tells a fault
-    [PowerOutputUpPorts] = {
-        SETTINGS_POWER_UP_PORTS,
-        OutputExpMainTypeAUpSwEn | OutputExpMainNMuxEn,
-        OutputExpMainTypeAUpSwEn,
-        OutputExpMainNMuxEn,
-        true,
-        InputExpMainTypeAUpSwPg,
-        "USB-A 5V switch: power not good",
-    },
+    [PowerOutputUpPorts] =
+        {
+            SETTINGS_POWER_UP_PORTS,
+            OutputExpMainTypeAUpSwEn | OutputExpMainNMuxEn,
+            OutputExpMainTypeAUpSwEn,
+            OutputExpMainNMuxEn,
+            true,
+            InputExpMainTypeAUpSwPg,
+            "USB-A 5V switch: power not good",
+        },
 };
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
@@ -507,6 +506,10 @@ static bool power_output_set_enabled_impl(Power* instance, const PowerOutputSwit
 }
 
 static bool power_output_restore_impl(Power* instance) {
+    if(furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainMcu) {
+        FURI_LOG_W(TAG, "The host drives the expander: outputs not restored");
+        return false;
+    }
     __atomic_store_n(&instance->outputs_handed_over, false, __ATOMIC_RELAXED);
     power_output_apply(instance);
     return true;
@@ -671,8 +674,7 @@ static Power* power_alloc(void) {
         }
     }
 
-    instance->outputs_check_timer =
-        furi_event_loop_timer_alloc(instance->event_loop, power_outputs_check_timer_callback, FuriEventLoopTimerTypeOnce, instance);
+    instance->outputs_check_timer = furi_event_loop_timer_alloc(instance->event_loop, power_outputs_check_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->auto_off_timer = furi_event_loop_timer_alloc(instance->event_loop, power_auto_off_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     if(furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &instance->auto_off_time_s) != FuriHalNvmStorageOK ||
        instance->auto_off_time_s > POWER_AUTO_OFF_TIME_MAX_S) {

@@ -128,8 +128,8 @@ bool power_output_set_enabled(Power* instance, PowerOutput output, bool enabled)
 /** The kept state, not the pin */
 bool power_output_is_enabled(Power* instance, PowerOutput output);
 
-/** Apply the kept outputs. Only with the host off: the host calls it at boot
- * and after its power cut, which resets the expander. */
+/** Apply the kept outputs after an expander reset; nothing while the host drives
+ * the expander. */
 void power_output_restore(Power* instance);
 
 /** The host takes the expander: let go of the up ports rail the outputs hold.
