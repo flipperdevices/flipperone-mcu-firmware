@@ -27,6 +27,7 @@
 #define BATTERY_INFO_LEVEL_RISE 78
 #define BATTERY_INFO_BOLT_X     15
 #define BATTERY_INFO_BOLT_Y     32
+#define BATTERY_INFO_UNKNOWN_Y  5 // Below the picture's middle: the body's, under the cap
 
 static const Clay_Color COLOR_PATH = {0x69, 0x69, 0x69, 0xFF};
 static const Clay_Color COLOR_NOTE = {0xAA, 0xAA, 0xAA, 0xFF};
@@ -52,6 +53,7 @@ static const struct {
 static const char* const battery_info_temp_notes[] = {"MIN -25", "MAX +65"};
 
 typedef struct {
+    bool charge_known;
     uint8_t charge_percent;
     bool charging;
 } BatteryInfoBattery;
@@ -93,7 +95,8 @@ static void battery_info_render_battery(Canvas* canvas, const Clay_BoundingBox* 
     canvas_draw_image(canvas, x, y + BATTERY_INFO_SURFACE_Y - rise, &battery_info_surface, false, 0xFF);
     // The outline goes last: its cap and bottom hide the surface at both ends
     canvas_draw_image(canvas, x, y, &battery_info_front, false, 0xFF);
-    if(battery->charging) {
+    // The question mark stands in for the bolt too
+    if(battery->charging && battery->charge_known) {
         canvas_draw_image(canvas, x + BATTERY_INFO_BOLT_X, y + BATTERY_INFO_BOLT_Y, &battery_info_bolt, false, 0xFF);
     }
 }
@@ -174,7 +177,18 @@ static bool battery_info_layout(void* _model) {
                 .layout = {.sizing = {.width = CLAY_SIZING_FIXED(battery_info_full.width), .height = CLAY_SIZING_FIXED(battery_info_full.height)}},
                 .floating = {.offset = {BATTERY_INFO_BATTERY_X, BATTERY_INFO_BATTERY_Y}, .attachTo = CLAY_ATTACH_TO_ROOT},
                 .custom = {.customData = &model->battery_element},
-            }){};
+            }) {
+            if(!model->battery.charge_known) {
+                CLAY(
+                    CLAY_APP_ID("BatteryUnknown"),
+                    {.floating = {
+                         .offset = {0, BATTERY_INFO_UNKNOWN_Y},
+                         .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_CENTER_CENTER},
+                         .attachTo = CLAY_ATTACH_TO_PARENT}}) {
+                    battery_info_text(CLAY_STRING("?"), FontBig2x, COLOR_BLACK);
+                }
+            }
+        }
         CLAY(CLAY_APP_ID("Health"), {.floating = {.offset = {BATTERY_INFO_HEALTH_X, BATTERY_INFO_HEALTH_Y}, .attachTo = CLAY_ATTACH_TO_ROOT}}) {
             battery_info_text(clay_helper_string_from(model->health), FontBig2x, COLOR_BLACK);
         }
@@ -233,7 +247,7 @@ static void battery_info_on_enter(Scene* scene, void* context) {
     const bool cycles_known = power_bq28z620_get_cycle_count(power, &cycles);
     // The header's charge, not a fresh gauge read, so the page agrees with it
     uint8_t charge = 0;
-    power_get_battery_charge(power, &charge);
+    const bool charge_known = power_get_battery_charge(power, &charge);
     PowerChargeState charge_state = PowerChargeStateDischarging;
     const bool charging = power_get_charge_state(power, &charge_state) && charge_state == PowerChargeStateCharging;
     furi_record_close(RECORD_POWER);
@@ -242,6 +256,7 @@ static void battery_info_on_enter(Scene* scene, void* context) {
         scene_get_view(scene),
         BatteryInfoModel * model,
         {
+            model->battery.charge_known = charge_known;
             model->battery.charge_percent = MIN(charge, 100);
             model->battery.charging = charging;
             if(health_known) {
