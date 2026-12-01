@@ -281,6 +281,11 @@ uint16_t furi_bsp_expander_main_read_output(void) {
     return result;
 }
 
+InputExpMain furi_bsp_expander_main_get_low_inputs(void) {
+    furi_check(expander_main != NULL);
+    return __atomic_load_n(&expander_main->input_mask_old, __ATOMIC_RELAXED);
+}
+
 bool furi_bsp_expander_main_modify_output(uint16_t mask, uint16_t value) {
     furi_check(expander_main != NULL);
     bool result = false;
@@ -331,7 +336,8 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
 }
 
 // The rail is always on here, for the I2C erratum
-void furi_bsp_expander_up_ports_power_acquire(void) {
+bool furi_bsp_expander_up_ports_power_acquire(void) {
+    return true;
 }
 
 void furi_bsp_expander_up_ports_power_release(void) {
