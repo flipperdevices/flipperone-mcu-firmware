@@ -53,7 +53,7 @@ struct Power {
 
     uint32_t outputs_enabled; // Bits of PowerOutput
     bool up_ports_power_held; // Power thread only
-    bool outputs_handed_over; // Their lines drop with the host's expander resets, no fault
+    bool outputs_handed_over;
 };
 
 static const struct {
@@ -61,7 +61,7 @@ static const struct {
     uint16_t mask;
     uint16_t on;
     uint16_t off;
-    bool up_ports_power; // Its switches sit on the shared up ports rail
+    bool up_ports_power;
 } power_outputs[PowerOutputCount] = {
     [PowerOutputGpio5v0] = {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En, OutputExpMainGpio5v0En, 0, false},
     [PowerOutputGpio3v3] = {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En, OutputExpMainGpio3v3En, 0, false},
@@ -424,7 +424,7 @@ static void power_output_apply(Power* instance) {
         value |= on ? power_outputs[i].on : power_outputs[i].off;
         up_ports_power |= on && power_outputs[i].up_ports_power;
     }
-    // The rail before the switches on it, and after them when it goes
+    // The switches are fed from the rail: it goes on first and off last
     if(up_ports_power) {
         power_output_take_up_ports_power(instance);
     }
@@ -452,7 +452,7 @@ static bool power_output_set_enabled_impl(Power* instance, const PowerOutputSwit
     if(took) {
         power_output_take_up_ports_power(instance);
     }
-    // Not kept on while it goes off: its fault line drop is no fault
+    // Kept off first, so the callbacks do not read the drop as a fault
     const uint32_t bit = 1u << output_switch->output;
     const uint32_t kept = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
     __atomic_store_n(&instance->outputs_enabled, kept & ~bit, __ATOMIC_RELAXED);
