@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Orientation for AI agents working in this repository. Keep it short and factual —
-`TARGETS.md`, `CONTRIBUTING.md` and `.github/copilot-instructions.md` own the details.
+`docs/TARGETS.md`, `CONTRIBUTING.md` and `.github/copilot-instructions.md` own the details.
 
 ## What this is
 
@@ -23,21 +23,30 @@ files and in the build workflow; read them there when a version matters for a re
 | `applications/main/` | Boot-time apps and CLI commands (`cpu`, `dmesg`, `saradc`, `self_check`) |
 | `applications/debug/` | Hardware test apps and `unit_test_app` |
 | `applications/template/app.c` | Canonical minimal app (`app_alloc` / `app_body` / `app_free`) |
-| `lib/` | First-party `toolbox`, `cli`, `containers`, `drivers`, `uart_pio`, `tusb`; submodules `corelibs`, `freertos`, `nanopb`, `pico-kvstore`, `rtt` |
+| `lib/` | First-party `toolbox`, `cli`, `containers`, `drivers`, `uart_pio`, `tusb`; submodules `corelibs`, `freertos`, `micro-ecc`, `nanopb`, `pico-kvstore`, `rtt` |
 | `targets/` | Board descriptors (`f1` base, `f2` derived) and generated flash layout |
 | `assets/` | PNG/UI sources, protobuf (`assets/proto` submodule), generation scripts |
-| `scripts/` | `get_env.py` (CI naming), `testops.py` (on-device test runner), `partition_table_update.py` |
+| `debug/` | OpenOCD board config shared by VS Code, gdb and the agent tools; how to debug |
+| `scripts/` | `toolchain/` (toolchain bootstrap and pin), `get_env.py` (CI naming), `testops.py` (on-device test runner), `flash.py` (SWD flashing), `partition_table_update.py` |
+| `toolchain.json` | The pinned flipperone-mcu-toolchain release, written by `scripts/toolchain/toolchain.py` |
 
 ## Build
 
 ```shell
-mkdir -p build && cd build
-PICO_SDK_PATH=../../pico-sdk cmake .. -DCMAKE_BUILD_TYPE=Release -DFW_TARGET=f2
-cmake --build . --config Release --parallel
+source scripts/toolchain/fbtenv.sh
+cmake --preset f2-release
+cmake --build --preset f2-release
 ```
 
-`FW_TARGET` defaults to `f1`; `f2` is the other board. One build directory, so switching
-targets forces a full rebuild. Output is `build/flipperone-mcu-firmware.uf2`.
+`fbtenv.sh` (`fbtenv.ps1` on Windows) sets up the flipperone-mcu-toolchain release
+pinned in `toolchain.json`, downloading it the first time; source it in every new shell.
+`FW_TARGET` defaults to `f2`; `f1` is the other board. Presets are in
+`CMakePresets.json`, each with its own `build/<preset>/`. Output is
+`build/f2-release/flipperone-mcu-firmware.uf2`.
+
+Configure checks the tools against `toolchain.json` (`cmake/toolchain_check.cmake`). Do
+not edit `toolchain.json` or the `sdkVersion`/`toolchainVersion`/`picotoolVersion` lines
+of `CMakeLists.txt` by hand: `scripts/toolchain/toolchain.py` writes them.
 
 ## Test
 
@@ -52,14 +61,16 @@ Both require a leased stand (`FO_LEASE` / `/run/fo/lease.json`), which exists on
 self-hosted `fone-lab` runners. Which board CI covers is defined in the workflows — do not
 assume every target has hardware coverage.
 
-The agent tools have host unit tests, with no device and no firmware build:
+The agent tools and the `scripts/flipperone` library under them have host unit tests, with no
+device and no firmware build:
 
 ```shell
-python3 -m pytest scripts/agent_tools/tests -q
+python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
 ```
 
-They need the pinned packages of `assets/python/requirements.txt`; CI runs them in
-`.github/workflows/agent-tools-tests.yml`.
+They need the packages of `scripts/requirements-test.txt`; CI runs them in
+`.github/workflows/agent-tools-tests.yml`. The tests of `scripts/toolchain` need only
+pytest: `python3 -m pytest scripts/toolchain/tests -q`.
 
 ## Agent Tools
 
@@ -92,5 +103,6 @@ of them:
 - No `goto`. Error paths unwind with `do { ... break; } while(false)`.
 - Inside `targets/` use `<>` includes only — quoted includes defeat header shadowing.
 - Services are permanent threads with no teardown; that is not a leak.
-- `*.pb.c/h`, `assets.h`, image `.c` files, `pb2/`, `targets/memory_flash.incl` and
-  `targets/flash.tcl` are generated. Edit the generator or the source of truth instead.
+- `*.pb.c/h`, `assets.h`, image `.c` files, `pb2/` and `targets/memory_flash.incl`
+  are generated. Edit the generator or the source of truth instead.
+- Follow [the code style](CONTRIBUTING.md#code-style): comments, Doxygen, braces.

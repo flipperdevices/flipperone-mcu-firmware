@@ -22,46 +22,49 @@ permissions:
   issues: write
   pull-requests: write
 
-env:
-  # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
-  BUILD_TYPE: Release
-  # Tool versions are not configured here: .github/actions/setup-toolchain reads
-  # them from the header of CMakeLists.txt.
+# Tools are not configured here: .github/actions/toolchain sets up the
+# flipperone-mcu-toolchain release pinned in toolchain.json.
 
 jobs:
-  # The list of hardware targets: every directory under targets/ with a
-  # target.cmake. Everything below fans out over this list, so adding a target is
-  # adding a directory — nothing in this file has to change.
-  targets:
+  # Every configure preset in CMakePresets.json, so CI builds with the flags
+  # developers get. Everything below fans out over this list; scripts/ci_presets.py
+  # fails if a board under targets/ has no firmware preset.
+  presets:
     runs-on: ubuntu-latest
     outputs:
-      list: ${{ steps.list.outputs.list }}
+      matrix: ${{ steps.list.outputs.matrix }}
+      targets: ${{ steps.list.outputs.targets }}
 
     steps:
     - uses: actions/checkout@v6
       with:
-        sparse-checkout: targets
+        sparse-checkout: |
+          targets
+          scripts
 
-    - name: List targets
+    - name: List presets
       id: list
       run: |
-        list=$(for d in targets/*/; do
-          [ -f "$d/target.cmake" ] && basename "$d"
-        done | jq -R . | jq -sc .)
-        echo "targets: $list"
-        echo "list=$list" >> $GITHUB_OUTPUT
+        matrix=$(python3 scripts/ci_presets.py)
+        echo "presets: $matrix"
+        echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+        echo "targets=$(echo "$matrix" | jq -c '[.[].target] | unique')" >> "$GITHUB_OUTPUT"
 
   firmware:
+    name: firmware (${{ matrix.preset }})
     runs-on: ubuntu-latest
-    needs: targets
+    needs: presets
 
     strategy:
-      # One target failing to build says nothing about the others, so let them finish
+      # One preset failing to build says nothing about the others, so let them finish
       fail-fast: false
       matrix:
-        target: ${{ fromJson(needs.targets.outputs.list) }}
-        # 'recovery' is the FW_RECOVERY build and ships only recovery.uf2
-        variant: [firmware, recovery]
+        # target and variant come from the preset: 'recovery' is the FW_RECOVERY build
+        # and ships only recovery.uf2; 'debug' is the Debug build, only checked to build
+        include: ${{ fromJson(needs.presets.outputs.matrix) }}
+
+    env:
+      BUILD_DIR: ${{ github.workspace }}/firmware/build/${{ matrix.preset }}
 
     # Identical across the matrix — the targets only differ in what they build
     outputs:
@@ -99,38 +102,19 @@ jobs:
         python3 firmware/scripts/get_env.py "--event_file=${{ github.event_path }}" "--type=$TYPE"
         echo "event_type=$TYPE" >> $GITHUB_OUTPUT
 
-    # Arm GCC, pico-sdk, picotool, cmake — versions come from CMakeLists.txt
+    # The toolchain release pinned in toolchain.json, as developers get it
     - name: Set up toolchain
-      id: toolchain
-      uses: ./firmware/.github/actions/setup-toolchain
+      uses: ./firmware/.github/actions/toolchain
       with:
         firmware_dir: ${{ github.workspace }}/firmware
 
-    - name: Create Build Environment
-      # Some projects don't allow in-source building, so create a separate build directory
-      # We'll use this as our working directory for all subsequent commands
-      working-directory: ${{github.workspace}}/firmware
-      run:  cmake -E make_directory ${{github.workspace}}/firmware/build
-
     - name: Configure CMake
-      # Use a bash shell so we can use the same syntax for environment variable
-      # access regardless of the host operating system
-      shell: bash
-      working-directory: ${{github.workspace}}/firmware/build
-      # Note the current convention is to use the -S and -B options here to specify source 
-      # and build directories, but this is only available with CMake 3.13 and higher.  
-      # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-      run: PICO_SDK_PATH=${{ steps.toolchain.outputs.pico_sdk_path }} cmake .. -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DFW_TARGET=${{ matrix.target }} -DFW_RECOVERY=${{ matrix.variant == 'recovery' && 'ON' || 'OFF' }} -Dpicotool_DIR=${{ steps.toolchain.outputs.picotool_dir }} -DCMAKE_EXE_LINKER_FLAGS="-Wl,-Map=${{github.workspace}}/firmware/build/flipperone-mcu-firmware.elf.map"
-
-    - name: Get core count
-      id: core_count
-      run : cat /proc/cpuinfo  | grep processor | wc -l
+      working-directory: ${{github.workspace}}/firmware
+      run: cmake --preset ${{ matrix.preset }}
 
     - name: Build
-      working-directory: ${{github.workspace}}/firmware/build
-      shell: bash
-      # Execute the build.  You can specify a specific target with "--target <NAME>"
-      run: cmake --build . --config $BUILD_TYPE --parallel $(nproc)
+      working-directory: ${{github.workspace}}/firmware
+      run: cmake --build --preset ${{ matrix.preset }}
 
     - name: Fail if the build modified tracked files
       working-directory: ${{github.workspace}}/firmware
@@ -149,10 +133,10 @@ jobs:
       run: >
         ${{github.workspace}}/firmware/scripts/membrowse_ldscripts.sh
         ${{github.workspace}}/firmware
-        ${{github.workspace}}/firmware/build
-        ${{ steps.toolchain.outputs.pico_sdk_path }}
+        "$BUILD_DIR"
+        "$PICO_SDK_PATH"
 
-    # One MemBrowse target per board, named after the firmware artifact
+    # One MemBrowse target per board
     - name: Run MemBrowse analysis
       if: ${{ matrix.variant == 'firmware' }}
       uses: membrowse/membrowse-action@v1
@@ -160,10 +144,11 @@ jobs:
         GIT_DIR: ${{github.workspace}}/firmware/.git
         GIT_WORK_TREE: ${{github.workspace}}/firmware
       with:
-        target_name: flipper-one-mcu-${{ matrix.target }}
-        elf: firmware/build/flipperone-mcu-firmware.elf
-        ld: firmware/build/ldscripts/memmap_default.ld
-        map_file: firmware/build/flipperone-mcu-firmware.elf.map
+        # f2 continues the history recorded before targets had their own names
+        target_name: ${{ matrix.target == 'f2' && 'rp2350-flipperone' || format('flipper-one-mcu-{0}', matrix.target) }}
+        elf: firmware/build/${{ matrix.preset }}/flipperone-mcu-firmware.elf
+        ld: firmware/build/${{ matrix.preset }}/ldscripts/memmap_default.ld
+        map_file: firmware/build/${{ matrix.preset }}/flipperone-mcu-firmware.elf.map
         # RAM/SCRATCH/XIP_RAM come from default_locations.ld (a separate --script)
         # via `X = DEFINED(X) ? X : X_DEFAULT` in set_memory_locations.incl, which
         # MemBrowse's parser can't evaluate. Feed the RP2350 values directly.
@@ -176,7 +161,7 @@ jobs:
         api_url: ${{ vars.MEMBROWSE_API_URL }}
 
     - name: 'Make artifacts directory'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
       run: |
         rm -rf artifacts
         mkdir artifacts
@@ -184,19 +169,19 @@ jobs:
     - name: 'Move upload files'
       if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant == 'firmware' }}
       run: |
-        mv ${{github.workspace}}/firmware/build/flipperone-mcu-firmware.bin artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.bin
-        mv ${{github.workspace}}/firmware/build/flipperone-mcu-firmware.uf2 artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.uf2
-        mv ${{github.workspace}}/firmware/build/flipperone-mcu-firmware.elf artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.elf
-        mv ${{github.workspace}}/firmware/build/partition_table.uf2 artifacts/flipper-one-mcu-partition-table-${SUFFIX}.uf2
+        mv "$BUILD_DIR"/flipperone-mcu-firmware.bin artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.bin
+        mv "$BUILD_DIR"/flipperone-mcu-firmware.uf2 artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.uf2
+        mv "$BUILD_DIR"/flipperone-mcu-firmware.elf artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.elf
+        mv "$BUILD_DIR"/partition_table.uf2 artifacts/flipper-one-mcu-partition-table-${SUFFIX}.uf2
 
     - name: 'Move recovery file'
       if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant == 'recovery' }}
       run: |
-        mv ${{github.workspace}}/firmware/build/recovery.uf2 artifacts/flipper-one-mcu-${{ matrix.target }}-recovery-${SUFFIX}.uf2
+        mv "$BUILD_DIR"/recovery.uf2 artifacts/flipper-one-mcu-${{ matrix.target }}-recovery-${SUFFIX}.uf2
 
     # The jobs below collect 'firmware-*'; unit-tests takes firmware-<target> by name.
     - name: 'Stash artifacts for the jobs below'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
       uses: actions/upload-artifact@v4
       with:
         name: firmware-${{ matrix.target }}${{ matrix.variant == 'recovery' && '-recovery' || '' }}
@@ -259,7 +244,7 @@ jobs:
   # comment, so the links for all of them are collected here instead.
   comment:
     runs-on: ubuntu-latest
-    needs: [targets, firmware, publish]
+    needs: [presets, firmware, publish]
     if: ${{ !github.event.pull_request.head.repo.fork && github.event.pull_request }}
 
     steps:
@@ -268,7 +253,7 @@ jobs:
       env:
         BASE: https://update.flipperzero.one/builds/flipper-one-mcu/${{ needs.firmware.outputs.branch_name }}
         SUFFIX: ${{ needs.firmware.outputs.suffix }}
-        TARGETS: ${{ needs.targets.outputs.list }}
+        TARGETS: ${{ needs.presets.outputs.targets }}
       run: |
         {
           echo "**Compiled firmware for commit \`${{ needs.firmware.outputs.commit_sha }}\`:**"
@@ -322,7 +307,7 @@ jobs:
         fail_on_unmatched_files: true
 
   # Branch protection requires a check named 'build'. A matrix job reports as
-  # 'build (f1)', 'build (f2)' and so on — names that change every time a target
+  # 'firmware (f2-release)' and so on — names that change every time a preset
   # is added — so the required check is this fixed-name job instead.
   build:
     runs-on: ubuntu-latest

@@ -2,12 +2,12 @@
 #include "../scene.h"
 #include <gui/modules/menu.h>
 #include <led/led.h>
+#include <power/power.h>
 
 #define TAG "PowerSettings"
 
 typedef enum {
-    PowerSettingsItemBattery = 0,
-    PowerSettingsItemAutoOff,
+    PowerSettingsItemAutoOff = 0,
 } PowerSettingsItem;
 
 static const struct {
@@ -31,14 +31,13 @@ typedef struct {
 } PowerSettingsData;
 
 static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* context) {
+    UNUSED(item_id);
     furi_check(context);
     Scene* scene = context;
     PowerSettingsData* scene_data = scene_get_data(scene);
 
     if(item == NULL) {
-        FURI_LOG_I(TAG, "Exit");
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSettingsMenu, scene);
-    } else if(item_id == PowerSettingsItemBattery) {
     }
 }
 
@@ -47,7 +46,9 @@ static void power_settings_auto_off_callback(MenuItem* item, size_t selector_ind
     Scene* scene = context;
     PowerSettingsData* scene_data = scene_get_data(scene);
 
-    uint32_t time = auto_off_time_values[selector_index].value;
+    Power* power = furi_record_open(RECORD_POWER);
+    power_auto_off_set_time(power, auto_off_time_values[selector_index].value);
+    furi_record_close(RECORD_POWER);
     menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, selector_index, auto_off_time_values[selector_index].text);
 }
 
@@ -59,18 +60,31 @@ static void power_settings_on_enter(Scene* scene, void* context) {
 
     scene_data->menu = menu_alloc(view);
     menu_set_callback(scene_data->menu, power_settings_menu_callback, scene);
-    menu_set_title(scene_data->menu, "> Settings > Power Management");
+    menu_set_title(scene_data->menu, "> Settings > Power");
 
-    menu_add_item(scene_data->menu, "Battery", PowerSettingsItemBattery, MenuItemSubTypeNone);
-
-    scene_data->auto_off_item = menu_add_item(scene_data->menu, "Power OFF when inactive", PowerSettingsItemAutoOff, MenuItemSubTypeSelector);
+    scene_data->auto_off_item = menu_add_item(scene_data->menu, "Power OFF Timeout", PowerSettingsItemAutoOff, MenuItemSubTypeSelector);
+    menu_item_set_help(scene_data->menu, scene_data->auto_off_item, "Energy usage will be higher\nif the Flipper One never turns OFF");
     menu_item_selector_configure(scene_data->menu, scene_data->auto_off_item, COUNT_OF(auto_off_time_values), power_settings_auto_off_callback);
-    menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, 0, auto_off_time_values[0].text);
+
+    Power* power = furi_record_open(RECORD_POWER);
+    const uint32_t time = power_auto_off_get_time(power);
+    furi_record_close(RECORD_POWER);
+    // A time not in the list shows as the next longer one
+    size_t index = COUNT_OF(auto_off_time_values) - 1;
+    for(size_t i = 0; i < COUNT_OF(auto_off_time_values) - 1; i++) {
+        if(time && time <= auto_off_time_values[i].value) {
+            index = i;
+            break;
+        }
+    }
+    menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, index, auto_off_time_values[index].text);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void power_settings_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     PowerSettingsData* scene_data = scene_get_data(scene);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     free(scene_data);
     scene_set_data(scene, NULL);

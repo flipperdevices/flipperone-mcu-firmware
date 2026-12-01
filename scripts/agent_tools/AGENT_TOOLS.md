@@ -27,7 +27,7 @@ Not done or not verified yet. Treat these as unknown, not as working:
 - Port lookup on Linux and Windows. It follows how those systems name CDC ports and has not been run there.
 - Probe selection on Windows is not implemented: `F1_PROBE` has no effect there, set `F1_PORT_<ROLE>` instead.
 - Flashing the Linux host through maskrom. Entering maskrom works; the flashing itself was not tried.
-- The `Maskrom` item in the MCU Settings menu.
+- Starting maskrom from the MCU settings menu.
 - The refusal of a probe with firmware older than 0.7.0 was not exercised: no such probe was left to try.
 
 ## Start of session
@@ -49,7 +49,7 @@ python3 scripts/agent_tools/f1.py status
 | `press BUTTON --hold S --repeats N` | Long press: `press`, `long` after `S` seconds, then `N` `repeat` events 50 ms apart (default 0), then `release`. With several buttons each is held in turn; two buttons cannot be down at once |
 | `press BUTTON --action press` | One raw event (`press`, `release`, `short`, `long`, `repeat`) |
 | `touch X Y [--to X Y]` | Tap or swipe on the touchpad: x 0..1023 left to right, y 0..767 top to bottom, `--pressure` 0..16383 (default 8000). A swipe is 10 moves 20 ms apart; `--steps` changes the count. Takes `--shot OUT.png` like `press` |
-| `cli "CMD"...` | MCU console commands, e.g. `cli uptime "power info"` |
+| `cli "CMD"...` | MCU console commands, e.g. `cli uptime "power info"`. `--raw` sends each argument as bytes instead, after the usual sync to a prompt: escapes such as `\r` and `\x03` work, no Enter is added, no prompt is awaited afterwards, and what the console sends back until 0.5 s of silence, or `--timeout` at most, is printed. `--answer y` answers a `y/n` question a command asks, as `otp program` does |
 | `probe "CMD"...` | Console commands of the debug probe itself, e.g. `probe device_info` |
 | `probe flash FILE.uf2 --yes` | Reflash the debug probe and wait until it is back |
 | `log --seconds N` | MCU log with this machine's time on every line. `--out FILE` appends to a file, flushed line by line; without `--seconds` it runs until killed, and killing it is the way to stop it |
@@ -57,7 +57,7 @@ python3 scripts/agent_tools/f1.py status
 | `host "CMD"` | One shell command line on the Linux host over its serial console (join several with `;` or `&&`; nothing interactive); prints output and exit code. `--wait S` first waits up to `S` seconds for a shell prompt, for a host that is still booting |
 | `swd status` / `reset` / `resume` / `read ADDR [N]` | SWD through OpenOCD, without halting unless stated. `read` prints `N` 32-bit words |
 | `swd where` | Halt for a moment and print where both cores are (function, file, line), then run on |
-| `swd symbol ADDR...` | Function, file and line for addresses from a crash log; uses `build/*.elf`, no probe needed |
+| `swd symbol ADDR...` | Function, file and line for addresses from a crash log; uses the newest ELF under `build/`, no probe needed |
 | `swd flash a\|b FILE.bin --yes` | Write a firmware image to a slot, verify it, reset |
 | `swd flash a\|b FILE.uf2 --activate --yes` | Same for a try-before-you-buy image, and boot it once so that the bootrom stages and commits it |
 | `swd erase-header a\|b --yes` | Make a slot unbootable, so that the other one boots, and reset. Only flashing the slot again brings it back |
@@ -88,7 +88,7 @@ Commands that need `--yes` refuse without it and change nothing. Write addresses
 - **The probe accepts one SWD client.** Only the `swd` commands and `status` without `--no-swd` use SWD; everything else goes over serial ports and works during a debug session. While a debugger holds the probe, an SWD command fails within a few seconds with `The probe is probably held by another debugger` (OpenOCD: `CMSIS-DAP command CMD_INFO failed`). That is not a fault: ask the user, or do without SWD.
 - **Run `host sync` before anything that cuts host power**: `cli "desktop stop_app"` while the host app runs, `Stop` or `Reboot` in the MCU power menu, `cli "power off"` / `cli "power ship"` / `cli "power reboot"`. `linux stop --hard` runs the sync for you; it is `desktop stop_app` with a `sync` in front. A reset of the MCU (`swd reset`, `swd flash` with or without `--activate`) does not cut it, but see [MCU reset while Linux runs](#mcu-reset-while-linux-runs).
 - **Check each step before the next.** Read state back after every action and stop if it is not what you expected.
-- **Ask before destructive actions** unless the user said the device is free to use: `swd flash`, `swd erase-header`, `probe flash`, `linux stop --hard`, whatever else cuts host power under a running Linux (the list in the rule above), and what switches the device off or sends the MCU to its bootloader: `cli "power off"`, `cli "power ship"`, `cli "power boot"`, `Power Off` in the MCU power menu. `--yes` is how you tell the tool that they agreed. No need to ask before `linux stop`, `swd reset`, a reset of the MCU through the probe, `probe "power reboot"`, or starting and leaving maskrom mode with the host off.
+- **Ask before destructive actions** unless the user said the device is free to use: `swd flash`, `swd erase-header`, `probe flash`, `linux stop --hard`, whatever else cuts host power under a running Linux (the list in the rule above), and what switches the device off or sends the MCU to its bootloader: `cli "power off"`, `cli "power ship"`, `cli "power boot"`, `Power OFF` in the MCU power menu, MCU Recovery in the MCU settings. MCU Rollback in the MCU settings too: it invalidates the running firmware slot and resets the MCU, see [MCU reset while Linux runs](#mcu-reset-while-linux-runs). `--yes` is how you tell the tool that they agreed. No need to ask before `linux stop`, `swd reset`, a reset of the MCU through the probe, `probe "power reboot"`, or starting and leaving maskrom mode with the host off.
 - **Measure time from `log` timestamps**, which are this machine's time. The MCU's own timestamps lose time (see [Pitfalls](#pitfalls)).
 - **If what you observe contradicts what the user says about the device, the user is right.** They are looking at it.
 - **Report what you verified and what you did not**, and the state you leave the device in.
@@ -101,13 +101,13 @@ The screen and input go through the MCU's RPC protocol (`assets/proto/rpc.proto`
 - A screenshot takes about a second. Starting the capture makes the MCU redraw, so you get the current screen even when nothing on it is changing.
 - A click sends `press`, `short`, `release`, the order the firmware itself uses. For a physical button the firmware produces `short`, `long` and `repeat` itself from how long it is held; for injected events it does not, so the tool sends each of them. Which event an app reacts to is up to the app; most of the MCU UI reacts to `press`. Firmware older than the `SHORT`/`LONG`/`REPEAT` protocol extension logs `Unknown action` for `short` and ignores it; clicks still work there because the UI reacts to `press`.
 - Menus scroll on `press` and `repeat`. To move several items, send the button several times: `press down down down`.
-- Some screens want a button held. The Keypad Test (Settings, Testing, Keypad) ignores a short Back and exits when Back is held for nine repeat events: `press back --hold 0.5 --repeats 9`. `cli "desktop stop_app"` closes any MCU app without buttons. Check `cli "desktop get_run_app"` first: if the app is `cpu_app_start`, closing it cuts host power.
+- Some screens want a button held. The Keypad Test (Settings, System, Testing) ignores a short Back and exits when Back is held for nine repeat events: `press back --hold 0.5 --repeats 9`. `cli "desktop stop_app"` closes any MCU app without buttons. Check `cli "desktop get_run_app"` first: if the app is `cpu_app_start`, closing it cuts host power.
 
 Touch events are delivered as is, like button events. What a point means on screen is up to the app: the Touchpad Test, for example, maps only the central 70% by 60% of the range onto its drawing area.
 
 Only one MCU app runs at a time; the desktop itself is not an app. `cli "desktop get_run_app"` tells which (`no app is running` on the desktop), `cli "desktop start_app <appid>"` and `cli "desktop stop_app"` switch; `cli "desktop list_apps"` lists them.
 
-On the MCU desktop: `key2` is Help, `power` opens the power menu, `key4` is Settings. The power menu depends on the host. While Linux is off it has `Start Flipper OS` and `Power Off`; `Power Off` switches the whole device off (ship mode), and only the user can bring it back, by holding the power button. While Linux runs it has `Stop` and `Reboot`, which act on the host, not on the MCU. The `power` button always belongs to the MCU, also while Linux owns the rest of the screen and buttons. In menus `up`/`down` move, `ok` selects, `back` leaves.
+On the MCU desktop: `key2` is Help, `power` opens the power menu, `key4` is Settings. The power menu depends on the host. While Linux is off it has `Start` and `Power OFF`; `Power OFF` switches the whole device off (ship mode), and only the user can bring it back, by holding the power button. While Linux runs it has `Stop` and `Reboot`, which act on the host, not on the MCU. The `power` button always belongs to the MCU, also while Linux owns the rest of the screen and buttons. In menus `up`/`down` move, `ok` selects, `back` leaves.
 
 ## Starting and stopping Linux
 
@@ -142,7 +142,7 @@ How it works, for when you need the pieces:
 `cli "desktop start_app cpu_app_maskrom"` powers the host with its maskrom line held for one second, so the SoC stays in its boot ROM and waits for a loader over its own USB port instead of booting. `cli "desktop stop_app"` powers the host off again; a normal `linux start` works afterwards.
 
 - What you can see of it: the MCU log has `CPU app started with arg: maskrom`, the Linux console stays silent (a normal start prints DDR training and U-Boot within a second), the device screen is black, `linux state` says `powered in maskrom mode`.
-- The MCU Settings menu has a `Maskrom` item as well; it was not tried.
+- The MCU settings menu starts it as well, after a confirm window; that was not tried.
 - Flashing the host through maskrom needs a USB cable from the host's port to this machine and Rockchip tooling. That part was not tried here.
 
 ### MCU reset while Linux runs
@@ -153,13 +153,13 @@ A reset of the MCU alone (`swd reset`, `swd flash`, the probe's `mcu_reset`, a f
 - `linux start` still works and attaches to the running Linux: the host app leaves a powered host alone and `--entry` is ignored. The tool runs `sync` on the host first and checks afterwards that the host uptime went on.
 - Rarely the MCU fails to initialise that expander when it boots, because the bus is shared with the running host (see [Pitfalls](#pitfalls)); the MCU log then has `Failed to initialize Main Expander` and the MCU's `cli dmesg` has `Not initialized Main Expander`. Until the next reset the MCU has no control over host power. `linux start` checks that and refuses; reset the MCU again and retry. Linux itself is not disturbed by that state.
 - Should the host restart anyway when the host app starts, `linux start` notices by the host uptime and says so.
-- By hand it is the same: `Start Flipper OS` in the power menu, or `cli "desktop start_app cpu_app_start"`.
+- By hand it is the same: `Start` in the power menu, or `cli "desktop start_app cpu_app_start"`.
 
 ### By hand, through the screen
 
 The same can be done as a person would. Use it only when the screen, the buttons or the UI/UX are what you are testing; it needs screenshots and the commands above do not.
 
-- Start: `press power --shot s.png` shows `Start Flipper OS` selected, `press ok`; after about 10 seconds a screenshot shows the U-Boot menu; `press down ...` and `press ok`.
+- Start: `press power --shot s.png` shows `Start` selected, `press ok`; after about 10 seconds a screenshot shows the U-Boot menu; `press down ...` and `press ok`.
 - Clean stop: on the host panel `press key2` (Menu), select `Settings`, scroll to `Shutdown` (the last item, after `Reboot`), `press ok`. No confirmation dialog. The screen keeps showing the list, then goes black for several seconds; neither means the press failed.
 - Hard stop: with Linux running `press power` shows `Flipper OS` with `Stop` and `Reboot`; `press ok` on `Stop` cuts power within a second.
 
@@ -180,7 +180,7 @@ The MCU log shows `Bq2579x` errors (`Failed to write reg 0x01`, `Failed to set c
 - Tools that need the MCU console use `mcu`. `--console mcu-usb` (accepted by `cli`, `screenshot`, `press` and `touch`) selects the USB one, but it vanishes mid-command when Linux powers up.
 - The probe runs its UART bridges at a fixed 1500000 baud whatever rate this machine asks for, unless custom baud rates are enabled on the probe (`f1.py probe "settings set_custom_baudrate 1"`).
 - A present `mcu-usb` port means the host is off. An absent one means nothing: there may simply be no cable. Use `linux state`.
-- Port lookup lives in `scripts/agent_tools/transport/ports.py`; `scripts/get_port.py` is a thin wrapper that also works on its own: `python3 scripts/get_port.py mcu` prints the device path, without arguments it lists all roles.
+- Port lookup lives in `scripts/flipperone/transport/ports.py`; `scripts/get_port.py` is a thin wrapper that also works on its own: `python3 scripts/get_port.py mcu` prints the device path, without arguments it lists all roles.
 - Ports are found by USB identity and CDC interface: probe `37c1:f131` serial `f1_debug_xxxx_`, control interface 1 for `linux`, 3 for `mcu`, 5 for `mcu-log`, 7 for `probe`; MCU `37c1:f101` serial `flip_one_mcu`, interface 0. macOS names a port after the data interface, which is the next number: `..._2` is `linux`, `..._4` is `mcu`, `..._6` is `mcu-log`, `..._8` is `probe`. Override a port with `F1_PORT_<ROLE>`, for example `F1_PORT_MCU_LOG=/dev/ttyACM2`.
 - Which command holds which port: `cli`, `screenshot`, `press`, `touch` use `mcu`; `log` uses `mcu-log`; `host` uses `linux`; `linux` uses `mcu` and `linux`; `probe` uses `probe`; `status` uses `probe` and SWD; `swd` uses SWD only. So a background `log` gets in the way of nothing but another `log`.
 - The UART consoles (`mcu`, `linux`) have no notion of a client connecting, so they print nothing when a port is opened; a prompt appears only after you send something. The tools send Ctrl+C and Enter first.
@@ -234,20 +234,12 @@ If the MCU console was left in a bad state (a command still running, or a crashe
 
 ## Firmware slots and SWD
 
-SWD goes through OpenOCD from the Pico SDK (`~/.pico-sdk/openocd/<version>/openocd`, or the binary named in `F1_OPENOCD`), which this repository needs anyway; a stock OpenOCD without RP2350 support will not do. To call it yourself: `-f interface/cmsis-dap.cfg -c "adapter serial f1_debug_xxxx_" -f scripts/agent_tools/openocd/flipperone-mcu.cfg`. That board config sources `target/rp2350.cfg`, sets the adapter speed and holds all the board knowledge, so a debug session can reuse it too:
+SWD goes through the RP2350-capable OpenOCD this repository needs anyway: the binary named in `F1_OPENOCD`, else the toolchain's (the one `scripts/toolchain/fbtenv.sh` set up in this shell, or the tree's `.toolchain` link once fbtenv has run here), else the Pico extension's (`~/.pico-sdk/openocd/<version>/openocd`); a stock OpenOCD without RP2350 support will not do. To call it yourself: `-f interface/cmsis-dap.cfg -c "adapter serial f1_debug_xxxx_" -f debug/flipperone-mcu.cfg`. That board config is shared with VS Code and gdb; [debug/README.md](../../debug/README.md) lists its helpers (`f1_where`, `f1_resume`, `f1_read`, `f1_stage_tbyb`, ...) and how to debug with gdb.
 
-| Proc | Use |
-|---|---|
-| `f1_where F1>` | PC and LR of both cores after a momentary halt, `F1> <core> <pc> <lr>` per core |
-| `f1_resume` | Halt both cores and run them again; the way out of cores a debugger left halted |
-| `f1_read ADDR COUNT F1>` | `COUNT` 32-bit words, `F1> <word> ...`, without halting the core |
-| `f1_halted` | 1 when the selected core is halted, 0 when it runs |
-| `f1_stage_tbyb BASE` | Boot the try-before-you-buy image at `BASE` once, so the bootrom stages and commits it |
-
-`swd symbol` uses `arm-none-eabi-addr2line` from the Pico SDK toolchain.
+`swd symbol` uses `arm-none-eabi-addr2line`: the toolchain's, else the first on `PATH`, else the Pico extension's.
 
 - There are two firmware slots, A and B. The bootrom boots the valid image with the higher version; with equal versions it boots A.
-- `build/flipperone-mcu-firmware.bin` runs from either slot. `swd flash` takes the `.bin` and writes it at the slot's own address.
+- `build/<preset>/flipperone-mcu-firmware.bin` runs from either slot. `swd flash` takes the `.bin` and writes it at the slot's own address.
 - `swd flash` also takes a `.uf2`, but only one whose payload lies inside the slot being written, so a slot-relocated `.uf2` from the release flow rather than a plain picotool `.uf2` linked for slot A. Anything outside the slot is refused before the flash is touched, picotool's boot-info block at `0x10FFFF00` aside, which the bootrom ignores.
 - With Linux running, add `--quiesce`: the tool then holds the host CPU in reset through the probe while it writes. That is a reset, not a freeze: a host that runs loses its state, but the slot write cannot race the host reading flash.
 - Flash your builds to slot A, with `--activate`: local builds all carry the same version, and with equal versions A wins, so a build written to B does not start while A holds a valid image of the same or a higher version. If B holds a higher version than your build, write the build to both slots, or make B unbootable with `swd erase-header b`.
@@ -259,8 +251,8 @@ SWD goes through OpenOCD from the Pico SDK (`~/.pico-sdk/openocd/<version>/openo
 ### Build, flash, check
 
 ```shell
-DIST_SUFFIX=my-test-1 cmake -S . -B build && cmake --build build   # own version string, to tell builds apart
-python3 scripts/agent_tools/f1.py swd flash a build/flipperone-mcu-firmware.bin --yes
+DIST_SUFFIX=my-test-1 cmake --preset f2-release && cmake --build --preset f2-release   # own version string, to tell builds apart
+python3 scripts/agent_tools/f1.py swd flash a build/f2-release/flipperone-mcu-firmware.bin --yes
 python3 scripts/agent_tools/f1.py status              # slot A is the active one
 python3 scripts/agent_tools/f1.py cli device_info     # the running build is yours
 python3 scripts/agent_tools/f1.py press back          # close the self-check, if the MCU opened it after booting
@@ -274,7 +266,7 @@ python3 scripts/agent_tools/f1.py press back          # close the self-check, if
 Current builds are written with `PICO_CRT0_IMAGE_TYPE_TBYB`, which makes the bootrom treat them as an unbought purchase:
 
 - A normal reset skips such an image, so a slot that holds one stays inactive and `status` keeps reporting the other slot. This is also what the MCU finds when it boots on its own after `swd flash`.
-- `swd flash ... --activate` writes the slot, then resets into the bootrom's FLASH_UPDATE path, which runs the image so that the firmware's updater service buys it. The command then waits up to two minutes for the slot header to come back bought and fails if it does not, so a reported success means the slot really is bootable. Costs a few seconds more than a plain flash. The reboot vector is `f1_stage_tbyb` in the board config, so it can be run by hand in a debug session too.
+- `swd flash ... --activate` writes the slot, then resets into the bootrom's FLASH_UPDATE path, which runs the image so that the firmware's updater service buys it. The command then waits up to two minutes for the slot header to come back bought and fails if it does not, so a reported success means the slot really is bootable. Costs a few seconds more than a plain flash. The reboot vector is `f1_stage_tbyb` in the board config `debug/flipperone-mcu.cfg`, so it can be run by hand in a debug session too.
 - That flash-update boot leaves a running Linux running: the new firmware finds the host powered and starts the host app (`Host is powered: starting CPU app` in the log). A real update differs: the host powers off or reboots, the old firmware cuts its power before switching, and the new one powers it again after a reboot (`Switched to a new image: starting the host`) and leaves it off after a power-off.
 - The bootrom invalidates the other slot's header when it commits the staged image, so after an `--activate` the previous slot reads `no image header` in `status`. That is expected; flash it again to get a second bootable slot back.
 - Without `--activate`, `swd flash` warns about a TBYB image: it wrote and verified it, but nothing boots it until a flash-update boot stages it.
@@ -283,12 +275,8 @@ Current builds are written with `PICO_CRT0_IMAGE_TYPE_TBYB`, which makes the boo
 
 - `status` showing `HALTED` has two causes: a debugger detached and left the cores halted, or the firmware crashed and halted itself (see [When the firmware crashes or hangs](#when-the-firmware-crashes-or-hangs)). A `[CRASH]` report in the MCU log means the second. Without a log, `swd where` tells: after a crash core 0 sits in `__furi_crash_implementation`.
 - Cores left halted by a debugger are fixed with `swd resume`.
-- For a cortex-debug `launch.json`, these lines in `openOCDLaunchCommands` make the debugger resume the cores when it detaches:
-
-```json
-"rp2350.dap.core0 configure -event gdb-detach { resume }",
-"rp2350.dap.core1 configure -event gdb-detach { resume }"
-```
+- A debugger that uses the board config `debug/flipperone-mcu.cfg`, as `vscode_template/launch.json` does, resumes the cores when it detaches.
+- A debugger on the plain `target/rp2350.cfg` crashes the firmware when it resumes it after attaching; see [debug/README.md](../../debug/README.md#what-the-config-sets).
 
 ### When the firmware crashes or hangs
 
@@ -303,7 +291,7 @@ The firmware does not reboot after a crash at this stage of development: it prin
 - `running` in `status` only means the core executes instructions. A dead console with `running` is a crash or a hang, and `status` cannot tell them apart; the log does.
 - Turn addresses from the report into source lines: `f1.py swd symbol 0x1000a133`. In a `[CRASH]` report `lr` points into the function that failed the check. A HardFault report has `pc`, where it faulted, and `lr_st`, the return address saved at that moment, which is the caller; its plain `lr` is an exception code, not an address.
 - For a hang, `f1.py swd where` shows the line it is stuck on. After a crash it only shows the crash handler; use the log.
-- The ELF in `build/` has to be the build that is running, otherwise the lines are wrong. Keep one `.elf` there: the tools take the first one they find.
+- The ELF has to be the build that is running, otherwise the lines are wrong. The tools take the newest `.elf` in `build/` or in a preset's `build/<preset>/`.
 - Fault registers can also be read without halting: `f1.py swd read 0xE000ED28 4` gives CFSR, HFSR, DFSR, MMFAR.
 - To get going again: `f1.py swd reset`, or the reset pin through the probe. `swd resume` does not help after a crash, the firmware halts again at once.
 - Linux keeps running when the MCU crashes, with nothing about it in the kernel log. The tools that need the MCU console fail meanwhile, `linux stop` among them. Reset the MCU first; it then shows the running Linux again by itself, see [MCU reset while Linux runs](#mcu-reset-while-linux-runs).
@@ -318,23 +306,24 @@ The firmware does not reboot after a crash at this stage of development: it prin
 
 ## Source layout and tests
 
+The agent tools are a thin command layer over `scripts/flipperone`, the library the human scripts in `scripts/` use too.
+
 | Path | What |
 |---|---|
-| `f1.py` | Entry point: builds the parser and calls one command |
-| `cli/main.py` | The commands and their text output; nothing else |
-| `logic/` | Device services: console, RPC session, Linux host, SWD, slot flashing |
-| `transport/` | Byte and line movers: serial port, OpenOCD process, port discovery |
-| `packets/` | Pure codecs: UF2, picobin, RPC protobuf subset, console text, U-Boot text, OpenOCD output |
-| `openocd/flipperone-mcu.cfg` | Board config: the SDK RP2350 target plus the core and flashing helpers listed under [Firmware slots and SWD](#firmware-slots-and-swd) |
-| `tests/` | Unit tests with fake ports |
+| `agent_tools/f1.py` | Entry point: builds the parser and calls one command |
+| `agent_tools/cli/main.py` | The commands and their text output; nothing else |
+| `flipperone/logic/` | Device services: console, RPC session, Linux host, SWD, slot flashing |
+| `flipperone/transport/` | Byte and line movers: serial port, OpenOCD process, port discovery |
+| `flipperone/packets/` | Pure codecs: UF2, picobin, RPC protobuf subset, console text, U-Boot text, OpenOCD output |
+| `flipperone/tests/`, `agent_tools/tests/` | Unit tests with fake ports |
 
-Dependencies run one way, `cli` → `logic` → `transport` → `packets`; `tests/test_layers.py` fails the build on any import that points back up.
+Dependencies run one way, `cli` → `logic` → `transport` → `packets`, and nothing in `flipperone` imports the scripts built on it; `flipperone/tests/test_layers.py` fails the build on any import that points back up.
 
 ```shell
-python3 -m pytest scripts/agent_tools/tests -q
+python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
 ```
 
-The tests need the pinned packages of `assets/python/requirements.txt` and nothing else: no firmware build, no device, no probe. The logic tests pass in fake ports, so commands and timeouts run without hardware. `.github/workflows/agent-tools-tests.yml` runs the same command in CI.
+The tests need the packages of `scripts/requirements-test.txt` and nothing else: no firmware build, no device, no probe. The logic tests pass in fake ports, so commands and timeouts run without hardware. `.github/workflows/agent-tools-tests.yml` runs the same command in CI.
 
 ## What still needs the user
 

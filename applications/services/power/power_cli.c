@@ -1,11 +1,10 @@
 #include "power_cli.h"
 
 #include <cli/args.h>
-#include <furi_hal_power.h>
 #include <toolbox/property.h>
 
 #include <power/power.h>
-#include <pd/pd.h>
+#include <host/host.h>
 #include "power_show_cli.h"
 #include "power_consumption_cli.h"
 
@@ -40,18 +39,6 @@ typedef struct {
     const char* description;
     bool (*execute)(PipeSide*, FuriString*);
 } PowerCmd;
-
-static void power_cli_reset_pd_and_charger(void) {
-    Pd* pd = furi_record_open(RECORD_PD);
-    PdDevice pd_device;
-    pd_reset_config(pd);
-    furi_record_close(RECORD_PD);
-
-    Power* power = furi_record_open(RECORD_POWER);
-    PowerDevice power_device;
-    power_bq2579x_reset_config(power);
-    furi_record_close(RECORD_POWER);
-}
 
 static bool power_cli_off(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
@@ -94,27 +81,18 @@ static bool power_cli_ship_mode(PipeSide* pipe, FuriString* args) {
 static bool power_cli_reboot(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
-
-    power_cli_reset_pd_and_charger();
-
-    Power* power = furi_record_open(RECORD_POWER);
-
-    furi_delay_ms(100);
-    bool success = false;
-    do {
-        success = power_bq2579x_set_power_switch(power, Bq2579xPowerReset);
-        furi_delay_ms(1000);
-    } while(!success);
-
-    furi_record_close(RECORD_POWER);
+    Host* host = furi_record_open(RECORD_HOST);
+    const bool success = host_system_reboot(host);
+    furi_record_close(RECORD_HOST);
     return success;
 }
 
 static bool power_cli_boot(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
-    power_cli_reset_pd_and_charger();
-    furi_hal_power_enter_bootsel();
+    Host* host = furi_record_open(RECORD_HOST);
+    host_enter_bootloader(host);
+    furi_record_close(RECORD_HOST);
     return true;
 }
 
@@ -211,8 +189,7 @@ static const PowerCmd power_cmds[] = {
     {"off", "", "Power off the device, WARNING: Powers on only when connected via USB.", power_cli_off},
     {"ship", "", "Enter ship mode", power_cli_ship_mode},
     {"reboot", "", "Reboot the device", power_cli_reboot},
-    {"boot", "", "Boot MCU to bootloader", power_cli_boot}
-};
+    {"boot", "", "Boot MCU to bootloader", power_cli_boot}};
 
 static void power_cli_print_usage(void) {
     printf("Usage:\r\npower <cmd>\r\nCmd list:\r\n");
