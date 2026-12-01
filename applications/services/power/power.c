@@ -10,7 +10,6 @@
 #include <drivers/bq2579x/bq2579x.h>
 #include <drivers/bq28z620/bq28z620.h>
 #include <furi_bsp.h>
-#include <furi_bsp_linux.h>
 #include <furi_hal_nvm.h>
 #include <settings/settings.h>
 #include <input/input.h>
@@ -468,7 +467,7 @@ static Power* power_alloc(void) {
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
 
     // Only while the host is off: its own transactions share the bus
-    if(instance->bq28z620_header && !furi_bsp_linux_is_load()) {
+    if(instance->bq28z620_header && furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu) {
         uint8_t charge = 0;
         if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
             instance->battery_charge = MIN(charge, 100);
