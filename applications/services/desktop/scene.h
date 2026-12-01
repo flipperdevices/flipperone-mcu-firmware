@@ -2,6 +2,7 @@
  * Desktop scene: a view with enter, exit and event callbacks, switched by the desktop thread.
  */
 #pragma once
+#include <gui/gui.h>
 #include <gui/view.h>
 
 #ifdef __cplusplus
@@ -20,6 +21,13 @@ typedef struct {
 Scene* scene_alloc(const SceneCallbacks* callbacks, void* context);
 
 View* scene_get_view(Scene* scene);
+
+/** A view over the scene's view and earlier layers, added in on_alloc. Starts
+ * disabled; the scene enables it, scene_exit() disables it. */
+View* scene_add_layer(Scene* scene);
+
+/** The layers take the next priorities: keep them free */
+void scene_add_to_gui(Scene* scene, Gui* gui, GuiViewPriority priority);
 
 void scene_enter(Scene* scene, void* app);
 

@@ -408,7 +408,7 @@ static void cpu_app_menu_item_selected(size_t item_id, void* context) {
     if(item_id == CpuMenuItemStop) {
         cpu_app_send_message(instance, CpuAppMessageTypeShutdown);
     } else if(item_id == CpuMenuItemReboot) {
-        popup_menu_set_visible(instance->menu, false);
+        popup_menu_hide(instance->menu);
         cpu_app_send_message(instance, CpuAppMessageTypeReset);
     }
 }

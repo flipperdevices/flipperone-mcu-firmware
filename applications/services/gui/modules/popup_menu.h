@@ -7,13 +7,15 @@
 #include <gui/view.h>
 #include <gui/image.h>
 #include <input/input.h>
+#include <gui/modules/window.h>
 
-#define POPUP_MENU_EXIT_ID SIZE_MAX // Special ID for exit/back action, not a real item ID
+/** Item ID for the callback when Back closed the menu */
+#define POPUP_MENU_EXIT_ID SIZE_MAX
+/** Item ID for the callback when the menu's key closed it */
+#define POPUP_MENU_KEY_ID  (SIZE_MAX - 1)
 
-/** Clay sorts floating elements across the whole screen: above any app's */
-#define POPUP_MENU_Z_INDEX     1000
 /** The softkey that opens the menu, drawn active over it and its selector */
-#define POPUP_MENU_KEY_Z_INDEX (POPUP_MENU_Z_INDEX + 100)
+#define POPUP_MENU_KEY_Z_INDEX (WINDOW_Z_INDEX + 100)
 
 typedef struct PopupMenu PopupMenu;
 typedef struct PopupMenuItem PopupMenuItem;
@@ -40,6 +42,9 @@ void popup_menu_free(PopupMenu* menu);
  * softkey 2 "Power". The label must outlive the menu. */
 void popup_menu_set_softkey(PopupMenu* menu, PopupMenuSoftkeyStyle style, size_t index, const char* label, InputKey key);
 
+/** A hidden menu shows itself on its key by default; with false, the key goes to the views under it */
+void popup_menu_set_key_opens(PopupMenu* menu, bool opens);
+
 /** Only while the menu is hidden: the last layout's pointer to the old title lives until its render. */
 void popup_menu_set_title(PopupMenu* menu, const char* title);
 
@@ -51,7 +56,10 @@ void popup_menu_set_align(PopupMenu* menu, PopupMenuAlign align);
 
 void popup_menu_set_position(PopupMenu* menu, size_t item_id);
 
-void popup_menu_set_visible(PopupMenu* menu, bool visible);
+/** key_pressed: its key opened it and is down, so the key is drawn pressed until released */
+void popup_menu_show(PopupMenu* menu, bool key_pressed);
+
+void popup_menu_hide(PopupMenu* menu);
 
 void popup_menu_set_callback(PopupMenu* menu, PopupMenuCallback callback, void* context);
 

@@ -20,7 +20,7 @@ typedef struct {
 
 static void power_menu_item_selected(size_t item_id, void* context) {
     Desktop* desktop = context;
-    if(item_id == POPUP_MENU_EXIT_ID) {
+    if(item_id == POPUP_MENU_EXIT_ID || item_id == POPUP_MENU_KEY_ID) {
         FURI_LOG_I(TAG, "Exit");
         desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, desktop);
     } else if(item_id == PowerMenuItemStartCpu) {
@@ -56,7 +56,7 @@ static void power_menu_on_enter(Scene* scene, void* app) {
     furi_check(scene_data);
 
     popup_menu_set_position(scene_data->menu, PowerMenuItemStartCpu);
-    popup_menu_set_visible(scene_data->menu, true);
+    popup_menu_show(scene_data->menu, true);
 }
 
 const SceneCallbacks scene_power_menu_callbacks = {
