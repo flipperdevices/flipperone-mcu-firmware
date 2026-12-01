@@ -1,26 +1,73 @@
-# Generated Cmake Pico project filecorelibs
+cmake_minimum_required(VERSION 3.28)
 
-cmake_minimum_required(VERSION 3.13)
+# Every find_package(Python3), the SDK's too, takes the first python3 on PATH: the
+# toolchain bundle's once its environment is set up. Under the SDK's older policies
+# FindPython prefers the newest version, and by default macOS frameworks and Windows
+# registry entries come before PATH.
+set(Python3_FIND_STRATEGY LOCATION)
+set(Python3_FIND_FRAMEWORK LAST)
+set(Python3_FIND_REGISTRY LAST)
 
-# Automatically initialise required git submodules if not done yet
+# Make sure every git submodule the build needs is checked out.
 find_package(Git QUIET)
 if(Git_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+    # Check the status of git submodules first so a routine configure never hits the network.
     execute_process(
-        COMMAND ${GIT_EXECUTABLE} submodule update --init --depth 1
+        COMMAND ${GIT_EXECUTABLE} submodule status --recursive
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        RESULT_VARIABLE GIT_SUBMOD_RESULT
+        OUTPUT_VARIABLE _fw_submodules
+        RESULT_VARIABLE _fw_git_status
+        ERROR_QUIET
     )
-    if(NOT GIT_SUBMOD_RESULT EQUAL "0")
-        message(WARNING "git submodule update --init failed (${GIT_SUBMOD_RESULT})")
+
+    # A line starting with '-' is a submodule that has not been initialised
+    if(NOT _fw_git_status EQUAL 0 OR _fw_submodules MATCHES "(^|\n)-")
+        message(STATUS "Fetching missing git submodules")
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} submodule update --init --recursive --depth 1
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            RESULT_VARIABLE _fw_git_status
+        )
+
+        # Error out here, not in the build step (on empty globs)
+        if(NOT _fw_git_status EQUAL 0)
+            message(FATAL_ERROR
+                "git submodule update --init --recursive failed (${_fw_git_status}). "
+                "Run it by hand in ${CMAKE_CURRENT_SOURCE_DIR} and re-run cmake.")
+        endif()
+    else()
+        # '+' is a submodule checked out at another commit than this tree records
+        # (e.g. after a pull that moved it), 'U' one with merge conflicts. Only
+        # warn: it may just as well be work in progress inside the submodule, and
+        # configure must not throw that away.
+        string(REPLACE "\n" ";" _fw_lines "${_fw_submodules}")
+        set(_fw_stale "")
+        foreach(_fw_line IN LISTS _fw_lines)
+            if(_fw_line MATCHES "^[+U][0-9a-f]+ ([^ ]+)")
+                list(APPEND _fw_stale "${CMAKE_MATCH_1}")
+            endif()
+        endforeach()
+        if(_fw_stale)
+            list(JOIN _fw_stale ", " _fw_stale)
+            message(WARNING
+                "Submodules not at the commit this tree records: ${_fw_stale}. "
+                "Unless that is intentional, run "
+                "'git submodule update --init --recursive'.")
+        endif()
     endif()
 endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# No C++ modules here; clangd rejects the module-scan flags CMake adds for GCC
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-set(FW_TARGET "f1" CACHE STRING "Hardware target, a directory under targets/")
+set(FW_TARGET "f2" CACHE STRING "Hardware target, a directory under targets/")
 set(FIRMWARE_ORIGIN "Official" CACHE STRING "Firmware origin")
+# A TBYB image starts only via a flash-update boot, which the bootrom does not do
+# after an absolute-family UF2.
+option(FW_RECOVERY "Build recovery.uf2: no TBYB, partition table and firmware in one UF2" OFF)
 
 # version.c reports the target as a bare number, so f1 -> 1
 if(NOT FW_TARGET MATCHES "^f([0-9]+)$")
@@ -31,6 +78,9 @@ set(FIRMWARE_TARGET "${CMAKE_MATCH_1}")
 # Initialise pico_sdk from installed location
 # (note this can come from environment, CMake cache etc)
 
+# The pinned tools are in toolchain.json; the version lines below copy it for the
+# Raspberry Pi Pico VS Code extension. scripts/toolchain/toolchain.py keeps them in
+# sync, and cmake/toolchain_check.cmake checks them on every configure.
 # == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
 if(WIN32)
     set(USERHOME $ENV{USERPROFILE})
@@ -45,18 +95,32 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-# TODO: custom board with RP2350_B_
+
+# Define our board
 set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/targets/ CACHE STRING "Board header directories" FORCE)
 set(PICO_BOARD "board_mcu_2350" CACHE STRING "Board type" FORCE)
 set(TINYUSB_OPT_OS OPT_OS_FREERTOS CACHE STRING "TinyUSB OS option")
 
 # Pull in Raspberry Pi Pico SDK (must be before project)
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/toolchain_find.cmake")
 include("lib/sdk/pico_sdk_import.cmake")
 
 project(flipperone-mcu-firmware C CXX ASM)
 
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
+
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/toolchain_check.cmake")
+
+# build/current follows the preset configured or built last
+set(FW_SOURCE_DIR "${CMAKE_SOURCE_DIR}")
+set(FW_BUILD_DIR "${CMAKE_BINARY_DIR}")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/build_link.cmake")
+add_custom_target(build_link
+    COMMAND ${CMAKE_COMMAND} -DFW_SOURCE_DIR=${FW_SOURCE_DIR} -DFW_BUILD_DIR=${FW_BUILD_DIR}
+        -P "${CMAKE_CURRENT_LIST_DIR}/cmake/build_link.cmake"
+    COMMENT "Linking build/current"
+    VERBATIM)
 
 # Enable warnings and treat as errors
 add_compile_options(-fno-strict-aliasing)
@@ -69,6 +133,9 @@ add_compile_options(-Wno-unused-but-set-variable)
 
 # clay.c has some warnings also
 add_compile_options(-Wno-unknown-pragmas)
+
+# Debug builds: the Pico SDK sets -Og -g; NDEBUG keeps assert() out, FURI_DEBUG turns furi_assert on
+add_compile_definitions($<$<CONFIG:Debug>:NDEBUG> $<$<CONFIG:Debug>:FURI_DEBUG>)
 
 # The set of sources and include directories is described by the target, see
 # targets/target_api.cmake for how a target inherits from another one.
@@ -84,7 +151,16 @@ add_executable(${PROJECT_NAME}
     ${CMAKE_CURRENT_LIST_DIR}/lib/nanopb/pb_common.c
     ${CMAKE_CURRENT_LIST_DIR}/lib/nanopb/pb_encode.c
     ${CMAKE_CURRENT_LIST_DIR}/lib/nanopb/pb_decode.c
+    # The OTP block signatures (furi_hal_otp.c)
+    ${CMAKE_CURRENT_LIST_DIR}/lib/micro-ecc/uECC.c
 )
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/lib/micro-ecc)
+# secp256r1 only, in plain C: its Thumb-2 assembly is not used
+set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/lib/micro-ecc/uECC.c PROPERTIES COMPILE_DEFINITIONS
+    "uECC_SUPPORTS_secp160r1=0;uECC_SUPPORTS_secp192r1=0;uECC_SUPPORTS_secp224r1=0;uECC_SUPPORTS_secp256k1=0;uECC_PLATFORM=uECC_arch_other")
+set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/lib/micro-ecc/uECC.c PROPERTIES COMPILE_OPTIONS -Wno-maybe-uninitialized)
+# Also for a build of only this target
+add_dependencies(${PROJECT_NAME} build_link)
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE 
     PICO_DEFAULT_UART_TX_PIN=0
@@ -99,8 +175,11 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
     # TODO: When enabling multi-core, this needs to be disabled and the correct flash access mechanism implemented
     PICO_FLASH_ASSUME_CORE1_SAFE=1
     #PICO_USE_SW_SPIN_LOCKS=0
-    PICO_CRT0_IMAGE_TYPE_TBYB=0
 )
+if(NOT FW_RECOVERY)
+    # TBYB: a new image boots only via a flash-update boot and commits by buying.
+    target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+endif()
 
 pico_add_linker_script_override_path(${PROJECT_NAME} "${CMAKE_CURRENT_LIST_DIR}/targets")
 # Link-time heap symbols (__heap_start__, __heap_end__, __heap_size__).
@@ -124,10 +203,15 @@ target_link_options(${PROJECT_NAME} PRIVATE
     "LINKER:--wrap=_realloc_r"
 )
 
-include(lib/corelibs/lib/version/CMakeLists.txt)
-
 pico_set_program_name(${PROJECT_NAME} "${PROJECT_NAME}")
-pico_set_program_version(${PROJECT_NAME} "0.1")
+
+# Version: git tag on HEAD wins, FW_IMAGE_* is the dev fallback; packs the
+# picobin version word (see cmake/fw_version.cmake).
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/fw_version.cmake")
+
+# Build metadata for version.c (commit, branch, dirty flag...) as a
+# build-time generated version.inc.h, not the configure-time corelibs
+include("${CMAKE_CURRENT_LIST_DIR}/scripts/cmake/version.cmake")
 
 # Modify the below lines to enable/disable output over UART/USB
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
@@ -166,6 +250,7 @@ target_link_libraries(${PROJECT_NAME}
     hardware_watchdog
     hardware_clocks
     pico_unique_id
+    pico_sha256
     uart_pio
     tinyusb_device
     cli
@@ -177,11 +262,21 @@ target_link_libraries(${PROJECT_NAME}
     assets
     mlib
     kvstore
-    kvstore_default
+    kvstore_logkvs
+    blockdevice_flash
     rtt
 )
 
 pico_add_extra_outputs(${PROJECT_NAME})
+
+# The I2C slave ISR runs above FURI_CRITICAL, also during flash erase/program:
+# its whole path must be in RAM. Checked on every link, see the script header.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/scripts/isr_ram_check.py --quiet
+            --nm ${CMAKE_NM} --objdump ${CMAKE_OBJDUMP} $<TARGET_FILE:${PROJECT_NAME}>
+    COMMENT "Checking that the I2C ISR path is RAM-only"
+    VERBATIM)
 
 # Build partition table .bin and .u2f
 pico_init_picotool()
@@ -194,7 +289,24 @@ if(picotool_FOUND)
         COMMENT "Building partition table"
     )
     add_dependencies(${PROJECT_NAME} partition_table)
+
+    if(FW_RECOVERY)
+        add_custom_target(recovery ALL
+            COMMAND picotool uf2 combine
+                ${CMAKE_CURRENT_BINARY_DIR}/partition_table.uf2
+                ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.uf2
+                ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
+                --partition 0
+            BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
+            COMMENT "Building recovery image"
+            VERBATIM
+        )
+        add_dependencies(recovery ${PROJECT_NAME})
+    endif()
 else()
+    if(FW_RECOVERY)
+        message(FATAL_ERROR "FW_RECOVERY needs picotool to build recovery.uf2")
+    endif()
     message(WARNING "picotool not found, partition table will not be built")
 endif()
 # The binary name is the same for every board, so say which one this is. A custom

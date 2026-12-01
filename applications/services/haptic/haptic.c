@@ -18,6 +18,7 @@ struct Haptic {
     FuriMessageQueue* message_queue;
     FuriEventLoopTimer* timer;
     HapticDevice device;
+    bool enabled; // Written by the service thread, read by any
 };
 
 typedef enum {
@@ -25,6 +26,7 @@ typedef enum {
     HapticMessageTypeStart,
     HapticMessageTypeStop,
     HapticMessageTypeCalibrate,
+    HapticMessageTypeSetEnabled,
 } HapticMessageType;
 
 typedef struct {
@@ -36,6 +38,7 @@ typedef struct {
             Drv2605lEffect effect_index;
             uint32_t time_ms;
         } play_effect;
+        bool enabled;
     } as;
 } HapticMessage;
 
@@ -67,10 +70,7 @@ static void haptic_stop_playback(Haptic* instance) {
 
 // Runs auto-calibration, reads back the resulting coefficients and persists
 // them to NVM. Returns true only if every step succeeded.
-static bool haptic_auto_calibrate_and_save(
-    Haptic* instance,
-    Drv2605lCalibrationData* calib_data,
-    uint32_t calib_data_size) {
+static bool haptic_auto_calibrate_and_save(Haptic* instance, Drv2605lCalibrationData* calib_data, uint32_t calib_data_size) {
     if(!drv2605l_auto_calibration(instance->haptic_header)) {
         FURI_LOG_E(TAG, "Haptic auto-calibration failed");
         return false;
@@ -83,8 +83,7 @@ static bool haptic_auto_calibrate_and_save(
         return false;
     }
 
-    if(furi_hal_nvm_set_struct(SETTINGS_HAPTIC_CALIB_DATA, calib_data, calib_data_size) !=
-       FuriHalNvmStorageOK) {
+    if(furi_hal_nvm_set_struct(SETTINGS_HAPTIC_CALIB_DATA, calib_data, calib_data_size) != FuriHalNvmStorageOK) {
         FURI_LOG_E(TAG, "Failed to save haptic calibration data to NVM");
         return false;
     }
@@ -133,11 +132,18 @@ static void haptic_message_queue_callback(FuriEventLoopObject* object, void* con
 
     switch(msg.type) {
     case HapticMessageTypePlayEffect:
+        // Queued before the haptics were turned off
+        if(!instance->enabled) {
+            break;
+        }
         haptic_start_off_timer(instance, msg.as.play_effect.time_ms);
         drv2605l_trigger_set_effect_and_play(instance->haptic_header, msg.as.play_effect.effect_index);
         result = true;
         break;
     case HapticMessageTypeStart:
+        if(!instance->enabled) {
+            break;
+        }
         haptic_start_off_timer(instance, HAPTIC_TIMEOUT_OFF_MS);
         drv2605l_trigger_go(instance->haptic_header, true);
         result = true;
@@ -150,6 +156,16 @@ static void haptic_message_queue_callback(FuriEventLoopObject* object, void* con
     case HapticMessageTypeCalibrate:
         haptic_stop_playback(instance);
         result = haptic_calibration(instance, true);
+        break;
+    case HapticMessageTypeSetEnabled:
+        __atomic_store_n(&instance->enabled, msg.as.enabled, __ATOMIC_RELAXED);
+        if(furi_hal_nvm_set_bool(SETTINGS_HAPTIC_ENABLED, msg.as.enabled) != FuriHalNvmStorageOK) {
+            FURI_LOG_E(TAG, "Failed to save %s", SETTINGS_HAPTIC_ENABLED);
+        }
+        if(!msg.as.enabled && instance->haptic_header) {
+            haptic_stop_playback(instance);
+        }
+        result = true;
         break;
     default:
         furi_crash("Invalid message type");
@@ -196,6 +212,10 @@ static Haptic* haptic_alloc(void) {
 
     instance->timer = furi_event_loop_timer_alloc(instance->event_loop, haptic_timer_callback, FuriEventLoopTimerTypeOnce, instance);
 
+    if(furi_hal_nvm_get_bool(SETTINGS_HAPTIC_ENABLED, &instance->enabled) != FuriHalNvmStorageOK) {
+        instance->enabled = true;
+    }
+
     furi_record_create(RECORD_HAPTIC, instance);
 
     return instance;
@@ -227,7 +247,7 @@ bool haptic_play_effect(Haptic* instance, Drv2605lEffect effect_index, uint32_t 
     furi_check(instance);
     furi_check(effect_index < Drv2605lEffectCountMax);
 
-    if(haptic_is_device_initialized(instance, NULL)) {
+    if(haptic_is_enabled(instance) && haptic_is_device_initialized(instance, NULL)) {
         const HapticMessage msg = {
             .type = HapticMessageTypePlayEffect,
             .as.play_effect =
@@ -245,7 +265,7 @@ bool haptic_play_effect(Haptic* instance, Drv2605lEffect effect_index, uint32_t 
 
 bool haptic_start(Haptic* instance) {
     furi_check(instance);
-    if(haptic_is_device_initialized(instance, NULL)) {
+    if(haptic_is_enabled(instance) && haptic_is_device_initialized(instance, NULL)) {
         const HapticMessage msg = {
             .type = HapticMessageTypeStart,
         };
@@ -287,4 +307,19 @@ bool haptic_force_auto_calibrate(Haptic* instance) {
 
     haptic_send_message(instance, &msg);
     return result;
+}
+
+void haptic_set_enabled(Haptic* instance, bool enabled) {
+    furi_check(instance);
+    HapticMessage msg = {
+        .type = HapticMessageTypeSetEnabled,
+        .lock = api_lock_alloc_locked(),
+        .as.enabled = enabled,
+    };
+    haptic_send_message(instance, &msg);
+}
+
+bool haptic_is_enabled(Haptic* instance) {
+    furi_check(instance);
+    return __atomic_load_n(&instance->enabled, __ATOMIC_RELAXED);
 }

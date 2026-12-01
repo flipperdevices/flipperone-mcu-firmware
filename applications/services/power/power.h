@@ -1,3 +1,6 @@
+/** @file
+ * Power service: battery, charger and power meter, auto power off.
+ */
 #pragma once
 #include <furi.h>
 #include <drivers/bq2579x/bq2579x_reg.h>
@@ -81,6 +84,27 @@ bool power_bq28z620_get_state_of_health(Power* instance, uint8_t* state_of_healt
 bool power_bq28z620_get_charging_voltage(Power* instance, float* charging_voltage);
 bool power_bq28z620_get_charging_current(Power* instance, int16_t* charging_current);
 bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capacity);
+
+/** Switch the whole device off; false when the charger did not take it.
+ * It stays on while external power keeps the system up. */
+bool power_off(Power* instance);
+
+/** The battery charge in percent, read once when the service started with
+ * the host off; false when it is not known. */
+bool power_get_battery_charge(Power* instance, uint8_t* percent);
+
+/** Power off after time_s without a key press or a touch: 0 never, at most
+ * an hour. Kept in NVM. */
+void power_auto_off_set_time(Power* instance, uint32_t time_s);
+
+uint32_t power_auto_off_get_time(Power* instance);
+
+/** While held the countdown stops, on release it starts over. The host holds
+ * it while it is powered. */
+void power_auto_off_hold(Power* instance, bool hold);
+
+/** Seconds until the auto power off, rounded up; false when not counting down. */
+bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s);
 
 #ifdef __cplusplus
 }

@@ -28,6 +28,12 @@ struct Canvas {
     int32_t scissors_y1;
 
     bool allocated_by_malloc;
+
+    // One clay_render_do_render() pass: the clock its animations are drawn at,
+    // and the shortest time until one of them wants another pass
+    uint32_t render_time_ms;
+    uint32_t redraw_delay_ms;
+    bool redraw_pending;
 };
 
 typedef struct {
@@ -40,7 +46,7 @@ static U8G2FontRender render_font_renderers[FontMax];
 static const void* render_get_font_by_id(Font font_id) {
     switch(font_id) {
     case FontBody:
-        return u8g2_font_haxrcorp4089_tr;
+        return u8g2_font_haxrcorp4090_tr;
     case FontButton:
         return u8g2_font_helvB08_tr;
     case FontKeyboard:
@@ -50,7 +56,7 @@ static const void* render_get_font_by_id(Font font_id) {
     case FontBig:
         return u8g2_font_born2bsporty2_tn;
     default:
-        return u8g2_font_haxrcorp4089_tr;
+        return u8g2_font_haxrcorp4090_tr;
     }
 }
 
@@ -552,60 +558,181 @@ static void render_text(Canvas* canvas, Clay_BoundingBox* bb, Clay_TextRenderDat
     u8g2_font_render_print_multiline(font_render, bb->x, bb->y, text_data->stringContents.chars, text_data->stringContents.length, &ctx);
 }
 
+/* Mono1 to Gray8 for 4 pixels: a nibble of source bits, the most significant
+ * bit first, becomes 4 bytes stored little endian. */
+#define MONO1_NIBBLE(n) ((((n) & 8) ? 0u : 0xFFu) | (((n) & 4) ? 0u : 0xFF00u) | (((n) & 2) ? 0u : 0xFF0000u) | (((n) & 1) ? 0u : 0xFF000000u))
+
+static const uint32_t mono1_nibble[16] = {
+    MONO1_NIBBLE(0),
+    MONO1_NIBBLE(1),
+    MONO1_NIBBLE(2),
+    MONO1_NIBBLE(3),
+    MONO1_NIBBLE(4),
+    MONO1_NIBBLE(5),
+    MONO1_NIBBLE(6),
+    MONO1_NIBBLE(7),
+    MONO1_NIBBLE(8),
+    MONO1_NIBBLE(9),
+    MONO1_NIBBLE(10),
+    MONO1_NIBBLE(11),
+    MONO1_NIBBLE(12),
+    MONO1_NIBBLE(13),
+    MONO1_NIBBLE(14),
+    MONO1_NIBBLE(15),
+};
+
+// Draw width pixels of one Mono1 row starting at image column sx
+static void render_mono1_row(Color* dst, const uint8_t* src, const uint8_t* mask, int32_t sx, int32_t width) {
+    int32_t i = 0;
+    while(i < width) {
+        const uint8_t bits = src[sx >> 3];
+        const uint8_t visible = mask ? mask[sx >> 3] : 0xFF;
+        // Whole source bytes, 8 pixels at a time
+        if((sx & 7) == 0 && width - i >= 8 && (visible == 0xFF || visible == 0x00)) {
+            if(visible) {
+                memcpy(&dst[i], &mono1_nibble[bits >> 4], 4);
+                memcpy(&dst[i + 4], &mono1_nibble[bits & 0x0F], 4);
+            }
+            i += 8;
+            sx += 8;
+            continue;
+        }
+        const uint8_t bit = 0x80 >> (sx & 7);
+        if(visible & bit) dst[i] = (bits & bit) ? 0x00 : 0xFF;
+        i++;
+        sx++;
+    }
+}
+
+// Rounded to the nearest, exact at both ends
+static inline Color render_blend(Color dst, Color src, uint8_t alpha) {
+    return (Color)((dst * (255 - alpha) + src * alpha + 127) / 255);
+}
+
+static inline bool render_mask_bit(const uint8_t* row, int32_t x) {
+    return row[x >> 3] & (0x80 >> (x & 7));
+}
+
+void canvas_draw_image(Canvas* canvas, int32_t x, int32_t y, const Image* image, bool mirror_x, uint8_t alpha) {
+    furi_check(image);
+    if(alpha == 0) {
+        return;
+    }
+
+    // A non-empty intersection with the scissors lies inside the canvas: no checks below
+    const int32_t x0 = MAX(x, canvas->scissors_x0);
+    const int32_t y0 = MAX(y, canvas->scissors_y0);
+    const int32_t x1 = MIN(x + (int32_t)image->width, canvas->scissors_x1);
+    const int32_t y1 = MIN(y + (int32_t)image->height, canvas->scissors_y1);
+    if(x0 >= x1 || y0 >= y1) return;
+
+    // Image coordinates of the first drawn pixel
+    const int32_t src_x0 = x0 - x;
+    const int32_t src_y0 = y0 - y;
+    const uint32_t mono1_stride = image_mono1_stride(image->width);
+    const bool gray8 = image->format == ImageFormatRawGray8;
+    if(!gray8 && image->format != ImageFormatMono1) {
+        FURI_LOG_E(TAG, "Unsupported image format: %d", image->format);
+        return;
+    }
+
+    Color* dst = &canvas->data[y0 * canvas->width + x0];
+    const uint8_t* mask = image->mask ? image->mask + src_y0 * mono1_stride : NULL;
+    const uint8_t* src = (const uint8_t*)image->data + src_y0 * (gray8 ? image->width : mono1_stride);
+
+    for(int32_t row = y0; row < y1; row++) {
+        if(!mirror_x && alpha == 255) {
+            if(!gray8) {
+                render_mono1_row(dst, src, mask, src_x0, x1 - x0);
+            } else if(!mask) {
+                memcpy(dst, src + src_x0, x1 - x0);
+            } else {
+                for(int32_t i = 0, sx = src_x0; i < x1 - x0; i++, sx++) {
+                    if(render_mask_bit(mask, sx)) {
+                        dst[i] = src[sx];
+                    }
+                }
+            }
+        } else {
+            for(int32_t i = 0; i < x1 - x0; i++) {
+                const int32_t sx = mirror_x ? (int32_t)image->width - 1 - (src_x0 + i) : src_x0 + i;
+                if(mask && !render_mask_bit(mask, sx)) {
+                    continue;
+                }
+                const Color pixel = gray8 ? src[sx] : (render_mask_bit(src, sx) ? 0x00 : 0xFF);
+                dst[i] = alpha == 255 ? pixel : render_blend(dst[i], pixel, alpha);
+            }
+        }
+        src += gray8 ? image->width : mono1_stride;
+        if(mask) {
+            mask += mono1_stride;
+        }
+        dst += canvas->width;
+    }
+}
+
+uint32_t canvas_get_render_time(Canvas* canvas) {
+    return canvas->render_time_ms;
+}
+
+void canvas_request_redraw(Canvas* canvas, uint32_t delay_ms) {
+    if(!canvas->redraw_pending || delay_ms < canvas->redraw_delay_ms) {
+        canvas->redraw_delay_ms = delay_ms;
+    }
+    canvas->redraw_pending = true;
+}
+
+bool canvas_get_redraw_delay(Canvas* canvas, uint32_t* delay_ms) {
+    if(canvas->redraw_pending) {
+        *delay_ms = canvas->redraw_delay_ms;
+    }
+    return canvas->redraw_pending;
+}
+
+typedef struct {
+    int32_t x0, y0, x1, y1;
+} RenderScissors;
+
+static RenderScissors render_scissors_narrow(Canvas* canvas, const Clay_BoundingBox* bb) {
+    const RenderScissors saved = {canvas->scissors_x0, canvas->scissors_y0, canvas->scissors_x1, canvas->scissors_y1};
+    canvas->scissors_x0 = MAX(canvas->scissors_x0, (int32_t)bb->x);
+    canvas->scissors_y0 = MAX(canvas->scissors_y0, (int32_t)bb->y);
+    canvas->scissors_x1 = MIN(canvas->scissors_x1, (int32_t)(bb->x + bb->width));
+    canvas->scissors_y1 = MIN(canvas->scissors_y1, (int32_t)(bb->y + bb->height));
+    return saved;
+}
+
+static void render_scissors_restore(Canvas* canvas, const RenderScissors* saved) {
+    canvas->scissors_x0 = saved->x0;
+    canvas->scissors_y0 = saved->y0;
+    canvas->scissors_x1 = saved->x1;
+    canvas->scissors_y1 = saved->y1;
+}
+
 static void render_image(Canvas* canvas, Clay_BoundingBox* bb, Clay_ImageRenderData* image_data) {
     Image* image = (Image*)image_data->imageData;
     furi_check(image);
 
     RENDER_DEBUG(TAG, "Image");
     RENDER_DEBUG(TAG, "    [x: %.1f, y: %.1f, w: %.1f, h: %.1f] c%X", bb->x, bb->y, bb->width, bb->height, render_color(image_data->backgroundColor));
-    RENDER_DEBUG(
-        TAG,
-        "    [%.1f, %.1f, %.1f, %.1f]",
-        image_data->cornerRadius.topLeft,
-        image_data->cornerRadius.topRight,
-        image_data->cornerRadius.bottomRight,
-        image_data->cornerRadius.bottomLeft);
     RENDER_DEBUG(TAG, "    [img w: %lu, h: %lu]", image->width, image->height);
 
-    const uint8_t* data = image->data;
-    switch(image->format) {
-    case ImageFormatRawGray8: {
-        // Clip source dimensions to the target bounding box
-        int32_t src_w = (int32_t)MIN(image->width, bb->width);
-        int32_t src_h = (int32_t)MIN(image->height, bb->height);
-        int32_t dst_x0 = (int32_t)bb->x;
-        int32_t dst_y0 = (int32_t)bb->y;
+    // Unscaled from the box's top left corner: a smaller box crops it
+    const RenderScissors saved = render_scissors_narrow(canvas, bb);
+    canvas_draw_image(canvas, (int32_t)bb->x, (int32_t)bb->y, image, false, 255);
+    render_scissors_restore(canvas, &saved);
+}
 
-        /*
-         * Fast path (no scissor clipping needed):
-         *
-         * The source image is grayscale (1 byte/pixel) and fully opaque
-         * (alpha = 255).  Since no alpha blending is required we can
-         * memcpy entire rows at once — much faster than calling
-         * render_set_pixel() once per pixel (which does bounds checks
-         * and blending math even for opaque pixels).
-         *
-         * Slow path (with scissor clipping):
-         * Fall back to pixel-by-pixel rendering which respects the
-         * scissor rectangle.
-         */
-        if(dst_x0 >= canvas->scissors_x0 && dst_y0 >= canvas->scissors_y0 && dst_x0 + src_w <= canvas->scissors_x1 && dst_y0 + src_h <= canvas->scissors_y1) {
-            for(int32_t y = 0; y < src_h; y++) {
-                memcpy(&canvas->data[(dst_y0 + y) * canvas->width + dst_x0], &data[y * image->width], src_w);
-            }
-        } else {
-            for(int32_t y = 0; y < src_h; y++) {
-                for(int32_t x = 0; x < src_w; x++) {
-                    uint8_t pixel = data[y * image->width + x];
-                    render_set_pixel(canvas, dst_x0 + x, dst_y0 + y, (ColorA){.color = pixel, .alpha = 255});
-                }
-            }
-        }
-        break;
-    }
-    default:
-        FURI_LOG_E(TAG, "Unsupported image format: %d", image->format);
-    }
+static void render_custom(Canvas* canvas, Clay_BoundingBox* bb, Clay_CustomRenderData* custom_data) {
+    const ClayCustomElement* element = custom_data->customData;
+    furi_check(element && element->render);
+
+    RENDER_DEBUG(TAG, "Custom");
+    RENDER_DEBUG(TAG, "    [x: %.1f, y: %.1f, w: %.1f, h: %.1f]", bb->x, bb->y, bb->width, bb->height);
+
+    const RenderScissors saved = render_scissors_narrow(canvas, bb);
+    element->render(canvas, bb, element->context);
+    render_scissors_restore(canvas, &saved);
 }
 
 static void render_scissor_start(Canvas* canvas, Clay_BoundingBox* bb) {
@@ -633,6 +760,9 @@ static void render_scissor_reset(Canvas* canvas) {
 }
 
 void clay_render_do_render(Canvas* canvas, Clay_RenderCommandArray* render_commands) {
+    canvas->render_time_ms = furi_get_tick();
+    canvas->redraw_pending = false;
+
     for(int i = 0; i < render_commands->length; i++) {
         Clay_RenderCommand* render_command = &render_commands->internalArray[i];
         Clay_BoundingBox bounding_box = render_command->boundingBox;
@@ -685,7 +815,7 @@ void clay_render_do_render(Canvas* canvas, Clay_RenderCommandArray* render_comma
             render_scissor_reset(canvas);
             break;
         case CLAY_RENDER_COMMAND_TYPE_CUSTOM:
-            furi_crash("Custom render commands are not supported");
+            render_custom(canvas, &bounding_box, &render_command->renderData.custom);
             break;
         }
     }
@@ -725,6 +855,9 @@ static Canvas* canvas_alloc_in_place_internal(void* buffer, size_t width, size_t
     canvas->height = height;
     render_scissor_reset(canvas);
     canvas->allocated_by_malloc = allocated_by_malloc;
+    canvas->render_time_ms = 0;
+    canvas->redraw_delay_ms = 0;
+    canvas->redraw_pending = false;
 
     return canvas;
 }
