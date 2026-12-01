@@ -65,6 +65,12 @@ void furi_bsp_expander_main_write_output(uint16_t output_mask);
  */
 uint16_t furi_bsp_expander_main_read_output(void);
 
+/** Set the outputs in mask to value under the expander's lock. A writer that
+ * reads and writes in two steps can still overwrite it.
+ * @return false when the expander did not answer; nothing written then
+ */
+bool furi_bsp_expander_main_modify_output(uint16_t mask, uint16_t value);
+
 /** Control the main expander interrupt handler
  * @param control - whether to turn on or off the interrupt handler
  */
