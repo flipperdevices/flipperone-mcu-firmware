@@ -22,6 +22,7 @@ typedef enum {
     DesktopSceneEventTypeEnterCpuRecoveryMenu,
     DesktopSceneEventTypeEnterTestingMenu,
     DesktopSceneEventTypeEnterLedsMenu,
+    DesktopSceneEventTypeEnterBatteryInfo,
 
     DesktopSceneEventTypePowerUpdate,
 
