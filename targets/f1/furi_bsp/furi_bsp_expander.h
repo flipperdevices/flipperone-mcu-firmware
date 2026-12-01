@@ -65,6 +65,16 @@ void furi_bsp_expander_main_write_output(uint16_t output_mask);
  */
 uint16_t furi_bsp_expander_main_read_output(void);
 
+/** Set the outputs in mask to value under the expander's lock. A writer that
+ * reads and writes in two steps can still overwrite it.
+ * @return false when the expander did not answer; nothing written then
+ */
+bool furi_bsp_expander_main_modify_output(uint16_t mask, uint16_t value);
+
+/** The inputs (InputExpMain) low when the interrupt thread last read them, with no
+ * bus access: reading the input port would clear latched interrupts. */
+InputExpMain furi_bsp_expander_main_get_low_inputs(void);
+
 /** Control the main expander interrupt handler
  * @param control - whether to turn on or off the interrupt handler
  */
@@ -76,8 +86,10 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control);
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void);
 
 /** Hold the up ports 5 V rail (USB ports, HDMI pull-ups, USB-C mux) on while it has users.
- * A running host holds it itself; a host power change drops it for a moment. */
-void furi_bsp_expander_up_ports_power_acquire(void);
+ * A running host holds it itself; a host power change drops it for a moment.
+ * @return false when the rail could not be switched on; not counted then
+ */
+bool furi_bsp_expander_up_ports_power_acquire(void);
 
 void furi_bsp_expander_up_ports_power_release(void);
 

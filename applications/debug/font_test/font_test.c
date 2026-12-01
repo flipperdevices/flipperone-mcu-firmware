@@ -18,6 +18,7 @@ static const char* font_test_names[] = {
     [FontKeyboard] = "FontKeyboard profont11",
     [FontBusy9] = "FontBusy9    busy9_9px",
     [FontBig] = "FontBig    Born2bSportyV2",
+    [FontBig2x] = "FontBig2x    Born2bSportyV2 2x",
 };
 
 typedef struct {

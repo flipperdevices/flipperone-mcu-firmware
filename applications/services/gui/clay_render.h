@@ -6,14 +6,14 @@
 #include "image.h"
 
 typedef enum {
-    FontBody, // haxrcorp4090 FlipCTL
-    FontButton, // helvB08
-    FontKeyboard, // profont11
-    FontBusy9, // busy9
-    FontBig, // Born2bSportyV2
+    FontBody, /**< haxrcorp4090 FlipCTL */
+    FontButton, /**< helvB08 */
+    FontKeyboard, /**< profont11 */
+    FontBusy9, /**< busy9 */
+    FontBig, /**< Born2bSportyV2 */
+    FontBig2x, /**< Born2bSportyV2, each pixel drawn 2x2 */
 
-    // Special value, used to determine the size of the Font enum. Do not use.
-    FontMax,
+    FontMax, /**< The number of fonts, not a font */
 } Font;
 
 typedef struct Canvas Canvas;

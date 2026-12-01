@@ -8,7 +8,23 @@
 
 typedef enum {
     PowerSettingsItemAutoOff = 0,
+    PowerSettingsItemUpPorts,
+    PowerSettingsItemGpio5v0,
+    PowerSettingsItemGpio3v3,
+    PowerSettingsItemBatteryInfo,
 } PowerSettingsItem;
+
+static const char* const output_values[] = {"OFF", "ON"};
+
+static const struct {
+    const char* text;
+    const char* help; // Or NULL
+    PowerOutput output;
+} output_items[] = {
+    {"USB-A & USB-C2 5V", "Energy usage will be higher when\nUSB-A & USB-C2 power is ON", PowerOutputUpPorts},
+    {"GPIO 5V", NULL, PowerOutputGpio5v0},
+    {"GPIO 3.3V", NULL, PowerOutputGpio3v3},
+};
 
 static const struct {
     const char* text;
@@ -28,6 +44,7 @@ typedef struct {
     Desktop* desktop;
     Menu* menu;
     MenuItem* auto_off_item;
+    MenuItem* output_items[COUNT_OF(output_items)];
 } PowerSettingsData;
 
 static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* context) {
@@ -38,6 +55,8 @@ static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* c
 
     if(item == NULL) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSettingsMenu, scene);
+    } else if(item_id == PowerSettingsItemBatteryInfo) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterBatteryInfo, scene);
     }
 }
 
@@ -50,6 +69,24 @@ static void power_settings_auto_off_callback(MenuItem* item, size_t selector_ind
     power_auto_off_set_time(power, auto_off_time_values[selector_index].value);
     furi_record_close(RECORD_POWER);
     menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, selector_index, auto_off_time_values[selector_index].text);
+}
+
+static void power_settings_output_callback(MenuItem* item, size_t selector_index, void* context) {
+    furi_check(context);
+    Scene* scene = context;
+    PowerSettingsData* scene_data = scene_get_data(scene);
+
+    for(size_t i = 0; i < COUNT_OF(output_items); i++) {
+        if(scene_data->output_items[i] != item) {
+            continue;
+        }
+        Power* power = furi_record_open(RECORD_POWER);
+        const bool switched = power_output_set_enabled(power, output_items[i].output, selector_index == 1);
+        furi_record_close(RECORD_POWER);
+        if(switched) {
+            menu_item_selector_set_value(scene_data->menu, item, selector_index, output_values[selector_index]);
+        }
+    }
 }
 
 static void power_settings_on_enter(Scene* scene, void* context) {
@@ -78,6 +115,21 @@ static void power_settings_on_enter(Scene* scene, void* context) {
         }
     }
     menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, index, auto_off_time_values[index].text);
+
+    power = furi_record_open(RECORD_POWER);
+    for(size_t i = 0; i < COUNT_OF(output_items); i++) {
+        MenuItem* item = menu_add_item(scene_data->menu, output_items[i].text, PowerSettingsItemUpPorts + i, MenuItemSubTypeSelector);
+        if(output_items[i].help) {
+            menu_item_set_help(scene_data->menu, item, output_items[i].help);
+        }
+        menu_item_selector_configure(scene_data->menu, item, COUNT_OF(output_values), power_settings_output_callback);
+        const size_t value = power_output_is_enabled(power, output_items[i].output) ? 1 : 0;
+        menu_item_selector_set_value(scene_data->menu, item, value, output_values[value]);
+        scene_data->output_items[i] = item;
+    }
+    furi_record_close(RECORD_POWER);
+
+    menu_add_item(scene_data->menu, "Battery Info", PowerSettingsItemBatteryInfo, MenuItemSubTypeNone);
     menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
