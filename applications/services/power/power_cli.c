@@ -9,8 +9,8 @@
 #include "power_consumption_cli.h"
 
 typedef struct {
-    bool is_charging;
-    bool is_full_charged;
+    bool charge_state_known;
+    PowerChargeState charge_state;
     bool charge_enabled;
     uint8_t charge;
 
@@ -109,8 +109,7 @@ static void power_get_info(Power* power, PowerInfo* info) {
     power_bq2579x_get_charger_status(power, &info->debug.charger_status);
     power_bq2579x_get_charger_fault(power, &info->debug.charger_fault);
 
-    info->is_charging = info->debug.charger_status.stat1.chg_stat == Bq2579xChargerStatus1ChargeNot ? false : true;
-    info->is_full_charged = info->debug.charger_status.stat1.chg_stat == Bq2579xChargerStatus1ChargeTermination ? true : false;
+    info->charge_state_known = power_get_charge_state(power, &info->charge_state);
     power_bq2579x_charge_is_enabled(power, &info->charge_enabled);
 
     power_bq28z620_get_relative_state_of_charge(power, &info->charge);
@@ -153,11 +152,12 @@ static bool power_cli_info(PipeSide* pipe, FuriString* args) {
         .last = false,
         .context = pipe,
     };
-    if(info.is_charging) {
-        property_value_out(&prop_ctx, "%s", 1, "state", (info.is_full_charged) ? "charged" : "charging");
-    } else {
-        property_value_out(&prop_ctx, "%s", 1, "state", "discharging");
-    }
+    const char* const charge_states[] = {
+        [PowerChargeStateDischarging] = "discharging",
+        [PowerChargeStateCharging] = "charging",
+        [PowerChargeStateCharged] = "charged",
+    };
+    property_value_out(&prop_ctx, "%s", 1, "state", info.charge_state_known ? charge_states[info.charge_state] : "unknown");
 
     property_value_out(&prop_ctx, "%u%%", 2, "BAT", "level", info.charge);
     property_value_out(&prop_ctx, "%.0f mV", 2, "BAT", "voltage", info.voltage_battery * 1000.0f);

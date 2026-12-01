@@ -183,6 +183,8 @@ static void host_power_off_internal(Host* instance) {
         return;
     }
     host_power_cut(instance);
+    // The cut reset the expander
+    power_output_restore(instance->power);
     host_set_state(instance, HostStateOff);
 }
 
@@ -476,8 +478,11 @@ static void host_boot_start(Host* instance) {
         FURI_LOG_I(TAG, "Host is powered: starting CPU app");
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
         host_start_cpu_app(instance);
-    } else if(after) {
-        FURI_LOG_I(TAG, "%s: the host powered off, leaving it off", after);
+    } else {
+        if(after) {
+            FURI_LOG_I(TAG, "%s: the host powered off, leaving it off", after);
+        }
+        power_output_restore(instance->power);
     }
 }
 

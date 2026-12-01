@@ -12,6 +12,20 @@
 
 typedef struct Power Power;
 
+/** Rails the device feeds out to its ports */
+typedef enum {
+    PowerOutputGpio5v0,
+    PowerOutputGpio3v3,
+    PowerOutputUpPorts, /**< USB-A and USB-C2 5V: kept only, not switched yet */
+    PowerOutputCount,
+} PowerOutput;
+
+typedef enum {
+    PowerChargeStateDischarging,
+    PowerChargeStateCharging,
+    PowerChargeStateCharged,
+} PowerChargeState;
+
 typedef enum {
     PowerDeviceIna219 = (1 << 0),
     PowerDeviceBq2579x = (1 << 1),
@@ -105,6 +119,21 @@ void power_auto_off_hold(Power* instance, bool hold);
 
 /** Seconds until the auto power off, rounded up; false when not counting down. */
 bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s);
+
+/** Switch an output now and keep it in NVM. Only with the host off: false,
+ * nothing kept, while the host drives the expander or when the switch failed.
+ * A failed NVM write still switches it, until a reset. */
+bool power_output_set_enabled(Power* instance, PowerOutput output, bool enabled);
+
+/** The kept state, not the pin */
+bool power_output_is_enabled(Power* instance, PowerOutput output);
+
+/** Apply the kept outputs. Only with the host off: the host calls it at boot
+ * and after its power cut, which resets the expander. */
+void power_output_restore(Power* instance);
+
+/** False when the charger did not answer */
+bool power_get_charge_state(Power* instance, PowerChargeState* state);
 
 #ifdef __cplusplus
 }

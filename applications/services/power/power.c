@@ -50,6 +50,19 @@ struct Power {
 
     bool battery_charge_known;
     uint8_t battery_charge;
+
+    uint32_t outputs_enabled; // Bits of PowerOutput
+};
+
+static const struct {
+    const char* key;
+    uint16_t expander_bit; // 0: not switched yet
+} power_outputs[PowerOutputCount] = {
+    [PowerOutputGpio5v0] = {SETTINGS_POWER_GPIO_5V0, OutputExpMainGpio5v0En},
+    [PowerOutputGpio3v3] = {SETTINGS_POWER_GPIO_3V3, OutputExpMainGpio3v3En},
+    // TODO: switch the USB-A and USB-C2 5V: the up ports' VCC5V0_DEVICE_S0 taken
+    // through its users counter, then TYPE-A_UP_SW_EN on and nMUX_EN low
+    [PowerOutputUpPorts] = {SETTINGS_POWER_UP_PORTS, 0},
 };
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
@@ -381,9 +394,56 @@ static void power_auto_off_input_callback(const void* value, void* context) {
     furi_event_loop_set_custom_event(instance->event_loop, PowerEventTypeActivity);
 }
 
+static void power_output_apply(Power* instance) {
+    const uint32_t enabled = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
+    uint16_t mask = 0;
+    uint16_t value = 0;
+    for(size_t i = 0; i < PowerOutputCount; i++) {
+        mask |= power_outputs[i].expander_bit;
+        if(enabled & (1u << i)) {
+            value |= power_outputs[i].expander_bit;
+        }
+    }
+    if(!furi_bsp_expander_main_modify_output(mask, value)) {
+        FURI_LOG_E(TAG, "Failed to restore the outputs");
+    }
+}
+
+typedef struct {
+    PowerOutput output;
+    bool enabled;
+} PowerOutputSwitch;
+
+// Switched before kept: a failed switch is not kept
+static bool power_output_set_enabled_impl(Power* instance, const PowerOutputSwitch* output_switch) {
+    if(furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainMcu) {
+        FURI_LOG_W(TAG, "The host drives the expander: %s not switched", power_outputs[output_switch->output].key);
+        return false;
+    }
+    const uint16_t expander_bit = power_outputs[output_switch->output].expander_bit;
+    if(expander_bit && !furi_bsp_expander_main_modify_output(expander_bit, output_switch->enabled ? expander_bit : 0)) {
+        FURI_LOG_E(TAG, "Failed to switch %s", power_outputs[output_switch->output].key);
+        return false;
+    }
+    const uint32_t bit = 1u << output_switch->output;
+    const uint32_t enabled = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
+    __atomic_store_n(&instance->outputs_enabled, output_switch->enabled ? enabled | bit : enabled & ~bit, __ATOMIC_RELAXED);
+    if(furi_hal_nvm_set_bool(power_outputs[output_switch->output].key, output_switch->enabled) != FuriHalNvmStorageOK) {
+        FURI_LOG_E(TAG, "Failed to keep %s", power_outputs[output_switch->output].key);
+    }
+    return true;
+}
+
+static bool power_output_restore_impl(Power* instance) {
+    power_output_apply(instance);
+    return true;
+}
+
 API_WRAPPER(power_off_impl, bool, Power*);
 API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
 API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
+API_WRAPPER_PARAM(power_output_set_enabled_impl, bool, Power*, const PowerOutputSwitch*);
+API_WRAPPER(power_output_restore_impl, bool, Power*);
 
 // End of API wrappers
 
@@ -414,6 +474,27 @@ static void power_custom_event_callback(uint32_t events, void* context) {
     if(events & PowerEventTypeActivity) {
         power_auto_off_restart(instance);
     }
+}
+
+// Run on the expander's thread, only while the MCU drives the expander
+static void power_gpio_5v0_fault_callback(void* context) {
+    UNUSED(context);
+    FURI_LOG_W(TAG, "GPIO 5V fault");
+}
+
+static void power_gpio_3v3_fault_callback(void* context) {
+    UNUSED(context);
+    FURI_LOG_W(TAG, "GPIO 3.3V fault");
+}
+
+static void power_type_a_up_power_bad_callback(void* context) {
+    UNUSED(context);
+    FURI_LOG_W(TAG, "USB-A 5V switch: power not good");
+}
+
+static void power_type_c_up_power_bad_callback(void* context) {
+    UNUSED(context);
+    FURI_LOG_W(TAG, "USB-C2 5V switch: power not good");
 }
 
 static void power_send_message(Power* instance, const PowerMessage* message) {
@@ -462,6 +543,18 @@ static Power* power_alloc(void) {
     } else {
         FURI_LOG_E(TAG, "Failed to initialize BQ28Z620");
     }
+
+    instance->outputs_enabled = 0;
+    for(size_t i = 0; i < PowerOutputCount; i++) {
+        bool enabled = false;
+        if(furi_hal_nvm_get_bool(power_outputs[i].key, &enabled) == FuriHalNvmStorageOK && enabled) {
+            instance->outputs_enabled |= 1u << i;
+        }
+    }
+    furi_bsp_expander_main_attach_gpio_5v0_flt_callback(power_gpio_5v0_fault_callback, instance);
+    furi_bsp_expander_main_attach_gpio_3v3_flt_callback(power_gpio_3v3_fault_callback, instance);
+    furi_bsp_expander_main_attach_type_a_up_sw_pg_callback(power_type_a_up_power_bad_callback, instance);
+    furi_bsp_expander_main_attach_type_c_up_sw_pg_callback(power_type_c_up_power_bad_callback, instance);
 
     furi_event_loop_subscribe_message_queue(instance->event_loop, instance->message_queue, FuriEventLoopEventIn, power_message_queue_callback, instance);
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
@@ -994,4 +1087,48 @@ bool power_off(Power* instance) {
     bool result;
     POWER_API_CALL(0, power_off_impl, instance, result);
     return result;
+}
+
+bool power_output_set_enabled(Power* instance, PowerOutput output, bool enabled) {
+    furi_check(instance);
+    furi_check(output < PowerOutputCount);
+    const PowerOutputSwitch output_switch = {.output = output, .enabled = enabled};
+    const PowerOutputSwitch* param = &output_switch;
+    bool result = false;
+    POWER_API_CALL_PARAM(0, power_output_set_enabled_impl, instance, param, result);
+    return result;
+}
+
+bool power_output_is_enabled(Power* instance, PowerOutput output) {
+    furi_check(instance);
+    furi_check(output < PowerOutputCount);
+    return __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED) & (1u << output);
+}
+
+void power_output_restore(Power* instance) {
+    furi_check(instance);
+    bool result;
+    POWER_API_CALL(0, power_output_restore_impl, instance, result);
+    UNUSED(result);
+}
+
+bool power_get_charge_state(Power* instance, PowerChargeState* state) {
+    furi_check(instance);
+    furi_check(state);
+    Bq2579xChargerStatusReg status = {0};
+    if(!power_bq2579x_get_charger_status(instance, &status)) {
+        return false;
+    }
+    switch(status.stat1.chg_stat) {
+    case Bq2579xChargerStatus1ChargeNot:
+        *state = PowerChargeStateDischarging;
+        break;
+    case Bq2579xChargerStatus1ChargeTermination:
+        *state = PowerChargeStateCharged;
+        break;
+    default:
+        *state = PowerChargeStateCharging;
+        break;
+    }
+    return true;
 }
