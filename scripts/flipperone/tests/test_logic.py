@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from agent_tools.packets import rpc
-from agent_tools.logic.console import McuConsole
-from agent_tools.logic.device import DeviceSession
-from agent_tools.logic.linux import LinuxHost
-from agent_tools.logic.rpc import RpcSession
+from flipperone.packets import rpc
+from flipperone.logic.console import McuConsole
+from flipperone.logic.device import DeviceSession
+from flipperone.logic.linux import LinuxHost
+from flipperone.logic.rpc import RpcSession
 
 from _fake import FakePort, console_responder, linux_responder
 
@@ -125,9 +125,80 @@ def test_rpc_session_screenshot_and_close():
     assert not session.port_lost
 
 
+def test_rpc_session_stream_frames():
+    # 2x3 frame as RUN_LENGTH: four 0xFF, then 0x01 0x02 as they are
+    frame = (
+        rpc.field_varint(1, 2)
+        + rpc.field_varint(2, 3)
+        + rpc.field_varint(3, rpc.ENCODING_RUN_LENGTH)
+        + rpc.field_bytes(5, bytes([0x04, 0xFF, 0x82, 0x01, 0x02]))
+    )
+    message = rpc.field_bytes(rpc.FIELD_FRAME, frame)
+    reply = rpc.varint(len(message)) + message
+    start = rpc.varint(2) + rpc.field_bytes(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def responder(port, data):
+        if data == start:
+            port.feed(reply + reply)
+        else:
+            console_responder(port, data)
+
+    port = FakePort(responder)
+    with RpcSession(port) as session:
+        session.start_stream()
+        expected = (2, 3, b"\xff" * 4 + b"\x01\x02")
+        assert session.receive_frame(1.0) == expected
+        assert session.receive_frame(1.0) == expected
+        assert session.receive_frame(0.05) is None
+        session.stop_stream()
+
+
+def test_rpc_session_stream_broken():
+    """The MCU shell talking where frames were expected: an error, not a stale window."""
+    start = rpc.varint(2) + rpc.field_bytes(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def responder(port, data):
+        if data == start:
+            port.feed(b"\r\ncontrol>: ")
+        else:
+            console_responder(port, data)
+
+    port = FakePort(responder)
+    with RpcSession(port) as session:
+        session.start_stream()
+        with pytest.raises(RuntimeError, match="RPC stream broken"):
+            session.receive_frame(1.0)
+
+
+def test_rpc_broken_frame_is_stream_broken():
+    # A frame field whose own content does not parse: data length past the end
+    frame = rpc.varint((5 << 3) | 2) + rpc.varint(50) + b"xy"
+    message = rpc.field_bytes(rpc.FIELD_FRAME, frame)
+    start = rpc.varint(2) + rpc.field_bytes(rpc.FIELD_START_VIRTUAL_DISPLAY, b"")
+
+    def responder(port, data):
+        if data == start:
+            port.feed(rpc.varint(len(message)) + message)
+        else:
+            console_responder(port, data)
+
+    port = FakePort(responder)
+    with RpcSession(port) as session:
+        session.start_stream()
+        with pytest.raises(RuntimeError, match="RPC stream broken"):
+            session.receive_frame(1.0)
+
+
+def test_rpc_empty_frame_rejected():
+    from flipperone.logic.rpc import decode_frame
+
+    with pytest.raises(RuntimeError, match="expected 0x0"):
+        decode_frame(rpc.field_varint(3, rpc.ENCODING_PLAIN))
+
+
 def test_flash_preflight_bin(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipperone import constants
+    from flipperone.logic import flash, swd
     from test_packets import image_def_bytes
 
     offset, size = swd.partition_bounds("A")
@@ -148,8 +219,8 @@ def test_flash_preflight_bin(tmp_path):
 
 
 def test_flash_preflight_uf2(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipperone import constants
+    from flipperone.logic import flash, swd
     from test_packets import image_def_bytes, make_uf2
 
     slot = constants.XIP_BASE + swd.partition_bounds("A")[0]
@@ -166,7 +237,7 @@ def test_flash_preflight_uf2(tmp_path):
 
 
 def test_board_config_owns_the_core_and_reading_helpers():
-    from agent_tools.logic import swd
+    from flipperone.logic import swd
 
     text = open(swd.CONFIG).read()
     assert "source [find target/rp2350.cfg]" in text
@@ -178,8 +249,8 @@ def test_board_config_owns_the_core_and_reading_helpers():
 
 
 def test_swd_where_and_resume_go_through_the_board_config(monkeypatch):
-    from agent_tools.logic import swd
-    from agent_tools.packets import openocd_output
+    from flipperone.logic import swd
+    from flipperone.packets import openocd_output
 
     calls = []
 
@@ -196,8 +267,8 @@ def test_swd_where_and_resume_go_through_the_board_config(monkeypatch):
 
 
 def test_swd_read_words_goes_through_the_board_config(monkeypatch):
-    from agent_tools.logic import swd
-    from agent_tools.packets import openocd_output
+    from flipperone.logic import swd
+    from flipperone.packets import openocd_output
 
     calls = []
 
@@ -211,7 +282,7 @@ def test_swd_read_words_goes_through_the_board_config(monkeypatch):
 
 
 def test_flash_stages_a_tbyb_image_through_the_board_config(tmp_path, monkeypatch):
-    from agent_tools.logic import flash, swd
+    from flipperone.logic import flash, swd
     from test_packets import image_def_bytes
 
     commands = []
@@ -234,8 +305,8 @@ def test_flash_stages_a_tbyb_image_through_the_board_config(tmp_path, monkeypatc
 
 
 def test_wait_for_buy_polls_until_the_bootrom_buys(monkeypatch):
-    from agent_tools import constants
-    from agent_tools.logic import flash
+    from flipperone import constants
+    from flipperone.logic import flash
 
     # The image definition is at byte 312 of current builds, not at the start
     assert flash.HEADER_WORDS * 4 == constants.SECTOR
@@ -251,8 +322,8 @@ def test_wait_for_buy_polls_until_the_bootrom_buys(monkeypatch):
 
 
 def test_uf2_payload_sections_must_be_complete(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipperone import constants
+    from flipperone.logic import flash, swd
     from test_packets import image_def_bytes, uf2_block
 
     slot = constants.XIP_BASE + swd.partition_bounds("A")[0]
@@ -269,8 +340,8 @@ def test_uf2_payload_sections_must_be_complete(tmp_path):
 
 
 def test_uf2_sections_outside_the_slot_are_refused(tmp_path):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipperone import constants
+    from flipperone.logic import flash, swd
     from test_packets import image_def_bytes, uf2_block
 
     slot_a = constants.XIP_BASE + swd.partition_bounds("A")[0]
@@ -283,7 +354,7 @@ def test_uf2_sections_outside_the_slot_are_refused(tmp_path):
 
 
 def test_flash_writes_the_bytes_preflight_checked(tmp_path, monkeypatch):
-    from agent_tools.logic import flash, swd
+    from flipperone.logic import flash, swd
     from test_packets import image_def_bytes
 
     source = tmp_path / "fw.bin"
@@ -306,7 +377,7 @@ def test_flash_writes_the_bytes_preflight_checked(tmp_path, monkeypatch):
 
 
 def test_freeze_host_releases_when_arming_fails(monkeypatch):
-    from agent_tools.logic import flash
+    from flipperone.logic import flash
 
     calls = []
 
@@ -330,7 +401,7 @@ def test_freeze_host_releases_when_arming_fails(monkeypatch):
 
 
 def test_freeze_host_reports_a_failed_release_and_keeps_the_write_failure(monkeypatch):
-    from agent_tools.logic import flash
+    from flipperone.logic import flash
 
     class Probe:
         def __enter__(self):
@@ -360,7 +431,7 @@ def test_console_send_raw_writes_bytes_as_they_are():
 
 
 def test_openocd_of_the_toolchain_bundle_comes_before_the_pico_sdk_one(tmp_path, monkeypatch):
-    from agent_tools.logic import swd
+    from flipperone.logic import swd
 
     def fake_openocd(base):
         (base / "scripts" / "target").mkdir(parents=True)
@@ -382,7 +453,7 @@ def test_openocd_of_the_toolchain_bundle_comes_before_the_pico_sdk_one(tmp_path,
 def test_symbols_come_from_the_newest_elf_of_any_build_directory(tmp_path, monkeypatch):
     import os
 
-    from agent_tools.logic import swd
+    from flipperone.logic import swd
 
     monkeypatch.setattr(swd, "REPO", str(tmp_path))
     assert swd.find_elf() is None
@@ -396,7 +467,7 @@ def test_symbols_come_from_the_newest_elf_of_any_build_directory(tmp_path, monke
 
 
 def test_outranking_slot_follows_the_bootrom_choice():
-    from agent_tools.logic import flash
+    from flipperone.logic import flash
 
     def slots(a, b):
         return {"A": a, "B": b}
@@ -416,8 +487,8 @@ def test_outranking_slot_follows_the_bootrom_choice():
 
 
 def test_write_partition_table_writes_and_verifies_at_the_start_of_flash(tmp_path, monkeypatch):
-    from agent_tools import constants
-    from agent_tools.logic import flash, swd
+    from flipperone import constants
+    from flipperone.logic import flash, swd
 
     commands, written = [], []
 

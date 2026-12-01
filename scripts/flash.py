@@ -19,8 +19,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from agent_tools import constants  # noqa: E402
-from agent_tools.logic import flash, swd  # noqa: E402
+from flipperone import constants  # noqa: E402
+from flipperone.logic import flash, swd  # noqa: E402
 
 FIRMWARE = "flipperone-mcu-firmware.bin"
 PARTITION_TABLE = "partition_table.bin"
