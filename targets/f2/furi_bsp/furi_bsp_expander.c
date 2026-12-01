@@ -172,15 +172,18 @@ static void furi_bsp_expander_main_init(void) {
     }
 }
 
-// Call under the handle mutex
-static void furi_bsp_expander_main_apply_up_ports_power(void) {
-    if(!expander_main->handle || expander_main->control_state != FuriBspControlExpanderMainMcu) {
-        return;
+// Call under the handle mutex. Under the host the expander reset applies the users later.
+static bool furi_bsp_expander_main_apply_up_ports_power(void) {
+    if(!expander_main->handle) {
+        return false;
     }
-    uint16_t output = pcal6416_read_input(expander_main->handle);
-    // A failed read: writing it back would power the host
-    if(output == 0xFFFF) {
-        return;
+    if(expander_main->control_state != FuriBspControlExpanderMainMcu) {
+        return true;
+    }
+    // Not the pins: reading them clears latched inputs. A failed read writes nothing.
+    uint16_t output = 0;
+    if(!pcal6416_try_read_output(expander_main->handle, &output)) {
+        return false;
     }
     output &= OutputExpMainMask;
     if(expander_main->up_ports_users) {
@@ -188,7 +191,7 @@ static void furi_bsp_expander_main_apply_up_ports_power(void) {
     } else {
         output &= ~OutputExpMainVcc5v0DevS0En;
     }
-    pcal6416_write_output(expander_main->handle, output);
+    return pcal6416_write_output(expander_main->handle, output);
 }
 
 void furi_bsp_main_reset(void) {
@@ -302,6 +305,28 @@ uint16_t furi_bsp_expander_main_read_output(void) {
     return result;
 }
 
+InputExpMain furi_bsp_expander_main_get_low_inputs(void) {
+    furi_check(expander_main != NULL);
+    return __atomic_load_n(&expander_main->input_mask_old, __ATOMIC_RELAXED);
+}
+
+bool furi_bsp_expander_main_modify_output(uint16_t mask, uint16_t value) {
+    furi_check(expander_main != NULL);
+    bool result = false;
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    if(expander_main->handle) {
+        // Not the pins: reading them clears latched inputs and loses a pulled-down output
+        uint16_t output = 0;
+        if(pcal6416_try_read_output(expander_main->handle, &output)) {
+            result = pcal6416_write_output(expander_main->handle, ((output & ~mask) | (value & mask)) & OutputExpMainMask);
+        }
+    } else {
+        furi_bsp_show_error_message_main_expander();
+    }
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+    return result;
+}
+
 uint16_t furi_bsp_expander_main_read_input(void) {
     furi_assert(expander_main != NULL);
     uint16_t result = 0;
@@ -335,14 +360,19 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
 }
 
-void furi_bsp_expander_up_ports_power_acquire(void) {
+bool furi_bsp_expander_up_ports_power_acquire(void) {
     furi_check(expander_main != NULL);
+    bool result = true;
     furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
     furi_check(expander_main->up_ports_users < UINT8_MAX);
     if(expander_main->up_ports_users++ == 0) {
-        furi_bsp_expander_main_apply_up_ports_power();
+        result = furi_bsp_expander_main_apply_up_ports_power();
+        if(!result) {
+            expander_main->up_ports_users--;
+        }
     }
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+    return result;
 }
 
 void furi_bsp_expander_up_ports_power_release(void) {

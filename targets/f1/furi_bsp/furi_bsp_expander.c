@@ -281,6 +281,28 @@ uint16_t furi_bsp_expander_main_read_output(void) {
     return result;
 }
 
+InputExpMain furi_bsp_expander_main_get_low_inputs(void) {
+    furi_check(expander_main != NULL);
+    return __atomic_load_n(&expander_main->input_mask_old, __ATOMIC_RELAXED);
+}
+
+bool furi_bsp_expander_main_modify_output(uint16_t mask, uint16_t value) {
+    furi_check(expander_main != NULL);
+    bool result = false;
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    if(expander_main->handle) {
+        // Not the pins: reading them clears latched inputs and loses a pulled-down output
+        uint16_t output = 0;
+        if(pcal6416_try_read_output(expander_main->handle, &output)) {
+            result = pcal6416_write_output(expander_main->handle, ((output & ~mask) | (value & mask)) & OutputExpMainMask);
+        }
+    } else {
+        furi_bsp_show_error_message_main_expander();
+    }
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+    return result;
+}
+
 uint16_t furi_bsp_expander_main_read_input(void) {
     furi_assert(expander_main != NULL);
     uint16_t result = 0;
@@ -314,7 +336,8 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
 }
 
 // The rail is always on here, for the I2C erratum
-void furi_bsp_expander_up_ports_power_acquire(void) {
+bool furi_bsp_expander_up_ports_power_acquire(void) {
+    return true;
 }
 
 void furi_bsp_expander_up_ports_power_release(void) {

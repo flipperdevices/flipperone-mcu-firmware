@@ -66,6 +66,7 @@ struct Desktop {
     Scene* power_settings_scene;
     Scene* system_menu_scene;
     Scene* about_scene;
+    Scene* battery_info_scene;
     Scene* haptics_leds_menu_scene;
     Scene* cpu_recovery_menu_scene;
     Scene* testing_menu_scene;
@@ -384,6 +385,7 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
     case DesktopSceneEventTypeEnterCpuRecoveryMenu:
     case DesktopSceneEventTypeEnterTestingMenu:
     case DesktopSceneEventTypeEnterLedsMenu:
+    case DesktopSceneEventTypeEnterBatteryInfo:
         // Their data is the scene they leave
         if(message->data == desktop->main_scene) {
             return desktop_home_is_foreground(desktop);
@@ -520,6 +522,13 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         scene_enter(desktop->about_scene, desktop);
         consumed = true;
         break;
+    case DesktopSceneEventTypeEnterBatteryInfo:
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
+        scene_enter(desktop->battery_info_scene, desktop);
+        consumed = true;
+        break;
     case DesktopSceneEventTypeEnterCpuRecoveryMenu:
         if(message.data) {
             scene_exit(message.data, desktop);
@@ -618,6 +627,7 @@ static Desktop* desktop_alloc(void) {
     desktop->power_settings_scene = scene_alloc(&scene_power_settings_callbacks, desktop);
     desktop->system_menu_scene = scene_alloc(&scene_system_menu_callbacks, desktop);
     desktop->about_scene = scene_alloc(&scene_about_callbacks, desktop);
+    desktop->battery_info_scene = scene_alloc(&scene_battery_info_callbacks, desktop);
     desktop->haptics_leds_menu_scene = scene_alloc(&scene_haptics_leds_menu_callbacks, desktop);
     desktop->cpu_recovery_menu_scene = scene_alloc(&scene_cpu_recovery_menu_callbacks, desktop);
     desktop->testing_menu_scene = scene_alloc(&scene_testing_menu_callbacks, desktop);
@@ -632,6 +642,7 @@ static Desktop* desktop_alloc(void) {
     scene_add_to_gui(desktop->power_settings_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->system_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->about_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->battery_info_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->haptics_leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->cpu_recovery_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->testing_menu_scene, desktop->gui, GuiViewPriorityDesktop);

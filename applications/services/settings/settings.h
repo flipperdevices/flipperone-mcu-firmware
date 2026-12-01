@@ -17,6 +17,9 @@ extern "C" {
 #define SETTINGS_HAPTIC_ENABLED    "HapticEnabled"
 
 #define SETTINGS_POWER_AUTO_OFF_TIME "PowerAutoOffTime"
+#define SETTINGS_POWER_GPIO_5V0      "PowerGpio5v0Enabled"
+#define SETTINGS_POWER_GPIO_3V3      "PowerGpio3v3Enabled"
+#define SETTINGS_POWER_UP_PORTS      "PowerUpPortsEnabled"
 
 #ifdef __cplusplus
 }

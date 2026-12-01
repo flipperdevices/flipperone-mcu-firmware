@@ -17,3 +17,4 @@ extern const SceneCallbacks scene_haptics_leds_menu_callbacks;
 extern const SceneCallbacks scene_cpu_recovery_menu_callbacks;
 extern const SceneCallbacks scene_testing_menu_callbacks;
 extern const SceneCallbacks scene_leds_menu_callbacks;
+extern const SceneCallbacks scene_battery_info_callbacks;
