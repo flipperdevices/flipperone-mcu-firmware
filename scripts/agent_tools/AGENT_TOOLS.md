@@ -27,7 +27,7 @@ Not done or not verified yet. Treat these as unknown, not as working:
 - Port lookup on Linux and Windows. It follows how those systems name CDC ports and has not been run there.
 - Probe selection on Windows is not implemented: `F1_PROBE` has no effect there, set `F1_PORT_<ROLE>` instead.
 - Flashing the Linux host through maskrom. Entering maskrom works; the flashing itself was not tried.
-- The `Maskrom` item in the MCU Settings menu.
+- Starting maskrom from the MCU settings menu.
 - The refusal of a probe with firmware older than 0.7.0 was not exercised: no such probe was left to try.
 
 ## Start of session
@@ -88,7 +88,7 @@ Commands that need `--yes` refuse without it and change nothing. Write addresses
 - **The probe accepts one SWD client.** Only the `swd` commands and `status` without `--no-swd` use SWD; everything else goes over serial ports and works during a debug session. While a debugger holds the probe, an SWD command fails within a few seconds with `The probe is probably held by another debugger` (OpenOCD: `CMSIS-DAP command CMD_INFO failed`). That is not a fault: ask the user, or do without SWD.
 - **Run `host sync` before anything that cuts host power**: `cli "desktop stop_app"` while the host app runs, `Stop` or `Reboot` in the MCU power menu, `cli "power off"` / `cli "power ship"` / `cli "power reboot"`. `linux stop --hard` runs the sync for you; it is `desktop stop_app` with a `sync` in front. A reset of the MCU (`swd reset`, `swd flash` with or without `--activate`) does not cut it, but see [MCU reset while Linux runs](#mcu-reset-while-linux-runs).
 - **Check each step before the next.** Read state back after every action and stop if it is not what you expected.
-- **Ask before destructive actions** unless the user said the device is free to use: `swd flash`, `swd erase-header`, `probe flash`, `linux stop --hard`, whatever else cuts host power under a running Linux (the list in the rule above), and what switches the device off or sends the MCU to its bootloader: `cli "power off"`, `cli "power ship"`, `cli "power boot"`, `Power OFF` in the MCU power menu. `--yes` is how you tell the tool that they agreed. No need to ask before `linux stop`, `swd reset`, a reset of the MCU through the probe, `probe "power reboot"`, or starting and leaving maskrom mode with the host off.
+- **Ask before destructive actions** unless the user said the device is free to use: `swd flash`, `swd erase-header`, `probe flash`, `linux stop --hard`, whatever else cuts host power under a running Linux (the list in the rule above), and what switches the device off or sends the MCU to its bootloader: `cli "power off"`, `cli "power ship"`, `cli "power boot"`, `Power OFF` in the MCU power menu, MCU Recovery in the MCU settings. MCU Rollback in the MCU settings too: it invalidates the running firmware slot and resets the MCU, see [MCU reset while Linux runs](#mcu-reset-while-linux-runs). `--yes` is how you tell the tool that they agreed. No need to ask before `linux stop`, `swd reset`, a reset of the MCU through the probe, `probe "power reboot"`, or starting and leaving maskrom mode with the host off.
 - **Measure time from `log` timestamps**, which are this machine's time. The MCU's own timestamps lose time (see [Pitfalls](#pitfalls)).
 - **If what you observe contradicts what the user says about the device, the user is right.** They are looking at it.
 - **Report what you verified and what you did not**, and the state you leave the device in.
@@ -101,7 +101,7 @@ The screen and input go through the MCU's RPC protocol (`assets/proto/rpc.proto`
 - A screenshot takes about a second. Starting the capture makes the MCU redraw, so you get the current screen even when nothing on it is changing.
 - A click sends `press`, `short`, `release`, the order the firmware itself uses. For a physical button the firmware produces `short`, `long` and `repeat` itself from how long it is held; for injected events it does not, so the tool sends each of them. Which event an app reacts to is up to the app; most of the MCU UI reacts to `press`. Firmware older than the `SHORT`/`LONG`/`REPEAT` protocol extension logs `Unknown action` for `short` and ignores it; clicks still work there because the UI reacts to `press`.
 - Menus scroll on `press` and `repeat`. To move several items, send the button several times: `press down down down`.
-- Some screens want a button held. The Keypad Test (Settings, Testing, Keypad) ignores a short Back and exits when Back is held for nine repeat events: `press back --hold 0.5 --repeats 9`. `cli "desktop stop_app"` closes any MCU app without buttons. Check `cli "desktop get_run_app"` first: if the app is `cpu_app_start`, closing it cuts host power.
+- Some screens want a button held. The Keypad Test (Settings, System, Testing) ignores a short Back and exits when Back is held for nine repeat events: `press back --hold 0.5 --repeats 9`. `cli "desktop stop_app"` closes any MCU app without buttons. Check `cli "desktop get_run_app"` first: if the app is `cpu_app_start`, closing it cuts host power.
 
 Touch events are delivered as is, like button events. What a point means on screen is up to the app: the Touchpad Test, for example, maps only the central 70% by 60% of the range onto its drawing area.
 
@@ -142,7 +142,7 @@ How it works, for when you need the pieces:
 `cli "desktop start_app cpu_app_maskrom"` powers the host with its maskrom line held for one second, so the SoC stays in its boot ROM and waits for a loader over its own USB port instead of booting. `cli "desktop stop_app"` powers the host off again; a normal `linux start` works afterwards.
 
 - What you can see of it: the MCU log has `CPU app started with arg: maskrom`, the Linux console stays silent (a normal start prints DDR training and U-Boot within a second), the device screen is black, `linux state` says `powered in maskrom mode`.
-- The MCU Settings menu has a `Maskrom` item as well; it was not tried.
+- The MCU settings menu starts it as well, after a confirm window; that was not tried.
 - Flashing the host through maskrom needs a USB cable from the host's port to this machine and Rockchip tooling. That part was not tried here.
 
 ### MCU reset while Linux runs

@@ -64,9 +64,12 @@ struct Desktop {
     Scene* settings_menu_scene;
     Scene* display_settings_scene;
     Scene* power_settings_scene;
+    Scene* system_menu_scene;
+    Scene* about_scene;
+    Scene* haptics_leds_menu_scene;
+    Scene* cpu_recovery_menu_scene;
     Scene* testing_menu_scene;
     Scene* leds_menu_scene;
-    Scene* debug_menu_scene;
 
     FuriEventLoop* event_loop;
     DesktopApp app;
@@ -188,10 +191,14 @@ static void desktop_app_cleanup_worker_state_callback(FuriThread* thread, FuriTh
 
 static bool desktop_is_known_appid(const char* appid) {
     for(size_t i = 0; i < FLIPPER_APPS_COUNT; i++) {
-        if(strcmp(FLIPPER_APPS[i].appid, appid) == 0) return true;
+        if(strcmp(FLIPPER_APPS[i].appid, appid) == 0) {
+            return true;
+        }
     }
     for(size_t i = 0; i < FLIPPER_AUTORUN_APPS_COUNT; i++) {
-        if(strcmp(FLIPPER_AUTORUN_APPS[i].appid, appid) == 0) return true;
+        if(strcmp(FLIPPER_AUTORUN_APPS[i].appid, appid) == 0) {
+            return true;
+        }
     }
     return false;
 }
@@ -356,7 +363,7 @@ static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
 
 static bool desktop_home_is_foreground(Desktop* desktop) {
     return scene_is_active(desktop->main_scene) && !scene_is_active(desktop->power_menu_scene) && !scene_is_active(desktop->help_menu_scene) &&
-           !scene_is_active(desktop->debug_menu_scene) && !desktop->app.running;
+           !desktop->app.running;
 }
 
 // Keys keep coming until this thread handles their events: one queued behind
@@ -367,12 +374,14 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
         return message->data ? scene_is_active(desktop->power_menu_scene) : desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeToggleHelpMenu:
         return message->data ? scene_is_active(desktop->help_menu_scene) : desktop_home_is_foreground(desktop);
-    case DesktopSceneEventTypeOpenDebugMenu:
-        return desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeReturnToDesktop:
     case DesktopSceneEventTypeEnterSettingsMenu:
     case DesktopSceneEventTypeEnterDisplaySettings:
     case DesktopSceneEventTypeEnterPowerSettings:
+    case DesktopSceneEventTypeEnterSystemMenu:
+    case DesktopSceneEventTypeEnterAbout:
+    case DesktopSceneEventTypeEnterHapticsLedsMenu:
+    case DesktopSceneEventTypeEnterCpuRecoveryMenu:
     case DesktopSceneEventTypeEnterTestingMenu:
     case DesktopSceneEventTypeEnterLedsMenu:
         // Their data is the scene they leave
@@ -406,6 +415,23 @@ static void desktop_update_header(Desktop* desktop) {
         scene_enter(desktop->header_scene, desktop);
     } else {
         scene_exit(desktop->header_scene, desktop);
+    }
+}
+
+// From home the settings start at the top
+static void desktop_settings_reset_positions(Desktop* desktop) {
+    Scene* const scenes[] = {
+        desktop->settings_menu_scene,
+        desktop->display_settings_scene,
+        desktop->power_settings_scene,
+        desktop->system_menu_scene,
+        desktop->haptics_leds_menu_scene,
+        desktop->cpu_recovery_menu_scene,
+        desktop->testing_menu_scene,
+        desktop->leds_menu_scene,
+    };
+    for(size_t i = 0; i < COUNT_OF(scenes); i++) {
+        scene_set_state(scenes[i], 0);
     }
 }
 
@@ -443,37 +469,76 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         consumed = true;
         break;
     case DesktopSceneEventTypeReturnToDesktop:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->main_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterSettingsMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data == desktop->main_scene) {
+            desktop_settings_reset_positions(desktop);
+        }
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->settings_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterDisplaySettings:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->display_settings_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterPowerSettings:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->power_settings_scene, desktop);
         consumed = true;
         break;
+    case DesktopSceneEventTypeEnterSystemMenu:
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
+        scene_enter(desktop->system_menu_scene, desktop);
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeEnterHapticsLedsMenu:
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
+        scene_enter(desktop->haptics_leds_menu_scene, desktop);
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeEnterAbout:
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
+        scene_enter(desktop->about_scene, desktop);
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeEnterCpuRecoveryMenu:
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
+        scene_enter(desktop->cpu_recovery_menu_scene, desktop);
+        consumed = true;
+        break;
     case DesktopSceneEventTypeEnterTestingMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->testing_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeEnterLedsMenu:
-        if(message.data) scene_exit(message.data, desktop);
+        if(message.data) {
+            scene_exit(message.data, desktop);
+        }
         scene_enter(desktop->leds_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeOpenDebugMenu:
-        scene_enter(desktop->debug_menu_scene, desktop);
         consumed = true;
         break;
     case DesktopSceneEventTypeStartSelfCheckApp:
@@ -551,9 +616,12 @@ static Desktop* desktop_alloc(void) {
     desktop->settings_menu_scene = scene_alloc(&scene_settings_menu_callbacks, desktop);
     desktop->display_settings_scene = scene_alloc(&scene_display_settings_callbacks, desktop);
     desktop->power_settings_scene = scene_alloc(&scene_power_settings_callbacks, desktop);
+    desktop->system_menu_scene = scene_alloc(&scene_system_menu_callbacks, desktop);
+    desktop->about_scene = scene_alloc(&scene_about_callbacks, desktop);
+    desktop->haptics_leds_menu_scene = scene_alloc(&scene_haptics_leds_menu_callbacks, desktop);
+    desktop->cpu_recovery_menu_scene = scene_alloc(&scene_cpu_recovery_menu_callbacks, desktop);
     desktop->testing_menu_scene = scene_alloc(&scene_testing_menu_callbacks, desktop);
     desktop->leds_menu_scene = scene_alloc(&scene_leds_menu_callbacks, desktop);
-    desktop->debug_menu_scene = scene_alloc(&scene_debug_menu_callbacks, desktop);
 
     scene_add_to_gui(desktop->header_scene, desktop->gui, GuiViewPriorityStatusBar);
 
@@ -562,12 +630,15 @@ static Desktop* desktop_alloc(void) {
     scene_add_to_gui(desktop->settings_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->display_settings_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->power_settings_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->system_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->about_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->haptics_leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->cpu_recovery_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->testing_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     // Over the home screen it opens from
     scene_add_to_gui(desktop->help_menu_scene, desktop->gui, GuiViewPriorityDesktop + 1);
 
-    scene_add_to_gui(desktop->debug_menu_scene, desktop->gui, GuiViewPriorityApplication - 1);
     scene_add_to_gui(desktop->power_menu_scene, desktop->gui, GuiViewPriorityPowerMenu);
 
     scene_enter(desktop->main_scene, desktop);

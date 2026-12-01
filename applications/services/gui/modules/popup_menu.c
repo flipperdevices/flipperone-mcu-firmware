@@ -60,8 +60,6 @@ static const PopupMenuAlignLayout popup_menu_align_layouts[] = {
         },
 };
 
-static const ColorA POPUP_MENU_BLACK = {.color = 0x00, .alpha = 0xFF};
-
 struct PopupMenu {
     View* view;
     PopupMenuCallback callback;
@@ -94,26 +92,6 @@ typedef struct {
     Window window;
     ClayCustomElement selector;
 } PopupMenuViewModel;
-
-// From the mock-up
-static void popup_menu_render_selector(Canvas* canvas, const Clay_BoundingBox* box, void* context) {
-    UNUSED(context);
-    const int32_t x = box->x;
-    const int32_t y = box->y;
-    const int32_t r = x + box->width - 1;
-    const int32_t b = y + box->height - 1;
-
-    render_draw_line(canvas, x + 2, y, r - 3, y, POPUP_MENU_BLACK);
-    render_draw_line(canvas, x + 1, y + 1, x + 1, y + 1, POPUP_MENU_BLACK);
-    render_draw_line(canvas, r - 2, y + 1, r - 2, y + 1, POPUP_MENU_BLACK);
-    render_draw_line(canvas, x, y + 2, x, b - 3, POPUP_MENU_BLACK);
-    render_draw_line(canvas, r - 1, y + 2, r - 1, b - 3, POPUP_MENU_BLACK);
-    render_draw_line(canvas, r, y + 3, r, b - 3, POPUP_MENU_BLACK);
-    render_draw_line(canvas, x + 1, b - 2, x + 1, b - 2, POPUP_MENU_BLACK);
-    render_draw_line(canvas, r - 2, b - 2, r - 1, b - 2, POPUP_MENU_BLACK);
-    render_draw_line(canvas, x + 2, b - 1, r - 2, b - 1, POPUP_MENU_BLACK);
-    render_draw_line(canvas, x + 3, b, r - 3, b, POPUP_MENU_BLACK);
-}
 
 static uint16_t popup_menu_selector_width(const PopupMenuViewModel* model) {
     return model->selected_label_width + popup_menu_align_layouts[model->align].selector_extra;
@@ -325,7 +303,7 @@ PopupMenu* popup_menu_alloc(View* view) {
             model->softkey_index = 2;
             model->softkey_label = "Power";
             window_init(&model->window);
-            model->selector.render = popup_menu_render_selector;
+            model->selector.render = window_render_selector;
         },
         false);
 
@@ -363,12 +341,16 @@ void popup_menu_free(PopupMenu* menu) {
         menu->view,
         PopupMenuViewModel * model,
         {
-            if(model->title) free(model->title);
+            if(model->title) {
+                free(model->title);
+            }
             PopupMenuItemArray_it_t it;
             for(PopupMenuItemArray_it(it, model->items); !PopupMenuItemArray_end_p(it); PopupMenuItemArray_next(it)) {
                 PopupMenuItem* item = PopupMenuItemArray_ref(it);
 
-                if(item->label) free(item->label);
+                if(item->label) {
+                    free(item->label);
+                }
             }
             PopupMenuItemArray_clear(model->items);
         },
@@ -384,7 +366,9 @@ void popup_menu_set_title(PopupMenu* menu, const char* title) {
         menu->view,
         PopupMenuViewModel * model,
         {
-            if(model->title) free(model->title);
+            if(model->title) {
+                free(model->title);
+            }
             model->title = title ? strdup(title) : NULL;
         },
         true);

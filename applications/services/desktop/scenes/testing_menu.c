@@ -10,7 +10,9 @@ typedef enum {
     TestingMenuItemKeypad,
     TestingMenuItemTouchpad,
     TestingMenuItemHaptic,
+    TestingMenuItemTouchpadV2,
     TestingMenuItemDisplay,
+    TestingMenuItemFont,
 } TestingMenuItem;
 
 typedef struct {
@@ -24,7 +26,7 @@ static void testing_menu_callback(MenuItem* item, size_t item_id, void* context)
     TestingMenuData* scene_data = scene_get_data(scene);
 
     if(item == NULL) {
-        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSettingsMenu, scene);
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSystemMenu, scene);
     } else if(item_id == TestingMenuItemLeds) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterLedsMenu, scene);
     } else if(item_id == TestingMenuItemKeypad) {
@@ -33,10 +35,13 @@ static void testing_menu_callback(MenuItem* item, size_t item_id, void* context)
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartTouchpadApp, scene);
     } else if(item_id == TestingMenuItemHaptic) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartHapticApp, scene);
-    } else if (item_id == TestingMenuItemDisplay) {
+    } else if(item_id == TestingMenuItemTouchpadV2) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartAppById, (void*)"touchpad_test_v2");
+    } else if(item_id == TestingMenuItemDisplay) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartDisplayTestApp, scene);
+    } else if(item_id == TestingMenuItemFont) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartAppById, (void*)"font_test");
     }
-    
 }
 
 static void testing_menu_on_enter(Scene* scene, void* context) {
@@ -47,17 +52,23 @@ static void testing_menu_on_enter(Scene* scene, void* context) {
 
     scene_data->menu = menu_alloc(view);
     menu_set_callback(scene_data->menu, testing_menu_callback, scene);
-    menu_set_title(scene_data->menu, "> Settings > Testing");
+    menu_set_title(scene_data->menu, "> Settings > System > Testing");
 
     menu_add_item(scene_data->menu, "LEDs", TestingMenuItemLeds, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Keypad", TestingMenuItemKeypad, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Touchpad", TestingMenuItemTouchpad, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Haptic", TestingMenuItemHaptic, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Keypad Test", TestingMenuItemKeypad, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Touchpad Test", TestingMenuItemTouchpad, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Haptic Test", TestingMenuItemHaptic, MenuItemSubTypeNone);
+    // Not in the mock-up
+    menu_add_item(scene_data->menu, "Touchpad Test V2", TestingMenuItemTouchpadV2, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Display Test", TestingMenuItemDisplay, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Font Test", TestingMenuItemFont, MenuItemSubTypeNone);
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void testing_menu_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     TestingMenuData* scene_data = scene_get_data(scene);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     free(scene_data);
     scene_set_data(scene, NULL);

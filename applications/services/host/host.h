@@ -1,12 +1,12 @@
+/** @file
+ * The host (the Linux CPU): its state as Linux reports it, its power, and the
+ * MCU's response to it going down. The only place that switches its rails.
+ */
 #pragma once
 #include <furi.h>
 
 #define RECORD_HOST "host"
 
-/**
- * The host (the Linux CPU): its state as Linux reports it, its power, and the
- * MCU's response to it going down. The only place that switches its rails.
- */
 typedef struct Host Host;
 
 /* Wire values of the CPU state register, shared with the Linux driver */
@@ -59,6 +59,14 @@ void host_power_off(Host* instance);
 void host_power_restart(Host* instance);
 /** Power the host into the SoC maskrom; the strap is released after a second. */
 void host_power_maskrom(Host* instance);
+
+/** Restarts the MCU into the boot ROM's USB drive, PD and the charger reset
+ * first; a running host stays up. Does not return. */
+void host_enter_bootloader(Host* instance);
+
+/** Power-cycles the whole device through the charger, PD and the charger reset
+ * first. Returns false when the charger refuses; PD and the charger stay reset. */
+bool host_system_reboot(Host* instance);
 
 HostState host_get_state(Host* instance);
 

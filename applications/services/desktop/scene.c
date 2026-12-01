@@ -8,12 +8,14 @@ struct Scene {
     View* layers[SCENE_MAX_LAYERS];
     size_t layer_count;
     void* data;
+    uint32_t state;
 };
 
 Scene* scene_alloc(const SceneCallbacks* callbacks, void* context) {
     Scene* scene = malloc(sizeof(Scene));
     scene->callbacks = callbacks;
     scene->data = NULL;
+    scene->state = 0;
     scene->layer_count = 0;
 
     scene->view = view_alloc();
@@ -95,4 +97,14 @@ void scene_set_data(Scene* scene, void* data) {
 void* scene_get_data(Scene* scene) {
     furi_check(scene);
     return scene->data;
+}
+
+void scene_set_state(Scene* scene, uint32_t state) {
+    furi_check(scene);
+    scene->state = state;
+}
+
+uint32_t scene_get_state(Scene* scene) {
+    furi_check(scene);
+    return scene->state;
 }

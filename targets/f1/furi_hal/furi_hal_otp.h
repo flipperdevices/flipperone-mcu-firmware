@@ -1,10 +1,11 @@
+/** @file
+ * OTP blocks 1..3, the USB white label and the page locks: see docs/OTP.md
+ */
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-/* OTP blocks 1..3, the USB white label and the page locks: see docs/OTP.md */
 
 #define FURI_HAL_OTP_MAGIC 0x544F3146 /* "F1OT" */
 
@@ -27,6 +28,9 @@ typedef struct __attribute__((packed)) {
 #define FURI_HAL_OTP_STR_SIZE     32 /* 31 chars + NUL */
 #define FURI_HAL_OTP_PUBLIC_SIZE  64 /* X || Y */
 #define FURI_HAL_OTP_SIGN_SIZE    64 /* r || s */
+
+/** The boot ROM's USB drive name, from the white label */
+#define FURI_HAL_OTP_USB_VOLUME_LABEL "FlipOneMCU"
 
 typedef enum {
     FuriHalOtpCurveSecp256r1 = 1, /* ECDSA P-256 with SHA-256 */
