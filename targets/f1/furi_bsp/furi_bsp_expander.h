@@ -1,8 +1,14 @@
+/**
+ * @file furi_bsp_expander.h
+ * The board's I/O expanders: buttons, status LED power, host and port power lines.
+ */
+
 #pragma once
 #include <stdint.h>
 #include <toolbox/furi_callback.h>
 #include <furi_hal_resources.h>
 
+/** Who drives the main expander: the MCU, or the CPU (Linux) while the host is powered */
 typedef enum {
     FuriBspControlExpanderMainMcu,
     FuriBspControlExpanderMainCpu,
@@ -17,8 +23,6 @@ typedef enum {
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-
 
 /** Init all expander related hardware
  */
@@ -70,6 +74,12 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control);
  * @return FuriBspControlExpanderMain - whether the interrupt handler is on or off
  */
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void);
+
+/** Hold the up ports 5 V rail (USB ports, HDMI pull-ups, USB-C mux) on while it has users.
+ * A running host holds it itself; a host power change drops it for a moment. */
+void furi_bsp_expander_up_ports_power_acquire(void);
+
+void furi_bsp_expander_up_ports_power_release(void);
 
 /** Attach callbacks for main expander input events
  * @param callback - function to call on GPIO 5V0 fault events

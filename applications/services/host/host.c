@@ -5,7 +5,9 @@
 #include <power/power.h>
 #include <updater/updater.h>
 #include <pd/pd.h>
+#include <usb_mux/usb_mux.h>
 #include <furi_bsp_linux.h>
+#include <furi_bsp_expander.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <hardware/structs/powman.h>
@@ -153,18 +155,22 @@ static void host_power_cut(Host* instance) {
     // powered again right after must not be cut by it.
     furi_event_loop_timer_stop(instance->down_timer);
     furi_event_loop_timer_stop(instance->cpu_app_retry_timer);
+    // A pending maskrom release would hand the unpowered host the expander
+    furi_event_loop_timer_stop(instance->maskrom_timer);
+}
+
+// The expander is the CPU's exactly while the host is powered
+static bool host_is_powered(void) {
+    return furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu;
 }
 
 static void host_power_on_internal(Host* instance) {
-    if(!furi_bsp_linux_is_load()) {
+    if(!host_is_powered()) {
         furi_bsp_linux_reset();
         furi_bsp_linux_start();
         host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
         return;
     }
-    // A host still powered across an MCU reset keeps running: only hand it
-    // the expander back, which the reset gave to the MCU.
-    furi_bsp_linux_start();
     if(instance->state == HostStateOff) {
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
     }
@@ -466,7 +472,7 @@ static void host_boot_start(Host* instance) {
         FURI_LOG_I(TAG, "%s: starting the host", after);
         host_power_on_internal(instance);
         host_start_cpu_app(instance);
-    } else if(furi_bsp_linux_is_load()) {
+    } else if(host_is_powered()) {
         FURI_LOG_I(TAG, "Host is powered: starting CPU app");
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
         host_start_cpu_app(instance);
@@ -538,6 +544,10 @@ static Host* host_alloc(void) {
     // raises the system interrupt.
     host_i2c_setup(instance);
     furi_record_create(RECORD_HOST, instance);
+
+    // Wait for the mux probe: powering the host resets the expander, cutting its power
+    furi_record_open(RECORD_USBMUX);
+    furi_record_close(RECORD_USBMUX);
 
     host_boot_start(instance);
 

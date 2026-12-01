@@ -150,12 +150,18 @@ static void furi_bsp_expander_main_init(void) {
 
     if(expander_main->handle) {
         FURI_LOG_I(TAG, "Initializing Main Expander");
-        pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
-        expander_main->control_state = FuriBspControlExpanderMainMcu;
-        // Todo: Errata lay the I2C line
         uint32_t output_mask = furi_bsp_expander_main_read_output();
-        furi_bsp_expander_main_write_output(output_mask | OutputExpMainVcc5v0DevS0En);
-        pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        if(output_mask & OutputExpMainVcc5v0SysS5En) {
+            // A host powered across an MCU reset keeps the expander and its outputs
+            FURI_LOG_I(TAG, "Host is powered: the CPU keeps the main expander");
+            expander_main->control_state = FuriBspControlExpanderMainCpu;
+        } else {
+            pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
+            expander_main->control_state = FuriBspControlExpanderMainMcu;
+            // Todo: Errata lay the I2C line
+            furi_bsp_expander_main_write_output(output_mask | OutputExpMainVcc5v0DevS0En);
+            pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        }
 
         expander_main->input_mask_old = ~pcal6416_read_input(expander_main->handle) & InputExpMainInputMask;
         expander_main->thread_id = furi_thread_alloc_ex("ExpanderMainWorker", 1024, furi_bsp_expander_callback_thread, expander_main);
@@ -180,9 +186,8 @@ void furi_bsp_main_reset(void) {
         pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
         expander_main->control_state = FuriBspControlExpanderMainMcu;
 
-        const bool ok =
-            pcal6416_write_output(expander_main->handle, OutputExpMainVcc5v0DevS0En & OutputExpMainMask) &&
-            pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        const bool ok = pcal6416_write_output(expander_main->handle, OutputExpMainVcc5v0DevS0En & OutputExpMainMask) &&
+                        pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
         if(!ok) {
             furi_bsp_show_error_message_main_expander();
         } else {
@@ -308,13 +313,20 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
 }
 
+// The rail is always on here, for the I2C erratum
+void furi_bsp_expander_up_ports_power_acquire(void) {
+}
+
+void furi_bsp_expander_up_ports_power_release(void) {
+}
+
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void) {
     furi_check(expander_main != NULL);
     if(expander_main->handle) {
         return expander_main->control_state;
     } else {
         furi_bsp_show_error_message_main_expander();
-        return FuriBspControlExpanderMainCpu; // Return a default value or handle error appropriately
+        return FuriBspControlExpanderMainMcu; // Cpu would mean a powered host
     }
 }
 
