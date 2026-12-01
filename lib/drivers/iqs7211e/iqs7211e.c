@@ -19,6 +19,8 @@
 
 #define IQS7211E_EVENT_MODE_ENABLE 1 // Enable event mode (1) or stream mode (0)
 
+#define IQS7211E_WRITE_DATA_MAX 30
+
 typedef enum {
     Iqs7211eI2cTransferTypeNext,
     Iqs7211eI2cTransferTypeStop,
@@ -123,20 +125,23 @@ static FURI_ALWAYS_INLINE int iqs7211e_write_reg(Iqs7211e* instance, Iqs7211eReg
     return ret;
 }
 
-static FURI_ALWAYS_INLINE int iqs7211e_write_data(Iqs7211e* instance, Iqs7211eReg reg, uint8_t* data, size_t size, Iqs7211eI2cTransferType transfer_type) {
+static uint8_t iqs7211e_write_data_buff[IQS7211E_WRITE_DATA_MAX + 1];
+
+static FURI_ALWAYS_INLINE int
+    iqs7211e_write_data(Iqs7211e* instance, Iqs7211eReg reg, const uint8_t* data, size_t size, Iqs7211eI2cTransferType transfer_type) {
     furi_assert(instance);
+    furi_check(size <= IQS7211E_WRITE_DATA_MAX);
     int ret;
 
-    uint8_t* data_buff = malloc(size + 1);
-    memcpy(data_buff + 1, data, size);
-    data_buff[0] = reg;
+    memcpy(iqs7211e_write_data_buff + 1, data, size);
+    iqs7211e_write_data_buff[0] = reg;
 
     iqs7211e_i2c_acquire(instance);
 
     if(transfer_type == Iqs7211eI2cTransferTypeNext) {
-        ret = furi_hal_i2c_master_tx_blocking_nostop(instance->i2c_handle, instance->address, data_buff, size + 1, FURI_HAL_I2C_TIMEOUT_US);
+        ret = furi_hal_i2c_master_tx_blocking_nostop(instance->i2c_handle, instance->address, iqs7211e_write_data_buff, size + 1, FURI_HAL_I2C_TIMEOUT_US);
     } else {
-        ret = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, data_buff, size + 1, FURI_HAL_I2C_TIMEOUT_US);
+        ret = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, iqs7211e_write_data_buff, size + 1, FURI_HAL_I2C_TIMEOUT_US);
         instance->ready = false;
         iqs7211e_i2c_release(instance);
     }
@@ -148,7 +153,6 @@ static FURI_ALWAYS_INLINE int iqs7211e_write_data(Iqs7211e* instance, Iqs7211eRe
         IQS7211E_DEBUG(TAG, "Wrote reg 0x%02X: data block", reg);
     }
 
-    free(data_buff);
     return ret;
 }
 
