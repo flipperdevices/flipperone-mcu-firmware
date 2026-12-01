@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from agent_tools.packets import host_shell, mcu_console, openocd_output, picobin, rpc, uboot, uf2
+from flipperone.packets import host_shell, mcu_console, openocd_output, picobin, rpc, uboot, uf2
 
 
 def uf2_block(number, total, address, payload):
@@ -79,6 +79,21 @@ def test_rpc_varint_roundtrip():
     fields = rpc.parse_message(message)
     assert fields[1] == 300 and fields[2] == b"abc"
     assert rpc.varint(0) == b"\x00" and rpc.varint(300) == bytes([0xAC, 0x02])
+
+
+def test_rpc_parse_rejects_overrun():
+    with pytest.raises(ValueError, match="past the end"):
+        rpc.parse_message(rpc.varint((1 << 3) | 2) + rpc.varint(10) + b"abc")
+
+
+def test_rpc_rle_decode():
+    # a run of 5 x 0xFF, then 3 bytes as they are, then a run of 4 x 0x00
+    assert rpc.rle_decode(bytes([0x05, 0xFF, 0x83, 1, 2, 3, 0x04, 0x00])) == b"\xff" * 5 + b"\x01\x02\x03" + b"\x00" * 4
+    assert rpc.rle_decode(b"") == b""
+    with pytest.raises(ValueError, match="verbatim"):
+        rpc.rle_decode(bytes([0x83, 1]))
+    with pytest.raises(ValueError, match="repeated"):
+        rpc.rle_decode(bytes([0x05]))
 
 
 def test_host_shell_framing():

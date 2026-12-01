@@ -61,10 +61,11 @@ Both require a leased stand (`FO_LEASE` / `/run/fo/lease.json`), which exists on
 self-hosted `fone-lab` runners. Which board CI covers is defined in the workflows — do not
 assume every target has hardware coverage.
 
-The agent tools have host unit tests, with no device and no firmware build:
+The agent tools and the `scripts/flipperone` library under them have host unit tests, with no
+device and no firmware build:
 
 ```shell
-python3 -m pytest scripts/agent_tools/tests -q
+python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
 ```
 
 They need the packages of `scripts/requirements-test.txt`; CI runs them in
