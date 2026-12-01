@@ -451,7 +451,7 @@ static bool power_output_set_enabled_impl(Power* instance, const PowerOutputSwit
     if(took) {
         power_output_take_up_ports_power(instance);
     }
-    // Not kept on while it goes off: its power good drop is no fault
+    // Not kept on while it goes off: its fault line drop is no fault
     const uint32_t bit = 1u << output_switch->output;
     const uint32_t kept = __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED);
     __atomic_store_n(&instance->outputs_enabled, kept & ~bit, __ATOMIC_RELAXED);
@@ -523,31 +523,33 @@ static void power_custom_event_callback(uint32_t events, void* context) {
     }
 }
 
-// Run on the expander's thread, only while the MCU drives the expander
+static bool power_output_kept_on(Power* instance, PowerOutput output) {
+    return __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED) & (1u << output);
+}
+
+// Run on the expander's thread, only while the MCU drives the expander. A switch
+// going off drops its fault and power good lines too, so only one kept on reports.
 static void power_gpio_5v0_fault_callback(void* context) {
-    UNUSED(context);
-    FURI_LOG_W(TAG, "GPIO 5V fault");
+    if(power_output_kept_on(context, PowerOutputGpio5v0)) {
+        FURI_LOG_W(TAG, "GPIO 5V fault");
+    }
 }
 
 static void power_gpio_3v3_fault_callback(void* context) {
-    UNUSED(context);
-    FURI_LOG_W(TAG, "GPIO 3.3V fault");
-}
-
-// Power good drops with the switch, so only an output kept on reports it
-static bool power_up_ports_kept_on(Power* instance) {
-    return __atomic_load_n(&instance->outputs_enabled, __ATOMIC_RELAXED) & (1u << PowerOutputUpPorts);
+    if(power_output_kept_on(context, PowerOutputGpio3v3)) {
+        FURI_LOG_W(TAG, "GPIO 3.3V fault");
+    }
 }
 
 static void power_type_a_up_power_bad_callback(void* context) {
-    if(power_up_ports_kept_on(context)) {
+    if(power_output_kept_on(context, PowerOutputUpPorts)) {
         FURI_LOG_W(TAG, "USB-A 5V switch: power not good");
     }
 }
 
 // USB-C2's switch is on only with a sink: a sink unplugged drops it too
 static void power_type_c_up_power_bad_callback(void* context) {
-    if(power_up_ports_kept_on(context)) {
+    if(power_output_kept_on(context, PowerOutputUpPorts)) {
         FURI_LOG_I(TAG, "USB-C2 5V switch off: the sink left, or a fault");
     }
 }
