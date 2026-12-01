@@ -177,15 +177,9 @@ static void about_on_alloc(Scene* scene, void* context) {
         AboutModel * model,
         {
             model->number = furi_string_alloc();
-            model->name = furi_string_alloc_set(furi_hal_version_get_name_ptr());
+            model->name = furi_string_alloc();
             model->serial = furi_string_alloc();
-            furi_hal_version_get_uid_str(model->serial);
-            if(furi_hal_version_is_otp_valid(FuriHalOtpBlock1)) {
-                model->hardware =
-                    furi_string_alloc_printf("F%uB%uC%u", furi_hal_version_get_hw_target(), furi_hal_version_get_hw_body(), furi_hal_version_get_hw_connect());
-            } else {
-                model->hardware = furi_string_alloc_set("Unknown");
-            }
+            model->hardware = furi_string_alloc();
         },
         false);
     view_set_layout_callback(view, about_layout);
@@ -200,6 +194,15 @@ static void about_on_enter(Scene* scene, void* app) {
         {
             model->page = 0;
             furi_string_printf(model->number, "Page 1/%d", ABOUT_PAGES);
+            // The OTP can be written while the firmware runs
+            furi_string_set(model->name, furi_hal_version_get_name_ptr());
+            furi_hal_version_get_uid_str(model->serial);
+            if(furi_hal_version_is_otp_valid(FuriHalOtpBlock1)) {
+                furi_string_printf(
+                    model->hardware, "F%uB%uC%u", furi_hal_version_get_hw_target(), furi_hal_version_get_hw_body(), furi_hal_version_get_hw_connect());
+            } else {
+                furi_string_set(model->hardware, "Unknown");
+            }
         },
         true);
 }
