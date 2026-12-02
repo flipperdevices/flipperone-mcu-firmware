@@ -34,8 +34,8 @@ The intercom version register (`0x0080`, read-only) holds `I2C_INTERCOM_VERSION`
 | `0x0100`, `0x0180` | Input interrupts and mask | read to clear; read, write | Buttons, touchpad, headphones, software buttons |
 | `0x0104`, `0x0184` | System interrupts and mask | read to clear; read, write | MCU restart, frame request |
 | `0x0200` | Input state | read | Buttons, touchpad, headphones, software buttons |
-| `0x0300`, `0x0310` | LED brightness and colours | read, write | Colours are RGB565 |
-| `0x0350` | Backlight | read, write | Level, timeout, control |
+| `0x0300`, `0x0310` | LED brightness, colours and patterns | read, write | [HostI2C/LEDs.md](HostI2C/LEDs.md) |
+| `0x0350` | Backlight | read, write | Level, timeout, control: [HostI2C/Backlight.md](HostI2C/Backlight.md) |
 | `0x0400` | Haptics | write | Effect, duration, play or stop |
 | `0xF000` | Updater | mixed | [FirmwareUpdate.md](FirmwareUpdate.md) |
 

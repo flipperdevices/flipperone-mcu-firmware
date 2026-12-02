@@ -29,9 +29,7 @@ The link LEDs are the four indicators at the network connector:
 
 ## Brightness
 
-`0` is off, `255` is the maximum. The value scales everything its group shows, a
-running pattern included, and is written to flash on every change, so it survives a
-reset.
+`0` is off, `255` is the maximum. The value scales everything its group shows, a running pattern included, and is written to flash on every change, so it survives a reset.
 
 | Group | Covers |
 |---|---|
@@ -49,16 +47,13 @@ A color is RGB565, high byte first:
 | `10:5` | Green, 6 bits |
 | `4:0` | Blue, 5 bits |
 
-For example, red is `0xF800`, green `0x07E0`, blue `0x001F`, white
-`0xFFFF`.
+For example, red is `0xF800`, green `0x07E0`, blue `0x001F`, white `0xFFFF`.
 
-The color is also the base color of the LED's pattern: `fade` scales it, `blink`
-turns it on and off, and only `rainbow gradient` ignores it.
+The color is also the base color of the LED's pattern: `fade` scales it, `blink` turns it on and off, and only `rainbow gradient` ignores it.
 
 ## Patterns
 
-Every link LED has its own pattern and runs it on its own timer, independently of the
-other three.
+Every link LED has its own pattern and runs it on its own timer, independently of the other three.
 
 | ID | Pattern | Step | Behavior |
 |---|---|---|---|
@@ -67,18 +62,15 @@ other three.
 | `2` | Fade | `10 ms` | Scales the color `1 → 255 → 0` over 256 steps, ~2.6 s per cycle |
 | `3` | Blink | `500 ms` | Color for one step, off for the next, endlessly |
 
-- Writing an ID starts that pattern from its first step, even if it is already
-  running.
+- Writing an ID starts that pattern from its first step, even if it is already running.
 - Writing `0` stops the animation and shows the static color again.
-- A color written while a pattern runs does not restart it: the new color is used
-  from the next step, which for `blink` can take up to 500 ms.
+- A color written while a pattern runs does not restart it: the new color is used from the next step, which for `blink` can take up to 500 ms.
 - An ID above `3` is ignored, the previous pattern keeps running.
 - The device's "all off" action stops every running pattern, along with the colors.
 
 ## Example
 
-Red on LINK, then blinking blue on WI-FI, with the `i2c-dev` tool `i2ctransfer` on
-bus 1:
+Red on LINK, then blinking blue on WI-FI, with the `i2c-dev` tool `i2ctransfer` on bus 1:
 
 ```sh
 # LINK LED color = 0xF800, static
