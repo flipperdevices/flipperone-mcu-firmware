@@ -30,7 +30,7 @@ After a branch switch to another pinned release, source `fbtenv` again.
 
 ### Host requirements
 
-Linux x86_64 and aarch64 with glibc 2.34 or newer, macOS on Apple silicon, and Windows x64. On Linux the toolchain needs only `libudev1`, which systemd-based distributions have, plus udev rules to use a debug probe or flash without root (see the toolchain's [README](https://github.com/flipperdevices/flipperone-mcu-toolchain#host-requirements)).
+Linux x86_64 and aarch64 with glibc 2.34 or newer, macOS on Apple silicon, and Windows on x64 and Arm. On Linux the toolchain needs only `libudev1`, which systemd-based distributions have, plus udev rules to use a debug probe or flash without root (see the toolchain's [README](https://github.com/flipperdevices/flipperone-mcu-toolchain#host-requirements)).
 
 ## Presets and targets
 
@@ -40,9 +40,12 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 | --- | --- |
 | `f2-release` | f2 firmware (the default board) |
 | `f2-recovery` | f2 firmware and `recovery.uf2` |
+| `f2-debug` | f2 firmware, debug: `-Og`, `furi_assert` on |
 | `f1-release` | f1 firmware |
+| `f1-recovery` | f1 firmware and `recovery.uf2` |
+| `f1-debug` | f1 firmware, debug |
 
-Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
+`cmake --workflow --preset <name>` configures and builds in one command. CI builds every preset, with the same flags. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
 

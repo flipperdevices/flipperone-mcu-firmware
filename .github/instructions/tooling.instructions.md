@@ -10,7 +10,7 @@ applyTo: ".github/**,scripts/**,assets/python/**,assets/scripts/**,assets/CMakeL
 - Jobs that publish artifacts, post comments or create releases must keep their fork  guard: fork pull requests cannot read secrets. Do not remove the guard.
 - Never echo, print or pass a secret on a command line; pass it through `env:` and let the  tool read it from the environment.
 - A workflow triggered from the target branch with access to secrets must not check out or execute pull-request code.
-- The build workflow's target matrix and the job that posts per-target links must change together with the set of targets.
+- The build matrix comes from `CMakePresets.json` through `scripts/ci_presets.py`, and the build-links comment from the boards it lists. Do not add hand-written target lists to the workflow.
 - Keep the agent environment workflow intact: its file name and job id are fixed by GitHub, and its steps must not install toolchains or run builds. The review runtime is source-only on purpose.
 
 ## Agent configuration

@@ -21,5 +21,5 @@ These need no device and no firmware build:
 
 | Suite | Command | Needs |
 | --- | --- | --- |
-| Agent tools | `python3 -m pytest scripts/agent_tools/tests -q` | `scripts/requirements-test.txt` |
+| Agent tools and the `scripts/flipperone` library | `python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q` | `scripts/requirements-test.txt` |
 | Toolchain scripts | `python3 -m pytest scripts/toolchain/tests -q` | pytest |

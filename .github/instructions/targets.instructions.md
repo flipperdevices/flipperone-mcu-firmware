@@ -22,7 +22,7 @@ Flag any quoted include under `targets/`, SDK headers included. It must be angle
 
 ## Adding a target
 
-Adding a board touches more than the descriptor. The build workflow's target matrix, the job that posts build links, and the editor task definitions must be updated together; `docs/Targets.md` lists them and is the place to check the current set. Also check that a documented target is actually reachable: adding a board to the matrix does not give it hardware coverage, because the on-device test job pins a single target.
+Adding a board touches more than the descriptor: it needs release, recovery and debug presets in `CMakePresets.json`. CI builds every preset and `scripts/ci_presets.py` fails while a board has no release preset; `docs/Targets.md` has the checklist. Also check that a documented target is actually reachable: building a board in CI does not give it hardware coverage, because the on-device test job pins a single target.
 
 ## Flash layout
 

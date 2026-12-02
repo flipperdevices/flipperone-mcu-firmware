@@ -19,7 +19,17 @@ picotool load -x build/f2-release/flipperone-mcu-firmware.uf2
 
 ## Over SWD
 
-With a debug probe, the VSCode **Flash** task writes the partition table and the firmware ([VSCode.md](VSCode.md#build-flash-and-debug)). The agent tools do the same from the command line, with slot selection and checks; see [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#firmware-slots-and-swd).
+With a CMSIS-DAP debug probe, on a Flipper One or a bare board:
+
+```shell
+python3 scripts/flash.py                  # build/current: partition table, then slot A
+python3 scripts/flash.py --slot b --build-dir build/f1-release --no-partition-table
+```
+
+- It writes the partition table and the slot, verifies both and starts the firmware. The VSCode **Flash** task runs it ([VSCode.md](VSCode.md#build-flash-and-debug)).
+- If the other slot holds an image the bootrom would boot instead (a higher version, or slot A with the same version), it erases that slot's header first.
+- It boots the new try-before-you-buy image once as an update and waits until the image is accepted, then checks that the slot is the active one.
+- picotool's `-x` does the same over USB. The agent tools flash too, with more checks: [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#firmware-slots-and-swd).
 
 ## Slots
 
@@ -31,7 +41,7 @@ With a debug probe, the VSCode **Flash** task writes the partition table and the
 If the MCU no longer boots, flash the recovery image. It holds the partition table and the firmware in one UF2, without TBYB:
 
 - from CI: `flipper-one-mcu-<target>-recovery-<suffix>.uf2`
-- locally: `build/f2-recovery/recovery.uf2` from the `f2-recovery` preset, or any build configured with `-DFW_RECOVERY=ON`
+- locally: `build/<target>-recovery/recovery.uf2` from the `f2-recovery` or `f1-recovery` preset, or any build configured with `-DFW_RECOVERY=ON`
 
 1. Put the MCU into BOOTSEL mode as the [firmware update guide](https://docs.flipper.net/one/mcu-firmware/firmware-update) describes.
 2. Copy the recovery file onto the drive that appears.
