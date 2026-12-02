@@ -42,7 +42,7 @@ typedef enum {
     HostStateRunning, /**< A kernel reported, or the host was found powered after an MCU reset */
     HostStateNotResponding, /**< Powered, but Linux has not written its CPU state in time */
     HostStateMaskrom, /**< Powered into the SoC maskrom: until a kernel reports a live state */
-    HostStateHandover, /**< The boot loader hands over by switch root or kexec: until the next live state, after a switch root its online */
+    HostStateHandover, /**< The boot loader hands over by switch root or kexec: until the next live state, normally the new root's online */
 } HostState;
 
 #ifdef __cplusplus

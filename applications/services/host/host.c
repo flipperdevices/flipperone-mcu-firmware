@@ -318,8 +318,8 @@ static void host_set_cpu_state_internal(Host* instance, CpuState cpu_state) {
             host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
         } else if(cpu_state == CpuStateKexecReq || cpu_state == CpuStatePivotReq) {
             host_await_report(instance, HostStateHandover, HOST_STARTING_RESPONSE_MS);
-        } else if(cpu_state == CpuStateShuttingDown && was == CpuStateKexecReq) {
-            // Userspace stops its services after the request: the new kernel's window starts here
+        } else if(cpu_state == CpuStateShuttingDown && (instance->state == HostStateHandover || was == CpuStateKexecReq)) {
+            // Userspace stops its services after a kexec request: the new kernel's window starts here
             host_await_report(instance, HostStateHandover, HOST_STARTING_RESPONSE_MS);
         }
     }
