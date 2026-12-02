@@ -18,6 +18,8 @@
 
 #define DESKTOP_MENU_ID(x) CLAY_SIDI(CLAY_STRING("DesktopMenu"), x)
 
+#define DESKTOP_FRAME_BASE_FLAG (1U << 0)
+
 typedef enum {
     DesktopMessageTypeAppStart,
     DesktopMessageTypeAppStop,
@@ -78,9 +80,22 @@ struct Desktop {
     FuriMessageQueue* scene_event_message_queue;
 
     FuriEventLoopTimer* power_update_timer;
+
+    // After Start, until a frame stands on the started app's view
+    bool power_menu_awaits_app;
+    FuriPubSubSubscription* frame_base_subscription;
+    FuriEventFlag* frame_base_flag;
+    FuriThread* frame_base_owner; // set by the GUI thread
 };
 
 static void desktop_send_message(Desktop* instance, const DesktopAppMessage* message);
+
+static void desktop_power_menu_close(Desktop* desktop) {
+    desktop->power_menu_awaits_app = false;
+    if(scene_is_active(desktop->power_menu_scene)) {
+        scene_exit(desktop->power_menu_scene, desktop);
+    }
+}
 
 static void desktop_app_thread_state_callback(FuriThread* thread, FuriThreadState thread_state, void* context) {
     UNUSED(thread);
@@ -242,6 +257,10 @@ static void desktop_app_message_logic(FuriEventLoopObject* object, void* context
         break;
     case DesktopMessageTypeAppClosed:
         furi_check(desktop->app.running);
+        // Closed before it drew a frame
+        if(desktop->power_menu_awaits_app) {
+            desktop_power_menu_close(desktop);
+        }
         desktop_do_app_closed(desktop);
         desktop->app.running = false;
         desktop->app.external = false;
@@ -400,8 +419,8 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
         // Their data is the menu they are picked in
         return !message->data || scene_is_active(message->data);
     case DesktopSceneEventTypeStartCpuApp:
-        // Picked in the power menu
-        return scene_is_active(desktop->power_menu_scene);
+        // Picked in the power menu, not again while it waits for the app
+        return scene_is_active(desktop->power_menu_scene) && !desktop->power_menu_awaits_app;
     default:
         return true;
     }
@@ -456,7 +475,7 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     switch(message.event) {
     case DesktopSceneEventTypeTogglePowerMenu:
         if(message.data) {
-            scene_exit(desktop->power_menu_scene, desktop);
+            desktop_power_menu_close(desktop);
         } else {
             scene_enter(desktop->power_menu_scene, desktop);
         }
@@ -559,7 +578,11 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         consumed = true;
         break;
     case DesktopSceneEventTypeStartCpuApp:
-        desktop_start_app_by_id(desktop, "cpu_app_start");
+        if(desktop_start_app_by_id(desktop, "cpu_app_start")) {
+            desktop->power_menu_awaits_app = true;
+        } else {
+            desktop_power_menu_close(desktop);
+        }
         consumed = true;
         break;
     case DesktopSceneEventTypeStartKeypadApp:
@@ -597,6 +620,25 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     }
 }
 
+static void desktop_frame_base_callback(const void* message, void* context) {
+    const GuiFrameBase* base = message;
+    Desktop* desktop = context;
+    __atomic_store_n(&desktop->frame_base_owner, base->owner, __ATOMIC_RELEASE);
+    furi_event_flag_set(desktop->frame_base_flag, DESKTOP_FRAME_BASE_FLAG);
+}
+
+static void desktop_frame_base_logic(FuriEventLoopObject* object, void* context) {
+    furi_check(context);
+    Desktop* desktop = context;
+    furi_check(object == desktop->frame_base_flag);
+    furi_event_flag_clear(desktop->frame_base_flag, DESKTOP_FRAME_BASE_FLAG);
+
+    FuriThread* owner = __atomic_load_n(&desktop->frame_base_owner, __ATOMIC_ACQUIRE);
+    if(desktop->power_menu_awaits_app && desktop->app.running && owner == desktop->app.thread) {
+        desktop_power_menu_close(desktop);
+    }
+}
+
 static void desktop_power_update_timer_callback(void* context) {
     furi_check(context);
     Desktop* desktop = context;
@@ -617,6 +659,12 @@ static Desktop* desktop_alloc(void) {
 
     furi_event_loop_subscribe_message_queue(desktop->event_loop, desktop->app_message_queue, FuriEventLoopEventIn, desktop_app_message_logic, desktop);
     furi_event_loop_subscribe_message_queue(desktop->event_loop, desktop->scene_event_message_queue, FuriEventLoopEventIn, desktop_scene_event_logic, desktop);
+
+    desktop->power_menu_awaits_app = false;
+    desktop->frame_base_owner = NULL;
+    desktop->frame_base_flag = furi_event_flag_alloc();
+    furi_event_loop_subscribe_event_flag(desktop->event_loop, desktop->frame_base_flag, FuriEventLoopEventIn, desktop_frame_base_logic, desktop);
+    desktop->frame_base_subscription = furi_pubsub_subscribe(gui_get_frame_base_pubsub(desktop->gui), desktop_frame_base_callback, desktop);
 
     desktop->header_scene = scene_alloc(&scene_header_callbacks, desktop);
     desktop->main_scene = scene_alloc(&scene_desktop_callbacks, desktop);
