@@ -9,19 +9,21 @@
 
 typedef struct Host Host;
 
-/* Wire values of the CPU state register, shared with the Linux driver */
+/** Wire values of the CPU state register, shared with the Linux driver */
 typedef enum {
-    CpuStateUnknown, /* Unknown CPU state */
-    CpuStateBootloader, /* Set by the MCU/bootloader itself */
-    CpuStateKernelInit, /* This driver has probed */
-    CpuStateOnline, /* Userspace up / resumed from suspend */
-    CpuStateSuspendReq, /* Userspace preparing to suspend */
-    CpuStateSuspend, /* Kernel about to suspend */
-    CpuStateRebootReq, /* Userspace preparing to reboot */
-    CpuStatePoweroffReq, /* Userspace preparing to power off */
-    CpuStateShuttingDown, /* Kernel reboot/power-off in progress */
-    CpuStatePoweredOff, /* Safe to cut power to the PMIC */
-    CpuStateRestarting, /* Safe to power-cycle the PMIC */
+    CpuStateUnknown, /**< Unknown CPU state */
+    CpuStateBootloader, /**< Set by the MCU/bootloader itself */
+    CpuStateKernelInit, /**< This driver has probed */
+    CpuStateOnline, /**< Userspace up / resumed from suspend */
+    CpuStateSuspendReq, /**< Userspace preparing to suspend */
+    CpuStateSuspend, /**< Kernel about to suspend */
+    CpuStateRebootReq, /**< Userspace preparing to reboot */
+    CpuStatePoweroffReq, /**< Userspace preparing to power off */
+    CpuStateShuttingDown, /**< Kernel reboot/power-off in progress */
+    CpuStatePoweredOff, /**< Safe to cut power to the PMIC */
+    CpuStateRestarting, /**< Safe to power-cycle the PMIC */
+    CpuStateKexecReq, /**< Userspace preparing to kexec */
+    CpuStatePivotReq, /**< Userspace preparing to switch root */
     CpuStateNumStates,
 } CpuState;
 
@@ -32,15 +34,15 @@ typedef enum {
     HostResetResponseCount,
 } HostResetResponse;
 
-/* The host as its screen shows it; published on host_get_pubsub(). Its frames
- * are its kernel's only in Running and NotResponding. */
+/** The host as its screen shows it; published on host_get_pubsub(). Its frames
+ * are shown only in Running and NotResponding. */
 typedef enum {
-    HostStateOff, /* Rails off */
-    HostStateStarting, /* Powered or restarted, by the MCU or by itself: until a kernel reports a live state */
-    HostStateRunning, /* A kernel reported, or the host was found powered after an MCU reset */
-    HostStateNotResponding, /* Powered, but Linux has not written its CPU state in time */
-    HostStateMaskrom, /* Powered into the SoC maskrom: until a kernel reports a live state */
-    HostStateHandover, /* The boot loader's kernel handed over to the profile's: until it reports a live state */
+    HostStateOff, /**< Rails off */
+    HostStateStarting, /**< Powered or restarted, by the MCU or by itself: until a kernel reports a live state */
+    HostStateRunning, /**< A kernel reported, or the host was found powered after an MCU reset */
+    HostStateNotResponding, /**< Powered, but Linux has not written its CPU state in time */
+    HostStateMaskrom, /**< Powered into the SoC maskrom: until a kernel reports a live state */
+    HostStateHandover, /**< The boot loader hands over by switch root or kexec: until the next live state, normally the new root's online */
 } HostState;
 
 #ifdef __cplusplus
