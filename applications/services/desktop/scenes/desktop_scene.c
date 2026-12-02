@@ -71,20 +71,21 @@ static const ParallaxComposite home_dolphin_frames[] = {
     DOLPHIN_FRAME(home_dolphin_f14),
 };
 
-#define HOME_SWIM_X     62
+#define HOME_SWIM_X     64
 #define HOME_SWIM_Y     47
-#define HOME_SWIM_WIDTH 130
+#define HOME_SWIM_WIDTH 126
 #define HOME_SWIM_FPS   4
 
-static const ParallaxSprite home_swim_f1[] = {{.image = &swim1s, .x = 0, .y = 0, .alpha = 255}};
-static const ParallaxSprite home_swim_f2[] = {{.image = &swim2s, .x = 4, .y = 4, .alpha = 255}};
-static const ParallaxSprite home_swim_f3[] = {{.image = &swim3s, .x = 8, .y = 2, .alpha = 255}};
+static const ParallaxSprite home_swim_f1[] = {{.image = &swim1, .x = 0, .y = 0, .alpha = 255}};
+static const ParallaxSprite home_swim_f2[] = {{.image = &swim2, .x = 0, .y = 0, .alpha = 255}};
+static const ParallaxSprite home_swim_f3[] = {{.image = &swim3, .x = 0, .y = 0, .alpha = 255}};
+static const ParallaxSprite home_swim_f4[] = {{.image = &swim4, .x = 0, .y = 0, .alpha = 255}};
 
 static const ParallaxComposite home_swim_frames[] = {
     DOLPHIN_FRAME(home_swim_f1),
-    DOLPHIN_FRAME(home_swim_f3),
     DOLPHIN_FRAME(home_swim_f2),
     DOLPHIN_FRAME(home_swim_f3),
+    DOLPHIN_FRAME(home_swim_f4),
 };
 
 #define HOME_SWIM_IN_FROM  (-(HOME_SWIM_X + HOME_SWIM_WIDTH))
