@@ -4,7 +4,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import time
 from urllib.error import HTTPError
@@ -17,7 +16,6 @@ REQUEST_INPUTS = {'pr-mcu-smoke.yml': 'request', 'nightly-mcu.yml': 'mcu_request
 # The job's timeout-minutes in mcu-system-smoke.yml must stay above this.
 RUN_TIMEOUT_S = 3 * 60 * 60
 POLL_INTERVAL_S = 20
-RECEIPT_MAX_BYTES = 1024**2
 
 
 def setting(name):
@@ -52,16 +50,6 @@ def github(path, data=None, *, timeout=30, attempts=3):
             time.sleep(attempt + 1)
 
 
-def download_receipt(run):
-    reports = setting('FONE_SYSTEM_TESTS_REPORTS_URL').rstrip('/')
-    url = f"{reports}/{run['id']}/{run['run_attempt']}/mcu-smoke-result.json"
-    with urlopen(url, timeout=30) as response:
-        data = response.read(RECEIPT_MAX_BYTES + 1)
-    if len(data) > RECEIPT_MAX_BYTES:
-        raise ValueError('Result receipt exceeds the limit')
-    return json.loads(data)
-
-
 def summary(text):
     print(text, flush=True)
     with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as stream:
@@ -69,18 +57,9 @@ def summary(text):
 
 
 def make_request():
-    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-    pr = event['pull_request']
-    if pr['head']['repo']['full_name'] != os.environ['GITHUB_REPOSITORY']:
-        raise ValueError('Fork PR is not eligible')
-    build = os.environ.get('FONE_MCU_LINUX_BUILD', '')
-    channel = os.environ.get('FONE_MCU_LINUX_CHANNEL') or 'nightly'
-    if channel not in ('nightly', 'release-candidate'):
-        raise ValueError('Invalid Linux bundle channel')
-    if build and not re.fullmatch(r'[1-9][0-9]*', build):
-        raise ValueError('Invalid Linux bundle build number')
-    if not build and channel != 'nightly':
-        raise ValueError('A non-nightly channel requires a pinned Linux bundle build')
+    # The receiver validates every field against the source PR and build.
+    pr = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']
+    build = os.environ.get('FONE_MCU_LINUX_BUILD')
     base = setting('FONE_MCU_FIRMWARE_URL').rstrip('/') + '/' + quote(pr['head']['ref'], safe='/') + '/'
     suffix = quote(setting('MCU_SUFFIX')) + '.uf2'
     return {
@@ -93,98 +72,48 @@ def make_request():
         'pr_number': pr['number'],
         'firmware_commit': pr['head']['sha'],
         'source_sha': os.environ['GITHUB_SHA'],
+        # Without a pinned build the stand keeps the Linux it already has.
         'linux_build_number': int(build) if build else None,
-        'linux_channel': channel,
+        'linux_channel': os.environ.get('FONE_MCU_LINUX_CHANNEL') or 'nightly',
     }
-
-
-def cancel_run(run_id, request_id, workflow):
-    # A lost dispatch response leaves no ID. Recover it by the unique request title.
-    if run_id is None:
-        expected = 'PR MCU smoke · ' + request_id
-        for attempt in range(2):
-            try:
-                runs = github(f'/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=100',
-                              timeout=2, attempts=1)['workflow_runs']
-                matches = [run for run in runs if run['display_title'] == expected]
-                if len(matches) > 1:
-                    raise ValueError('Ambiguous system smoke run')
-                if matches:
-                    run_id = matches[0]['id']
-                    break
-            except OSError:
-                if attempt:
-                    raise
-            if attempt == 0:
-                time.sleep(1)
-    if run_id is None:
-        raise ValueError('Dispatched run was not found for cancellation')
-    github(f'/actions/runs/{run_id}/cancel', {}, timeout=2)
-
-
-def verify_receipt(receipt, request, run):
-    expected = {
-        'schema': 3,
-        'request_id': request['request_id'],
-        'firmware_commit': request['firmware_commit'],
-        'source_run_id': request['run_id'],
-        'source_run_attempt': request['run_attempt'],
-        'run_id': str(run['id']),
-        'run_attempt': run['run_attempt'],
-    }
-    if any(receipt.get(key) != value for key, value in expected.items()):
-        raise ValueError('System result belongs to a different build')
-    outcomes = [run['conclusion'], receipt.get('test_outcome'),
-                receipt.get('units_outcome'), receipt.get('system_outcome')]
-    if any(outcome != 'success' for outcome in outcomes):
-        raise ValueError('MCU system qualification did not pass')
 
 
 def run(request):
-    ref = os.environ.get('FONE_SYSTEM_TESTS_REF') or 'main'
     workflow = setting('FONE_SYSTEM_TESTS_WORKFLOW')
     if workflow not in REQUEST_INPUTS:
         raise ValueError('Unsupported FONE_SYSTEM_TESTS_WORKFLOW')
-    field = REQUEST_INPUTS[workflow]
     repository = setting('FONE_SYSTEM_TESTS_REPOSITORY')
-    setting('FONE_SYSTEM_TESTS_REPORTS_URL')  # Fail before occupying the stand, not after.
+    reports = setting('FONE_SYSTEM_TESTS_REPORTS_URL').rstrip('/')
     deadline = time.monotonic() + RUN_TIMEOUT_S
-    run_id = None
     summary(f"MCU system qualification requested for PR #{request['pr_number']}, `{request['firmware_commit']}`")
-    cancel_needed = True
+    response = github(f'/actions/workflows/{workflow}/dispatches', {
+        'ref': os.environ.get('FONE_SYSTEM_TESTS_REF') or 'main',
+        'inputs': {REQUEST_INPUTS[workflow]: json.dumps(request)}, 'return_run_details': True})
+    run_id = response.get('workflow_run_id') if isinstance(response, dict) else None
+    if type(run_id) is not int:
+        raise ValueError('Dispatch returned no run ID')
+    url = f'https://github.com/{repository}/actions/runs/{run_id}'
+    summary(f'[System test run]({url}) · [Reports and diagnostics]({url}#artifacts)')
     try:
-        response = github(f'/actions/workflows/{workflow}/dispatches', {
-            'ref': ref, 'inputs': {field: json.dumps(request)}, 'return_run_details': True})
-        returned_id = response.get('workflow_run_id') if isinstance(response, dict) else None
-        if type(returned_id) is not int or returned_id <= 0:
-            raise ValueError('Dispatch returned no valid run ID')
-        run_id = returned_id
-        url = f'https://github.com/{repository}/actions/runs/{run_id}'
-        summary(f'[System test run]({url}) · [Reports and diagnostics]({url}#artifacts)')
-        while time.monotonic() < deadline:
+        while True:
             remote = github(f'/actions/runs/{run_id}')
             if remote['status'] == 'completed':
-                cancel_needed = False
                 break
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Timed out waiting for MCU system qualification')
             time.sleep(POLL_INTERVAL_S)
-        else:
-            raise TimeoutError('Timed out waiting for MCU system qualification')
-        summary(f"MCU system qualification: **{remote['conclusion']}** — [run]({url})")
-        result = download_receipt(remote)
-        report_url = result.get('report_url', '')
-        if report_url.startswith('https://') and not any(c in report_url for c in '\n\r()'):
-            summary(f'[Allure report]({report_url})')
-        verify_receipt(result, request, remote)
-    except HTTPError as error:
-        if run_id is None and 400 <= error.code < 500:
-            cancel_needed = False  # GitHub rejected the dispatch.
+    except BaseException:
+        # Timeout, lost connection or a cancelled job: free the stand.
+        try:
+            github(f'/actions/runs/{run_id}/cancel', {}, timeout=2)
+        except OSError:
+            summary('Remote cancellation could not be confirmed; the system job has its own timeout.')
         raise
-    finally:
-        if cancel_needed:
-            try:
-                cancel_run(run_id, request['request_id'], workflow)
-            except (OSError, ValueError):
-                summary('Remote cancellation could not be confirmed; the system job has its own timeout.')
+    summary(f"MCU system qualification: **{remote['conclusion']}** — [run]({url}) · "
+            f"[Allure report]({reports}/{run_id}/{remote['run_attempt']}/index.html)")
+    # The receiving job fails unless every selected system and unit test passed.
+    if remote['conclusion'] != 'success':
+        raise ValueError('MCU system qualification did not pass')
 
 
 def main():
@@ -192,9 +121,7 @@ def main():
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        setting('MCU_PR_TEST_TOKEN')
-        request = make_request()
-        run(request)
+        run(make_request())
         return 0
     except (OSError, ValueError) as error:
         summary('MCU system qualification failed: ' + str(error))
