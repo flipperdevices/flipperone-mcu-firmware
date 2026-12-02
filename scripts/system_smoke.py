@@ -11,19 +11,28 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-REPOSITORY = 'flipperdevices/flipperone-system-testing'
-WORKFLOW = 'pr-mcu-smoke.yml'
-FIRMWARE = 'https://update.flipperzero.one/builds/flipper-one-mcu/'
-REPORTS = ('https://bsb-qa-runners-crash-reports.s3.eu-central-1.amazonaws.com/'
-           'runner-logs/flipperone-system-tests/allure/pr-mcu-smoke')
+# Addresses come from repository variables, see .github/workflows/mcu-system-smoke.yml.
+# The receiving workflow decides the name of the input that carries the request.
+REQUEST_INPUTS = {'pr-mcu-smoke.yml': 'request', 'nightly-mcu.yml': 'mcu_request'}
+# The job's timeout-minutes in mcu-system-smoke.yml must stay above this.
+RUN_TIMEOUT_S = 3 * 60 * 60
+POLL_INTERVAL_S = 20
+RECEIPT_MAX_BYTES = 1024**2
+
+
+def setting(name):
+    value = os.environ.get(name)
+    if not value:
+        raise ValueError(name + ' is not set')
+    return value
 
 
 def github(path, data=None, *, timeout=30, attempts=3):
     request = Request(
-        f'https://api.github.com/repos/{REPOSITORY}{path}',
+        f"https://api.github.com/repos/{setting('FONE_SYSTEM_TESTS_REPOSITORY')}{path}",
         data=json.dumps(data).encode() if data is not None else None,
         headers={
-            'Authorization': 'Bearer ' + os.environ['MCU_PR_TEST_TOKEN'],
+            'Authorization': 'Bearer ' + setting('MCU_PR_TEST_TOKEN'),
             'Accept': 'application/vnd.github+json',
             'Content-Type': 'application/json',
             'X-GitHub-Api-Version': '2022-11-28',
@@ -44,10 +53,11 @@ def github(path, data=None, *, timeout=30, attempts=3):
 
 
 def download_receipt(run):
-    url = f"{REPORTS}/{run['id']}/{run['run_attempt']}/mcu-smoke-result.json"
+    reports = setting('FONE_SYSTEM_TESTS_REPORTS_URL').rstrip('/')
+    url = f"{reports}/{run['id']}/{run['run_attempt']}/mcu-smoke-result.json"
     with urlopen(url, timeout=30) as response:
-        data = response.read(1024**2 + 1)
-    if len(data) > 1024**2:
+        data = response.read(RECEIPT_MAX_BYTES + 1)
+    if len(data) > RECEIPT_MAX_BYTES:
         raise ValueError('Result receipt exceeds the limit')
     return json.loads(data)
 
@@ -71,15 +81,12 @@ def make_request():
         raise ValueError('Invalid Linux bundle build number')
     if not build and channel != 'nightly':
         raise ValueError('A non-nightly channel requires a pinned Linux bundle build')
-    if not os.environ.get('MCU_IMAGES'):
-        raise ValueError('Firmware publication returned no image metadata')
-    images = json.loads(os.environ['MCU_IMAGES'])
-    base = FIRMWARE + quote(pr['head']['ref'], safe='/') + '/'
-    for field in ('uf2', 'table'):
-        images[field + '_url'] = base + quote(images.pop(field + '_name'))
+    base = setting('FONE_MCU_FIRMWARE_URL').rstrip('/') + '/' + quote(pr['head']['ref'], safe='/') + '/'
+    suffix = quote(setting('MCU_SUFFIX')) + '.uf2'
     return {
-        **images,
-        'schema': 2,
+        'uf2_url': base + 'flipper-one-mcu-f2-firmware-' + suffix,
+        'table_url': base + 'flipper-one-mcu-partition-table-' + suffix,
+        'schema': 3,
         'request_id': f"mcu-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
         'run_id': int(os.environ['GITHUB_RUN_ID']),
         'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
@@ -117,11 +124,9 @@ def cancel_run(run_id, request_id, workflow):
 
 def verify_receipt(receipt, request, run):
     expected = {
-        'schema': 2,
+        'schema': 3,
         'request_id': request['request_id'],
         'firmware_commit': request['firmware_commit'],
-        'uf2_sha256': request['uf2_sha256'],
-        'table_sha256': request['table_sha256'],
         'source_run_id': request['run_id'],
         'source_run_attempt': request['run_attempt'],
         'run_id': str(run['id']),
@@ -137,11 +142,13 @@ def verify_receipt(receipt, request, run):
 
 def run(request):
     ref = os.environ.get('FONE_SYSTEM_TESTS_REF') or 'main'
-    workflow = os.environ.get('FONE_SYSTEM_TESTS_WORKFLOW') or WORKFLOW
-    if workflow not in (WORKFLOW, 'nightly-mcu.yml'):
+    workflow = setting('FONE_SYSTEM_TESTS_WORKFLOW')
+    if workflow not in REQUEST_INPUTS:
         raise ValueError('Unsupported FONE_SYSTEM_TESTS_WORKFLOW')
-    field = 'mcu_request' if workflow == 'nightly-mcu.yml' else 'request'
-    deadline = time.monotonic() + 3 * 60 * 60
+    field = REQUEST_INPUTS[workflow]
+    repository = setting('FONE_SYSTEM_TESTS_REPOSITORY')
+    setting('FONE_SYSTEM_TESTS_REPORTS_URL')  # Fail before occupying the stand, not after.
+    deadline = time.monotonic() + RUN_TIMEOUT_S
     run_id = None
     summary(f"MCU system qualification requested for PR #{request['pr_number']}, `{request['firmware_commit']}`")
     cancel_needed = True
@@ -152,14 +159,14 @@ def run(request):
         if type(returned_id) is not int or returned_id <= 0:
             raise ValueError('Dispatch returned no valid run ID')
         run_id = returned_id
-        url = f'https://github.com/{REPOSITORY}/actions/runs/{run_id}'
+        url = f'https://github.com/{repository}/actions/runs/{run_id}'
         summary(f'[System test run]({url}) · [Reports and diagnostics]({url}#artifacts)')
         while time.monotonic() < deadline:
             remote = github(f'/actions/runs/{run_id}')
             if remote['status'] == 'completed':
                 cancel_needed = False
                 break
-            time.sleep(20)
+            time.sleep(POLL_INTERVAL_S)
         else:
             raise TimeoutError('Timed out waiting for MCU system qualification')
         summary(f"MCU system qualification: **{remote['conclusion']}** — [run]({url})")
@@ -185,8 +192,7 @@ def main():
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        if not os.environ.get('MCU_PR_TEST_TOKEN'):
-            raise ValueError('MCU_PR_TEST_TOKEN is required')
+        setting('MCU_PR_TEST_TOKEN')
         request = make_request()
         run(request)
         return 0

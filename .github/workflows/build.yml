@@ -195,13 +195,11 @@ jobs:
       contents: read
     uses: ./.github/workflows/mcu-system-smoke.yml
     with:
-      images: ${{ needs.publish.outputs.mcu_images }}
+      suffix: ${{ needs.firmware.outputs.suffix }}
     secrets:
       MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
 
   publish:
-    outputs:
-      mcu_images: ${{ steps.upload.outputs.json }}
     runs-on: ubuntu-latest
     needs: firmware
     if: ${{ !github.event.pull_request.head.repo.fork }}
@@ -218,27 +216,12 @@ jobs:
     # one target at a time would leave only whichever went up last. All of them
     # have to go in a single call.
     - name: 'Upload artifacts to update server'
-      id: upload
-      env:
-        SUFFIX: ${{ needs.firmware.outputs.suffix }}
       run: |
         FILES=$(for CUR in $(ls artifacts/); do echo "-F files=@artifacts/$CUR"; done)
         curl --fail -L -H "Token: ${{ secrets.INDEXER_TOKEN }}" \
             -F "branch=${{ needs.firmware.outputs.branch_name }}" \
             ${FILES[@]} \
             "${{ secrets.INDEXER_URL }}"/flipper-one-mcu/uploadfiles
-        python3 - <<'PYTHON'
-        import hashlib, json, os
-        from pathlib import Path
-        images = {}
-        for field, prefix in (('uf2', 'flipper-one-mcu-f2-firmware-'), ('table', 'flipper-one-mcu-partition-table-')):
-            path = Path('artifacts', prefix + os.environ['SUFFIX'] + '.uf2')
-            images[field + '_name'] = path.name
-            images[field + '_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
-            images[field + '_size'] = path.stat().st_size
-        with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
-            stream.write('json=' + json.dumps(images) + '\n')
-        PYTHON
 
   # Posting from inside the matrix would have every target fight over the same
   # comment, so the links for all of them are collected here instead.

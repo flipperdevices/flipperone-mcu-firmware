@@ -3,8 +3,8 @@ name: MCU tests
 on:
   workflow_call:
     inputs:
-      images:
-        description: Published f2 firmware and partition table names, sizes and SHA256
+      suffix:
+        description: Published file name suffix (branch, date and commit) of this build
         required: true
         type: string
     secrets:
@@ -19,6 +19,7 @@ jobs:
     if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
     name: MCU tests (units + system)
     runs-on: ubuntu-latest
+    # RUN_TIMEOUT_S in scripts/system_smoke.py plus time to cancel the remote run.
     timeout-minutes: 185
     steps:
       - uses: actions/checkout@v6
@@ -27,9 +28,12 @@ jobs:
       - name: Dispatch system qualification and return its result
         env:
           MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
-          MCU_IMAGES: ${{ inputs.images }}
+          MCU_SUFFIX: ${{ inputs.suffix }}
+          FONE_MCU_FIRMWARE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL }}
+          FONE_SYSTEM_TESTS_REPOSITORY: ${{ vars.FONE_SYSTEM_TESTS_REPOSITORY }}
+          FONE_SYSTEM_TESTS_REPORTS_URL: ${{ vars.FONE_SYSTEM_TESTS_REPORTS_URL }}
+          FONE_SYSTEM_TESTS_WORKFLOW: ${{ vars.FONE_SYSTEM_TESTS_WORKFLOW }}
           FONE_SYSTEM_TESTS_REF: ${{ vars.FONE_SYSTEM_TESTS_REF || 'main' }}
-          FONE_SYSTEM_TESTS_WORKFLOW: ${{ vars.FONE_SYSTEM_TESTS_WORKFLOW || 'pr-mcu-smoke.yml' }}
           FONE_MCU_LINUX_BUILD: ${{ vars.FONE_MCU_LINUX_BUILD }}
           FONE_MCU_LINUX_CHANNEL: ${{ vars.FONE_MCU_LINUX_CHANNEL || 'nightly' }}
         run: exec python3 scripts/system_smoke.py
