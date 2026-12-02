@@ -98,6 +98,7 @@ def test_rpc_rle_decode():
 
 def test_host_shell_framing():
     assert host_shell.strip_probe_banner(b"fixed baud rate 1500000\nuser@f:~$ ") == b"user@f:~$"
+    assert host_shell.strip_probe_banner(b"\r\nFlipper One CPU console, fixed baud rate: 1500000\r\n\x00\x00") == b""
     assert host_shell.SHELL_PROMPT.search(b"user@flipper:~$ ")
     body, code = host_shell.split_done(b"\r\nhello\r\n__F1_DONE__3\r\n")
     assert body == b"\r\nhello\r\n" and code == 3
