@@ -202,6 +202,11 @@ static bool cli_command_i2c_read(PipeSide* pipe, FuriString* args) {
             break;
         }
 
+        if(length == 0) {
+            printf(ANSI_FG_RED "Nothing to read, length is 0\r\n" ANSI_RESET);
+            break;
+        }
+
         {
             uint8_t* buffer = malloc(length);
 
