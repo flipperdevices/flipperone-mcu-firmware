@@ -36,7 +36,7 @@ static FuriMutex* furi_hal_otp_mutex;
 #define OTP_USB_ATTRIBUTES   0x80
 #define OTP_USB_MANUFACTURER "Flipper FZCO"
 #define OTP_USB_PRODUCT      "Flipper One MCU Bootloader"
-#define OTP_USB_VOLUME_LABEL "FlipOneMCU"
+#define OTP_USB_VOLUME_LABEL FURI_HAL_OTP_USB_VOLUME_LABEL
 #define OTP_SCSI_VENDOR      "Flipper"
 #define OTP_SCSI_PRODUCT     "One"
 #define OTP_SCSI_VERSION     "1.00"
@@ -120,11 +120,15 @@ void furi_hal_otp_init(void) {
 
 static void furi_hal_otp_acquire(void) {
     // Before the scheduler runs there is one thread
-    if(furi_kernel_is_running()) furi_check(furi_mutex_acquire(furi_hal_otp_mutex, FuriWaitForever) == FuriStatusOk);
+    if(furi_kernel_is_running()) {
+        furi_check(furi_mutex_acquire(furi_hal_otp_mutex, FuriWaitForever) == FuriStatusOk);
+    }
 }
 
 static void furi_hal_otp_release(void) {
-    if(furi_kernel_is_running()) furi_mutex_release(furi_hal_otp_mutex);
+    if(furi_kernel_is_running()) {
+        furi_mutex_release(furi_hal_otp_mutex);
+    }
 }
 
 static int furi_hal_otp_access(uint8_t* buf, uint32_t len, otp_cmd_t cmd) {
@@ -150,7 +154,9 @@ static bool furi_hal_otp_read_raw(uint16_t row, uint32_t* value) {
 // Each bit as the hardware takes it from a raw row's three copies
 static bool furi_hal_otp_read_vote(uint16_t row, uint32_t* value) {
     uint32_t a = 0, b = 0, c = 0;
-    if(!furi_hal_otp_read_raw(row, &a) || !furi_hal_otp_read_raw(row + 1, &b) || !furi_hal_otp_read_raw(row + 2, &c)) return false;
+    if(!furi_hal_otp_read_raw(row, &a) || !furi_hal_otp_read_raw(row + 1, &b) || !furi_hal_otp_read_raw(row + 2, &c)) {
+        return false;
+    }
     *value = (a & b) | (a & c) | (b & c);
     return true;
 }
@@ -172,7 +178,9 @@ static uint32_t furi_hal_otp_ecc(uint16_t value) {
 
 // Whether raw bits are a whole ECC row of some value, as is or inverted
 static bool furi_hal_otp_ecc_whole(uint32_t raw) {
-    if((raw & 0xC00000u) == 0xC00000u) raw = (raw ^ 0x3FFFFFu) & 0x3FFFFFu;
+    if((raw & 0xC00000u) == 0xC00000u) {
+        raw = (raw ^ 0x3FFFFFu) & 0x3FFFFFu;
+    }
     return !(raw & 0xC00000u) && furi_hal_otp_ecc(raw & 0xFFFF) == raw;
 }
 
@@ -189,7 +197,9 @@ typedef enum {
 // ends as one is taken as other data too.
 static bool furi_hal_otp_row_state(uint16_t row, uint16_t want, FuriHalOtpRowState* state) {
     uint32_t raw = 0;
-    if(!furi_hal_otp_read_raw(row, &raw)) return false;
+    if(!furi_hal_otp_read_raw(row, &raw)) {
+        return false;
+    }
     const uint32_t ecc = furi_hal_otp_ecc(want);
     if(raw == ecc || raw == OTP_ECC_BRP(ecc)) {
         *state = FuriHalOtpRowDone;
@@ -207,8 +217,12 @@ static bool furi_hal_otp_row_state(uint16_t row, uint16_t want, FuriHalOtpRowSta
 static bool furi_hal_otp_rows_other(uint16_t first_row, const uint16_t* want, size_t count, bool* other) {
     for(size_t i = 0; i < count; i++) {
         FuriHalOtpRowState state;
-        if(!furi_hal_otp_row_state(first_row + i, want[i], &state)) return false;
-        if(state == FuriHalOtpRowOther) *other = true;
+        if(!furi_hal_otp_row_state(first_row + i, want[i], &state)) {
+            return false;
+        }
+        if(state == FuriHalOtpRowOther) {
+            *other = true;
+        }
     }
     return true;
 }
@@ -219,7 +233,9 @@ static bool furi_hal_otp_rows_done(uint16_t first_row, const uint16_t* want, siz
     for(size_t i = 0; i < count; i++) {
         uint16_t have = 0;
         otp_cmd_t cmd = {.flags = (first_row + i) | OTP_CMD_ECC_BITS};
-        if(furi_hal_otp_access((uint8_t*)&have, sizeof(have), cmd) != BOOTROM_OK || have != want[i]) return false;
+        if(furi_hal_otp_access((uint8_t*)&have, sizeof(have), cmd) != BOOTROM_OK || have != want[i]) {
+            return false;
+        }
     }
     return true;
 }
@@ -257,9 +273,13 @@ static bool furi_hal_otp_rows_finish(uint16_t first_row, const uint16_t* want, s
 static bool furi_hal_otp_write_raw(uint16_t row, uint32_t value) {
     // The bootrom refuses a raw value that lacks a bit the row has
     uint32_t have = 0;
-    if(!furi_hal_otp_read_raw(row, &have)) return false;
+    if(!furi_hal_otp_read_raw(row, &have)) {
+        return false;
+    }
     value |= have;
-    if(value == have) return true;
+    if(value == have) {
+        return true;
+    }
     otp_cmd_t cmd = {.flags = row | OTP_CMD_WRITE_BITS};
     int rc = furi_hal_otp_access((uint8_t*)&value, sizeof(value), cmd);
     if(rc != BOOTROM_OK) {
@@ -284,7 +304,9 @@ static bool furi_hal_otp_lock_page(uint32_t page) {
     const bool written = furi_hal_otp_write_raw(row, OTP_COPIES(OTP_PAGE_LOCK1_NS_BL)) && furi_hal_otp_write_raw(row, OTP_COPIES(OTP_PAGE_LOCK1_READ_ONLY));
     // The bootrom does not check what it wrote: each bit as two of its three copies
     uint32_t lock = 0;
-    if(!furi_hal_otp_read_raw(row, &lock)) return false;
+    if(!furi_hal_otp_read_raw(row, &lock)) {
+        return false;
+    }
     const uint32_t a = lock & 0xFF, b = (lock >> 8) & 0xFF, c = (lock >> 16) & 0xFF;
     const uint32_t vote = (a & b) | (a & c) | (b & c);
     // Each lock read only or stricter (inaccessible)
@@ -298,7 +320,9 @@ static bool furi_hal_otp_lock_page(uint32_t page) {
 
 static bool furi_hal_otp_lock_rows(uint32_t first_row, uint32_t row_count) {
     for(uint32_t page = first_row / NUM_OTP_PAGE_ROWS; page <= (first_row + row_count - 1) / NUM_OTP_PAGE_ROWS; page++) {
-        if(!furi_hal_otp_lock_page(page)) return false;
+        if(!furi_hal_otp_lock_page(page)) {
+            return false;
+        }
     }
     return true;
 }
@@ -375,7 +399,9 @@ static bool furi_hal_otp_wl_rows(FuriHalOtpWlOp op, uint16_t row, const uint16_t
         return furi_hal_otp_rows_done(row, want, count);
     case FuriHalOtpWlFinish:
         // Goes on through all rows
-        if(!furi_hal_otp_rows_finish(row, want, count)) *other = true;
+        if(!furi_hal_otp_rows_finish(row, want, count)) {
+            *other = true;
+        }
         return true;
     default:
         return furi_hal_otp_write_ecc(row, want, count);
@@ -386,13 +412,19 @@ static bool furi_hal_otp_wl_rows(FuriHalOtpWlOp op, uint16_t row, const uint16_t
 static bool furi_hal_otp_wl_each(const char* board_id, FuriHalOtpWlOp op, bool* other) {
     uint16_t rows[WL_STRING_MAX_ROWS];
     furi_hal_otp_wl_table(rows, strlen(board_id));
-    if(!furi_hal_otp_wl_rows(op, WL_BASE_ROW, rows, 16, other)) return false;
+    if(!furi_hal_otp_wl_rows(op, WL_BASE_ROW, rows, 16, other)) {
+        return false;
+    }
     for(size_t i = 0; i < COUNT_OF(furi_hal_otp_wl_strings); i++) {
         const size_t count = furi_hal_otp_wl_string_rows(furi_hal_otp_wl_strings[i].str, rows);
-        if(!furi_hal_otp_wl_rows(op, WL_BASE_ROW + furi_hal_otp_wl_strings[i].offset, rows, count, other)) return false;
+        if(!furi_hal_otp_wl_rows(op, WL_BASE_ROW + furi_hal_otp_wl_strings[i].offset, rows, count, other)) {
+            return false;
+        }
     }
     const size_t count = furi_hal_otp_wl_string_rows(board_id, rows);
-    if(!furi_hal_otp_wl_rows(op, WL_BASE_ROW + WL_OFF_BOARD_ID, rows, count, other)) return false;
+    if(!furi_hal_otp_wl_rows(op, WL_BASE_ROW + WL_OFF_BOARD_ID, rows, count, other)) {
+        return false;
+    }
     const uint16_t addr = WL_BASE_ROW;
     return furi_hal_otp_wl_rows(op, OTP_DATA_USB_WHITE_LABEL_ADDR_ROW, &addr, 1, other);
 }
@@ -405,7 +437,9 @@ static bool furi_hal_otp_wl_reads_back(const char* board_id) {
 // this board id. False if OTP cannot be read.
 static bool furi_hal_otp_wl_differs(const char* board_id, bool* differs) {
     bool other = false;
-    if(!furi_hal_otp_wl_each(board_id, FuriHalOtpWlScan, &other)) return false;
+    if(!furi_hal_otp_wl_each(board_id, FuriHalOtpWlScan, &other)) {
+        return false;
+    }
     *differs = other || (furi_hal_otp_usb_white_label_valid() && !furi_hal_otp_wl_reads_back(board_id));
     return true;
 }
@@ -424,7 +458,9 @@ static bool furi_hal_otp_wl_write(const char* board_id) {
     // page is worse than a row without ECC margin
     bool short_row = false;
     furi_hal_otp_wl_each(board_id, FuriHalOtpWlFinish, &short_row);
-    if(short_row) FURI_LOG_W(TAG, "USB white label: locked with a row a bit short");
+    if(short_row) {
+        FURI_LOG_W(TAG, "USB white label: locked with a row a bit short");
+    }
     // The bootrom does not check what it wrote
     if(!furi_hal_otp_wl_reads_back(board_id)) {
         FURI_LOG_E(TAG, "USB white label reads back wrong");
@@ -532,7 +568,9 @@ bool furi_hal_otp_block_read(FuriHalOtpBlock block, void* data, size_t size) {
     memset(data, 0, size);
     // The magic is written last: a block without it is not written
     const uint16_t magic[2] = {FURI_HAL_OTP_MAGIC & 0xFFFF, FURI_HAL_OTP_MAGIC >> 16};
-    if(!furi_hal_otp_rows_done(layout->base_row, magic, 2)) return false;
+    if(!furi_hal_otp_rows_done(layout->base_row, magic, 2)) {
+        return false;
+    }
     if(!furi_hal_otp_block_read_rows(block, data) || !furi_hal_otp_block_check(block, data)) {
         FURI_LOG_E(TAG, "OTP block %u is damaged", block);
         memset(data, 0, size);
@@ -550,13 +588,21 @@ static bool furi_hal_otp_block_valid(FuriHalOtpBlock block) {
 // same call with the same block finishes one cut short, even inside a row.
 static FuriHalOtpError furi_hal_otp_block_write(uint16_t base_row, const uint16_t* want, size_t count) {
     bool other = false;
-    if(!furi_hal_otp_rows_other(base_row, want, count, &other)) return FuriHalOtpErrorWriteFailed;
+    if(!furi_hal_otp_rows_other(base_row, want, count, &other)) {
+        return FuriHalOtpErrorWriteFailed;
+    }
 
     if(!furi_hal_otp_rows_done(base_row, want, count)) {
-        if(furi_hal_otp_rows_done(base_row, want, 2)) return FuriHalOtpErrorAlreadyWritten;
-        if(other) return FuriHalOtpErrorNotBlank;
+        if(furi_hal_otp_rows_done(base_row, want, 2)) {
+            return FuriHalOtpErrorAlreadyWritten;
+        }
+        if(other) {
+            return FuriHalOtpErrorNotBlank;
+        }
 
-        if(!furi_hal_otp_write_ecc(base_row + 2, want + 2, count - 2)) return FuriHalOtpErrorWriteFailed;
+        if(!furi_hal_otp_write_ecc(base_row + 2, want + 2, count - 2)) {
+            return FuriHalOtpErrorWriteFailed;
+        }
         // Checked again before the lock
         furi_hal_otp_rows_finish(base_row + 2, want + 2, count - 2);
         // The bootrom does not check what it wrote: no magic on a block that
@@ -570,8 +616,12 @@ static FuriHalOtpError furi_hal_otp_block_write(uint16_t base_row, const uint16_
 
     // Locked all the same: a bit that does not program never will, and an open
     // page is worse than a row without ECC margin
-    if(!furi_hal_otp_rows_finish(base_row, want, count)) FURI_LOG_W(TAG, "OTP block at 0x%04x: locked with a row a bit short", base_row);
-    if(!furi_hal_otp_lock_rows(base_row, count)) return FuriHalOtpErrorLockFailed;
+    if(!furi_hal_otp_rows_finish(base_row, want, count)) {
+        FURI_LOG_W(TAG, "OTP block at 0x%04x: locked with a row a bit short", base_row);
+    }
+    if(!furi_hal_otp_lock_rows(base_row, count)) {
+        return FuriHalOtpErrorLockFailed;
+    }
     return FuriHalOtpErrorNone;
 }
 
@@ -595,7 +645,9 @@ static bool furi_hal_otp_signature_ok(
     const int label_len = snprintf(label, sizeof(label), "-otp%u-", block);
     pico_sha256_state_t state;
     sha256_result_t hash;
-    if(pico_sha256_start_blocking(&state, SHA256_BIG_ENDIAN, false) != PICO_OK) return false;
+    if(pico_sha256_start_blocking(&state, SHA256_BIG_ENDIAN, false) != PICO_OK) {
+        return false;
+    }
     pico_sha256_update_blocking(&state, chip_id, FURI_HAL_OTP_CHIP_ID_SIZE);
     pico_sha256_update_blocking(&state, (const uint8_t*)label, label_len);
     pico_sha256_update_blocking(&state, data, size);
@@ -644,12 +696,18 @@ bool furi_hal_otp_valid(void) {
 static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, const void* data, size_t size) {
     const FuriHalOtpBlockLayout* layout = furi_hal_otp_block_layout(block);
     uint16_t want[FURI_HAL_OTP_BLOCK_MAX_SIZE / 2];
-    if(size != layout->size) return FuriHalOtpErrorInvalidBlock;
+    if(size != layout->size) {
+        return FuriHalOtpErrorInvalidBlock;
+    }
     memcpy(want, data, size);
-    if(!furi_hal_otp_block_check(block, (const uint8_t*)want)) return FuriHalOtpErrorInvalidBlock;
+    if(!furi_hal_otp_block_check(block, (const uint8_t*)want)) {
+        return FuriHalOtpErrorInvalidBlock;
+    }
 
     for(FuriHalOtpBlock before = FuriHalOtpBlock1; before < block; before++) {
-        if(!furi_hal_otp_block_valid(before)) return FuriHalOtpErrorOrder;
+        if(!furi_hal_otp_block_valid(before)) {
+            return FuriHalOtpErrorOrder;
+        }
     }
 
     char board_id[OTP_BOARD_ID_SIZE];
@@ -658,13 +716,19 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
         uint8_t chip_id[FURI_HAL_OTP_CHIP_ID_SIZE];
         memcpy(&b1, want, sizeof(b1));
         furi_hal_otp_chip_id(chip_id);
-        if(memcmp(b1.chip_id, chip_id, sizeof(chip_id))) return FuriHalOtpErrorChipId;
+        if(memcmp(b1.chip_id, chip_id, sizeof(chip_id))) {
+            return FuriHalOtpErrorChipId;
+        }
         snprintf(board_id, sizeof(board_id), OTP_BOARD_ID_FORMAT, (uint32_t)b1.target, (uint32_t)b1.body, (uint32_t)b1.connect);
         // The white label is written after the block, which is then locked:
         // one that cannot take this board id is refused before anything
         bool differs = false;
-        if(!furi_hal_otp_wl_differs(board_id, &differs)) return FuriHalOtpErrorWriteFailed;
-        if(differs) return FuriHalOtpErrorWhiteLabelMismatch;
+        if(!furi_hal_otp_wl_differs(board_id, &differs)) {
+            return FuriHalOtpErrorWriteFailed;
+        }
+        if(differs) {
+            return FuriHalOtpErrorWhiteLabelMismatch;
+        }
     } else if(block == FuriHalOtpBlock3) {
         FuriHalOtpBlock1Data b1;
         FuriHalOtpBlock2Data b2;
@@ -680,13 +744,19 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
     furi_hal_otp_generation++;
     // Block 1 goes on to the white label even if its lock failed, so a lock
     // row that cannot be finished does not keep the white label out for good
-    if(block != FuriHalOtpBlock1 || (error != FuriHalOtpErrorNone && error != FuriHalOtpErrorLockFailed)) return error;
-    if(!furi_hal_otp_wl_write(board_id)) return FuriHalOtpErrorWhiteLabelFailed;
+    if(block != FuriHalOtpBlock1 || (error != FuriHalOtpErrorNone && error != FuriHalOtpErrorLockFailed)) {
+        return error;
+    }
+    if(!furi_hal_otp_wl_write(board_id)) {
+        return FuriHalOtpErrorWhiteLabelFailed;
+    }
     return error;
 }
 
 FuriHalOtpError furi_hal_otp_block_program(FuriHalOtpBlock block, const void* data, size_t size) {
-    if(block < FuriHalOtpBlock1 || block > FuriHalOtpBlockCount) return FuriHalOtpErrorInvalidBlock;
+    if(block < FuriHalOtpBlock1 || block > FuriHalOtpBlockCount) {
+        return FuriHalOtpErrorInvalidBlock;
+    }
     furi_hal_otp_acquire();
     FuriHalOtpError error = furi_hal_otp_block_program_locked(block, data, size);
     furi_hal_otp_release();

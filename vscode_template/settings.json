@@ -6,7 +6,8 @@
     "cmake.configureOnOpen": false,
     "clangd.path": "${workspaceFolder}/.toolchain/tools/clangd/bin/clangd",
     "clangd.arguments": [
-        "--query-driver=**/arm-none-eabi-*",
+        // ARM toolchain path, including 8.3 Win path trick for arm64
+        "--query-driver=**/arm-none-eabi-*,**/ARM-NO~*/bin/*",
         "--header-insertion=never"
     ],
     "C_Cpp.intelliSenseEngine": "disabled",

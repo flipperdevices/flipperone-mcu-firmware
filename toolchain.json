@@ -1,14 +1,15 @@
 {
   "schema": 1,
-  "toolchain": "v4",
+  "toolchain": "v6",
   "repository": "flipperdevices/flipperone-mcu-toolchain",
-  "source_commit": "1b5df5e6fc812d31615b94aa21bd4490397443f3",
-  "image": "ghcr.io/flipperdevices/flipperone-mcu-toolchain@sha256:1536020b084b0cbc0e02da0bad56170b9498f0d0099bc61d982405982350b32c",
+  "source_commit": "045480b0b46ed51abb52834328c44ba8c63f84bf",
+  "image": "ghcr.io/flipperdevices/flipperone-mcu-toolchain@sha256:6686dd715b555e22b22825f1523a6e6aac0fd0a9ef81c78e482e28a5e5304a1f",
   "archives": {
-    "linux-x86_64": {"name": "flipperone-mcu-toolchain-v4-linux-x86_64.tar.gz", "sha256": "124ce4486b4bbec90943f082a4d538a018ada69905b0c535a13cf65f662cf363", "size": 511540725},
-    "linux-aarch64": {"name": "flipperone-mcu-toolchain-v4-linux-aarch64.tar.gz", "sha256": "f38242717a7ced978204e16dd94d976af2afd50bad5fd90c828dcbb88c79c1f8", "size": 483369256},
-    "darwin-arm64": {"name": "flipperone-mcu-toolchain-v4-darwin-arm64.tar.gz", "sha256": "831d695a8d184fde750c0c51f1c6d6e3bc51ae1d9c3c71c00088470eb5915b8c", "size": 435189934},
-    "windows-x64": {"name": "flipperone-mcu-toolchain-v4-windows-x64.zip", "sha256": "e8267fd99ebd405e831642e105056044de2e181cacf1f0afe6f593fd33f87a55", "size": 513464530}
+    "linux-x86_64": {"name": "flipperone-mcu-toolchain-v6-linux-x86_64.tar.gz", "sha256": "09bbb7984cb014ad77f2d396eafd475456fd9376b883464738b9da16b2f3c367", "size": 517438880},
+    "linux-aarch64": {"name": "flipperone-mcu-toolchain-v6-linux-aarch64.tar.gz", "sha256": "4744aa6b8833e7a11644448a3aa661c0cd20aaa5b924cede4570ee517c0a785a", "size": 489406857},
+    "darwin-arm64": {"name": "flipperone-mcu-toolchain-v6-darwin-arm64.tar.gz", "sha256": "9035a2589d01855958a3fa1d6ee29956abbc2e39c8ad4a54b772c127bf425fab", "size": 433637519},
+    "windows-x64": {"name": "flipperone-mcu-toolchain-v6-windows-x64.zip", "sha256": "ebdf8ba640b489253b796dabbab4aaada17e66a7b77998f6ba695d86a26d15d3", "size": 513877076},
+    "windows-arm64": {"name": "flipperone-mcu-toolchain-v6-windows-arm64.zip", "sha256": "6e963672077e4efcd904877ed7727d89729206c8aabbc22bd72e07f50b4e4a7b", "size": 529952148}
   },
   "components": {
     "arm-none-eabi-gcc": {"version": "14.2.1-1.1", "license": "GPL-3.0-or-later WITH GCC-exception-3.1 AND LicenseRef-newlib"},
@@ -16,10 +17,9 @@
     "libusb": {"version": "1.0.26-1", "license": "LGPL-2.1-or-later", "platforms": ["linux-aarch64", "linux-x86_64"]},
     "libftdi1": {"version": "1.5-6", "license": "LGPL-2.1-only", "platforms": ["linux-aarch64", "linux-x86_64"]},
     "hidapi": {"version": "0.13.1-1", "license": "GPL-3.0-only OR BSD-3-Clause OR LicenseRef-HIDAPI", "platforms": ["linux-aarch64", "linux-x86_64"]},
-    "libgpiod": {"version": "1.6.3-1", "license": "LGPL-2.1-or-later", "platforms": ["linux-aarch64"]},
     "picotool": {"version": "2.3.1", "license": "BSD-3-Clause"},
     "pioasm": {"version": "2.3.1", "license": "BSD-3-Clause"},
-    "openocd": {"version": "0.12.0+dev-gacff23f", "license": "GPL-2.0-or-later"},
+    "openocd": {"version": "0.12.0+dev-flipper-v2", "license": "GPL-2.0-or-later"},
     "cmake": {"version": "3.31.9-1", "license": "BSD-3-Clause"},
     "ninja": {"version": "1.13.1-1", "license": "Apache-2.0"},
     "python": {"version": "3.12.16+20261026", "license": "PSF-2.0"},
@@ -28,6 +28,8 @@
     "ccache": {"version": "4.14.3", "license": "GPL-3.0-or-later"},
     "clang-format": {"version": "22.1.1", "license": "Apache-2.0 WITH LLVM-exception"},
     "clang-tidy": {"version": "22.1.0.1", "license": "Apache-2.0 WITH LLVM-exception"},
-    "clangd": {"version": "22.1.1", "license": "Apache-2.0 WITH LLVM-exception"}
+    "clangd": {"version": "22.1.1", "license": "Apache-2.0 WITH LLVM-exception"},
+    "msvc-runtime-x64": {"version": "14.51.36231", "license": "LicenseRef-Microsoft-Visual-Cpp-Redistributable", "platforms": ["windows-arm64", "windows-x64"]},
+    "msvc-runtime-arm64": {"version": "14.51.36231", "license": "LicenseRef-Microsoft-Visual-Cpp-Redistributable", "platforms": ["windows-arm64"]}
   }
 }

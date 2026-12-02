@@ -5,21 +5,24 @@
 #include <power/power.h>
 #include <updater/updater.h>
 #include <pd/pd.h>
+#include <usb_mux/usb_mux.h>
 #include <furi_bsp_linux.h>
+#include <furi_bsp_expander.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <hardware/structs/powman.h>
+#include <furi_hal_power.h>
 
 #define TAG "Host"
 
-#define HOST_MAX_MESSAGES          (8)
-#define HOST_POWER_OFF_DELAY_MS    (300) // after powered-off, unless a switch is armed
-#define HOST_MASKROM_RELEASE_MS    (1000)
-#define HOST_CPU_APP_RETRY_MS      (1000) // wait for self_check to release the desktop
+#define HOST_MAX_MESSAGES         (8)
+#define HOST_POWER_OFF_DELAY_MS   (300) // after powered-off, unless a switch is armed
+#define HOST_MASKROM_RELEASE_MS   (1000)
+#define HOST_CPU_APP_RETRY_MS     (1000) // wait for self_check to release the desktop
 // How long Linux gets to write its CPU state before the host counts as not
 // responding. Its driver replays the state ~350 ms after an MCU reset; a cold
 // boot first reports ~3 s in, the margin is for a slower loader.
-#define HOST_RUNNING_RESPONSE_MS (5000)
+#define HOST_RUNNING_RESPONSE_MS  (5000)
 #define HOST_STARTING_RESPONSE_MS (30000)
 
 // Set before a switch when the host restarts, so the image that boots next
@@ -52,6 +55,8 @@ typedef enum {
     HostMessageTypePowerOff,
     HostMessageTypePowerRestart,
     HostMessageTypePowerMaskrom,
+    HostMessageTypeEnterBootloader,
+    HostMessageTypeSystemReboot,
     HostMessageTypeSetResetResponse,
     HostMessageTypeSetResetDelay,
 } HostMessageType;
@@ -59,6 +64,7 @@ typedef enum {
 typedef struct {
     HostMessageType type;
     FuriApiLock lock;
+    bool* result;
     union {
         CpuState cpu_state;
         HostResetResponse reset_response;
@@ -75,11 +81,25 @@ static void host_start_cpu_app(Host* instance);
 
 // Host state
 
+// The host draws only on a change: ask for its current screen
+static void host_request_frame(void) {
+    with_i2c_register({ i2c_register_set_interrupt(I2C_SYSTEM_INTERRUPT_REG_ADDRESS, 1 << I2C_SYSTEM_INTERRUPT_REG_BIT_FRAME); });
+}
+
 static void host_set_state(Host* instance, HostState state) {
-    if(instance->state == state) return;
+    if(instance->state == state) {
+        return;
+    }
+    const HostState was = instance->state;
     instance->state = state;
     FURI_LOG_I(TAG, "Host state: %d", state);
+    power_auto_off_hold(instance->power, state != HostStateOff);
     furi_pubsub_publish(instance->pubsub, &state);
+    // From a boot phase its frames were dropped, the first of this kernel's
+    // too; from not responding it may have nothing new to draw
+    if(state == HostStateRunning && (was == HostStateStarting || was == HostStateHandover || was == HostStateMaskrom || was == HostStateNotResponding)) {
+        host_request_frame();
+    }
 }
 
 // The host was just powered: Linux has to write its CPU state in time.
@@ -96,40 +116,63 @@ static void host_response_timer_callback(void* context) {
     host_set_state(instance, HostStateNotResponding);
 }
 
-static void host_reported(Host* instance) {
-    if(instance->reported || instance->state == HostStateOff || instance->state == HostStateMaskrom) return;
-    instance->reported = true;
-    furi_event_loop_timer_stop(instance->response_timer);
-    if(instance->state == HostStateNotResponding) host_set_state(instance, HostStateRunning);
+static void host_reported(Host* instance, CpuState cpu_state) {
+    if(instance->state == HostStateOff) {
+        return;
+    }
+    // A kernel booted after maskrom too: flashed, then reset from the PC
+    const bool booting = instance->state == HostStateStarting || instance->state == HostStateHandover || instance->state == HostStateMaskrom;
+    // While booting only a live state answers: a kernel going down still reports
+    if(!instance->reported && (!booting || host_state_is_live(cpu_state))) {
+        instance->reported = true;
+        furi_event_loop_timer_stop(instance->response_timer);
+    }
+    if(instance->state == HostStateNotResponding || (booting && host_state_is_live(cpu_state))) {
+        host_set_state(instance, HostStateRunning);
+    }
 }
 
 // Host power. Runs on the host thread only, so the rails have one owner.
 
-static void host_power_cut(Host* instance) {
+// No PD contract or charger setting outlives the host's power or the firmware
+static void host_reset_pd_and_charger(Host* instance) {
     Pd* pd = furi_record_open(RECORD_PD);
     pd_reset_config(pd);
     furi_record_close(RECORD_PD);
 
     power_bq2579x_reset_config(instance->power);
+}
 
+static void host_power_cut(Host* instance) {
+    host_reset_pd_and_charger(instance);
+
+    power_output_hand_over(instance->power);
     furi_bsp_linux_reset();
+    // What the host reported is gone with its power, so a stale state does not
+    // read as part of the next boot: Unknown until it reports again
+    instance->cpu_state = CpuStateUnknown;
     furi_event_loop_timer_stop(instance->response_timer);
     // A pending powered-off from before is answered by this cut: a host
     // powered again right after must not be cut by it.
     furi_event_loop_timer_stop(instance->down_timer);
     furi_event_loop_timer_stop(instance->cpu_app_retry_timer);
+    // A pending maskrom release would hand the unpowered host the expander
+    furi_event_loop_timer_stop(instance->maskrom_timer);
+}
+
+// The expander is the CPU's exactly while the host is powered
+static bool host_is_powered(void) {
+    return furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu;
 }
 
 static void host_power_on_internal(Host* instance) {
-    if(!furi_bsp_linux_is_load()) {
+    if(!host_is_powered()) {
+        power_output_hand_over(instance->power);
         furi_bsp_linux_reset();
         furi_bsp_linux_start();
         host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
         return;
     }
-    // A host still powered across an MCU reset keeps running: only hand it
-    // the expander back, which the reset gave to the MCU.
-    furi_bsp_linux_start();
     if(instance->state == HostStateOff) {
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
     }
@@ -138,8 +181,12 @@ static void host_power_on_internal(Host* instance) {
 // Both the host going down and the CPU app leaving its screen power the host
 // off: the second one finds it off already.
 static void host_power_off_internal(Host* instance) {
-    if(instance->state == HostStateOff) return;
+    if(instance->state == HostStateOff) {
+        return;
+    }
     host_power_cut(instance);
+    // The cut reset the expander
+    power_output_restore(instance->power);
     host_set_state(instance, HostStateOff);
 }
 
@@ -154,6 +201,27 @@ static void host_power_maskrom_internal(Host* instance) {
     furi_bsp_linux_maskrom(true);
     furi_event_loop_timer_start(instance->maskrom_timer, HOST_MASKROM_RELEASE_MS);
     host_set_state(instance, HostStateMaskrom);
+}
+
+static void host_enter_bootloader_internal(Host* instance) {
+    host_reset_pd_and_charger(instance);
+    furi_hal_power_enter_bootsel();
+}
+
+#define HOST_SYSTEM_REBOOT_ATTEMPTS 3
+
+// A charger that does not answer would hold the host thread
+static bool host_system_reboot_internal(Host* instance) {
+    host_reset_pd_and_charger(instance);
+    furi_delay_ms(100);
+    for(size_t i = 0; i < HOST_SYSTEM_REBOOT_ATTEMPTS; i++) {
+        if(power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) {
+            return true;
+        }
+        furi_delay_ms(1000);
+    }
+    FURI_LOG_E(TAG, "System reboot: the charger did not take the power reset");
+    return false;
 }
 
 static void host_maskrom_timer_callback(void* context) {
@@ -192,8 +260,7 @@ static bool host_is_down(Host* instance, CpuState cpu_state) {
 
 static void host_down_state_changed(Host* instance, CpuState cpu_state) {
     if(host_is_down(instance, cpu_state)) {
-        uint32_t delay_ms = host_switch_armed(instance) ? (uint32_t)instance->reset_delay_100ms * 100 :
-                                                          HOST_POWER_OFF_DELAY_MS;
+        uint32_t delay_ms = host_switch_armed(instance) ? (uint32_t)instance->reset_delay_100ms * 100 : HOST_POWER_OFF_DELAY_MS;
         FURI_LOG_I(TAG, "Host is going down (state %d), in %lu ms", cpu_state, (unsigned long)delay_ms);
         furi_event_loop_timer_start(instance->down_timer, delay_ms);
     } else if(furi_event_loop_timer_is_running(instance->down_timer) && host_state_is_live(cpu_state)) {
@@ -207,19 +274,23 @@ static void host_down_state_changed(Host* instance, CpuState cpu_state) {
 static void host_down_timer_callback(void* context) {
     furi_assert(context);
     Host* instance = context;
-    if(!host_is_down(instance, instance->cpu_state)) return; // disarmed meanwhile
+    if(!host_is_down(instance, instance->cpu_state)) {
+        return; // disarmed meanwhile
+    }
     bool armed = host_switch_armed(instance);
+    // The cut forgets the CPU state
+    const bool restarting = instance->cpu_state == CpuStateRestarting;
 
     FURI_LOG_I(TAG, "Host is down, cutting its power");
     host_power_off_internal(instance);
 
     if(armed) {
-        HOST_RESTART_MARKER = instance->cpu_state == CpuStateRestarting ? HOST_RESTART_MARKER_MAGIC : 0;
+        HOST_RESTART_MARKER = restarting ? HOST_RESTART_MARKER_MAGIC : 0;
         updater_activate(instance->updater);
         HOST_RESTART_MARKER = 0;
         // Returns only if the staged image went away meanwhile: a restarting
         // host still expects to come back.
-        if(instance->cpu_state == CpuStateRestarting) {
+        if(restarting) {
             FURI_LOG_E(TAG, "Switch failed, powering the host again");
             host_power_on_internal(instance);
             return;
@@ -232,11 +303,25 @@ static void host_down_timer_callback(void* context) {
 // Messages
 
 static void host_set_cpu_state_internal(Host* instance, CpuState cpu_state) {
+    const CpuState was = instance->cpu_state;
     instance->cpu_state = cpu_state;
     FURI_LOG_I(TAG, "CPU State: %d", instance->cpu_state);
 
-    if(cpu_state != CpuStateUnknown) host_reported(instance);
+    if(cpu_state != CpuStateUnknown) {
+        host_reported(instance, cpu_state);
+    }
     host_down_state_changed(instance, cpu_state);
+
+    // Boot phases a running host goes through by itself. Shutting down right
+    // after its start, with no request, is the boot loader's kernel handing
+    // over to the profile's.
+    if(instance->state != HostStateOff && instance->state != HostStateMaskrom && cpu_state != was) {
+        if(cpu_state == CpuStateRestarting) {
+            host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
+        } else if(cpu_state == CpuStateShuttingDown && was == CpuStateKernelInit) {
+            host_await_report(instance, HostStateHandover, HOST_STARTING_RESPONSE_MS);
+        }
+    }
 
     if(host_state_is_live(cpu_state)) {
         host_start_cpu_app(instance);
@@ -263,9 +348,8 @@ static void host_message_queue_callback(FuriEventLoopObject* object, void* conte
     case HostMessageTypePowerOn:
         host_power_on_internal(instance);
         if(instance->state == HostStateRunning || instance->state == HostStateNotResponding) {
-            // The host draws only on a change: ask for its current screen.
             FURI_LOG_I(TAG, "Host already running: requesting its screen");
-            with_i2c_register({ i2c_register_set_interrupt(I2C_SYSTEM_INTERRUPT_REG_ADDRESS, 1 << I2C_SYSTEM_INTERRUPT_REG_BIT_FRAME); });
+            host_request_frame();
         }
         break;
     case HostMessageTypePowerOff:
@@ -276,6 +360,14 @@ static void host_message_queue_callback(FuriEventLoopObject* object, void* conte
         break;
     case HostMessageTypePowerMaskrom:
         host_power_maskrom_internal(instance);
+        break;
+    case HostMessageTypeEnterBootloader:
+        host_enter_bootloader_internal(instance);
+        break;
+    case HostMessageTypeSystemReboot:
+        if(msg.result) {
+            *msg.result = host_system_reboot_internal(instance);
+        }
         break;
     case HostMessageTypeSetResetResponse:
         host_set_reset_response_internal(instance, msg.as.reset_response);
@@ -324,15 +416,16 @@ static void host_stop_cpu_app(Host* instance) {
 }
 
 static bool host_state_is_live(CpuState cpu_state) {
-    return cpu_state == CpuStateBootloader || cpu_state == CpuStateKernelInit ||
-           cpu_state == CpuStateOnline;
+    return cpu_state == CpuStateBootloader || cpu_state == CpuStateKernelInit || cpu_state == CpuStateOnline;
 }
 
 // Start the CPU app unless the user is in another app; stops self_check and
 // retries on a timer until it releases the slot.
 static void host_start_cpu_app(Host* instance) {
     // A state queued before a cut must not bring the app, and with it the power, back
-    if(instance->state == HostStateOff || host_cpu_app_running()) return;
+    if(instance->state == HostStateOff || host_cpu_app_running()) {
+        return;
+    }
     const char* appid = desktop_get_running_app_id();
 
     if(appid && strcmp(appid, "self_check") == 0) {
@@ -378,19 +471,20 @@ static void host_boot_start(Host* instance) {
 
     // Power first: the screen may wait for self_check, the host need not.
     UpdaterBootType boot_type = updater_get_boot_type(instance->updater);
-    const char* after = boot_type == UpdaterBootTypeFlashUpdate ? "Switched to a new image" :
-                        boot_type == UpdaterBootTypeReverted    ? "Update reverted" :
-                                                                  NULL;
+    const char* after = boot_type == UpdaterBootTypeFlashUpdate ? "Switched to a new image" : boot_type == UpdaterBootTypeReverted ? "Update reverted" : NULL;
     if(after && restart) {
         FURI_LOG_I(TAG, "%s: starting the host", after);
         host_power_on_internal(instance);
         host_start_cpu_app(instance);
-    } else if(furi_bsp_linux_is_load()) {
+    } else if(host_is_powered()) {
         FURI_LOG_I(TAG, "Host is powered: starting CPU app");
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
         host_start_cpu_app(instance);
-    } else if(after) {
-        FURI_LOG_I(TAG, "%s: the host powered off, leaving it off", after);
+    } else {
+        if(after) {
+            FURI_LOG_I(TAG, "%s: the host powered off, leaving it off", after);
+        }
+        power_output_restore(instance->power);
     }
 }
 
@@ -402,7 +496,9 @@ static void host_i2c_post(void* context, HostMessage message) {
     Host* instance = context;
     FuriStatus status = furi_message_queue_put(instance->message_queue, &message, 0);
     furi_check(status != FuriStatusErrorParameter);
-    if(status != FuriStatusOk) host_dropped_messages = host_dropped_messages + 1;
+    if(status != FuriStatusOk) {
+        host_dropped_messages = host_dropped_messages + 1;
+    }
 }
 
 static void host_on_i2c_cpu_state_write(void* context, uint16_t address, uint16_t value) {
@@ -456,6 +552,10 @@ static Host* host_alloc(void) {
     host_i2c_setup(instance);
     furi_record_create(RECORD_HOST, instance);
 
+    // Wait for the mux probe: powering the host resets the expander, cutting its power
+    furi_record_open(RECORD_USBMUX);
+    furi_record_close(RECORD_USBMUX);
+
     host_boot_start(instance);
 
     return instance;
@@ -488,6 +588,18 @@ void host_power_restart(Host* instance) {
 void host_power_maskrom(Host* instance) {
     HostMessage msg = {.type = HostMessageTypePowerMaskrom};
     host_send_message(instance, &msg);
+}
+
+void host_enter_bootloader(Host* instance) {
+    HostMessage msg = {.type = HostMessageTypeEnterBootloader};
+    host_send_message(instance, &msg);
+}
+
+bool host_system_reboot(Host* instance) {
+    bool result = false;
+    HostMessage msg = {.type = HostMessageTypeSystemReboot, .result = &result};
+    host_send_message(instance, &msg);
+    return result;
 }
 
 HostState host_get_state(Host* instance) {

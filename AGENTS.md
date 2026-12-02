@@ -22,7 +22,8 @@ Do not quote pinned versions here. The SDK, toolchain and picotool pins live in 
 | `targets/` | Board descriptors (`f1` base, `f2` derived) and generated flash layout |
 | `assets/` | PNG/UI sources, protobuf (`assets/proto` submodule), generation scripts |
 | `docs/` | Developer documentation, one file per topic; index in `docs/README.md` |
-| `scripts/` | `toolchain/` (toolchain bootstrap and pin), `get_env.py` (CI naming), `testops.py` (on-device test runner), `partition_table_update.py` |
+| `debug/` | OpenOCD board config shared by VS Code, gdb and the agent tools |
+| `scripts/` | `toolchain/` (toolchain bootstrap and pin), `flipperone/` (device library under the agent tools and the scripts), `flash.py` (SWD flashing), `screen_stream.py` (screen and input in a window), `updater.py` (update over I²C, on the host), `otp.py` (OTP blocks), `testops.py` (on-device test runner), `get_env.py` and `ci_presets.py` (CI), `partition_table_update.py` |
 | `toolchain.json` | The pinned flipperone-mcu-toolchain release, written by `scripts/toolchain/toolchain.py` |
 
 ## Build
@@ -48,10 +49,10 @@ python3 scripts/testops.py unit-tests
 
 Both require a leased stand (`FO_LEASE` / `/run/fo/lease.json`), which exists only on the self-hosted `fone-lab` runners. Which board CI covers is defined in the workflows — do not assume every target has hardware coverage.
 
-The agent tools have host unit tests, with no device and no firmware build:
+The agent tools and the `scripts/flipperone` library under them have host unit tests, with no device and no firmware build:
 
 ```shell
-python3 -m pytest scripts/agent_tools/tests -q
+python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
 ```
 
 They need the packages of `scripts/requirements-test.txt`; CI runs them in `.github/workflows/agent-tools-tests.yml`. The tests of `scripts/toolchain` need only pytest: `python3 -m pytest scripts/toolchain/tests -q`. Details: [docs/Testing.md](docs/Testing.md).
@@ -77,4 +78,5 @@ Follow the pull request steps in [CONTRIBUTING.md](CONTRIBUTING.md#pull-request)
 - Inside `targets/` use `<>` includes only — quoted includes defeat header shadowing.
 - Services are permanent threads with no teardown; that is not a leak.
 - Markdown prose is not hard-wrapped: one line per paragraph or list item.
-- `*.pb.c/h`, `assets.h`, image `.c` files, `pb2/`, `targets/memory_flash.incl` and `targets/flash.tcl` are generated. Edit the generator or the source of truth instead.
+- `*.pb.c/h`, `assets.h`, image `.c` files, `pb2/` and `targets/memory_flash.incl` are generated. Edit the generator or the source of truth instead.
+- Follow [the code style](CONTRIBUTING.md#code-style): comments, Doxygen, braces.

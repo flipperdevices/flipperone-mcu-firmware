@@ -4,6 +4,7 @@ build
 /.toolchain
 .cache
 .vscode
+*.code-workspace
 
 # Python venv
 .env
@@ -15,6 +16,3 @@ venv/
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Generated protobuf Python modules
-applications/debug/rpc_test/pb2/

@@ -1,3 +1,6 @@
+/** @file
+ * PCAL6416A 16-bit I2C I/O expander.
+ */
 #pragma once
 
 #include <furi_hal_i2c_types.h>
@@ -25,6 +28,9 @@ void pcal6416_deinit(Pcal6416* instance);
 void pcal6416_set_input_callback(Pcal6416* instance, Pcal6416CallbackInput callback, void* context);
 bool pcal6416_write_output(Pcal6416* instance, uint16_t output_mask);
 uint16_t pcal6416_read_input(Pcal6416* instance);
+/** The output port register; false on a bus error. Unlike the input port,
+ * reading it does not clear latched inputs or /INT. */
+bool pcal6416_try_read_output(Pcal6416* instance, uint16_t* output_mask);
 bool pcal6416_write_mode(Pcal6416* instance, uint16_t port_mask);
 uint16_t pcal6416_read_mode(Pcal6416* instance);
 

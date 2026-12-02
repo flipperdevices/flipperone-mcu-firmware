@@ -16,14 +16,14 @@ import sys
 import time
 import warnings
 
-from .. import constants
-from ..logic import flash, swd
-from ..logic.device import DeviceSession
-from ..logic.linux import LinuxHost
-from ..logic.rpc import write_png
-from ..packets import host_shell, mcu_console, rpc, uboot
-from ..transport import ports
-from ..transport.serialport import SerialPort
+from flipperone import constants
+from flipperone.logic import flash, swd
+from flipperone.logic.device import DeviceSession
+from flipperone.logic.linux import LinuxHost
+from flipperone.logic.rpc import write_png
+from flipperone.packets import host_shell, mcu_console, rpc, uboot
+from flipperone.transport import ports
+from flipperone.transport.serialport import SerialPort
 
 
 def open_role(role):
