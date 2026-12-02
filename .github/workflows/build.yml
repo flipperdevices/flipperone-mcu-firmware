@@ -26,14 +26,12 @@ permissions:
 # flipperone-mcu-toolchain release pinned in toolchain.json.
 
 jobs:
-  # Every configure preset in CMakePresets.json, so CI builds with the flags
-  # developers get. Everything below fans out over this list; scripts/ci_presets.py
-  # fails if a board under targets/ has no firmware preset.
+  # Every configure preset in CMakePresets.json, so CI builds with the flags developers
+  # get; scripts/ci_presets.py fails if a board under targets/ has no firmware preset.
   presets:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
-      targets: ${{ steps.list.outputs.targets }}
 
     steps:
     - uses: actions/checkout@v6
@@ -48,7 +46,6 @@ jobs:
         matrix=$(python3 scripts/ci_presets.py)
         echo "presets: $matrix"
         echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-        echo "targets=$(echo "$matrix" | jq -c '[.[].target] | unique')" >> "$GITHUB_OUTPUT"
 
   firmware:
     name: firmware (${{ matrix.preset }})
@@ -59,8 +56,7 @@ jobs:
       # One preset failing to build says nothing about the others, so let them finish
       fail-fast: false
       matrix:
-        # target and variant come from the preset: 'recovery' is the FW_RECOVERY build
-        # and ships only recovery.uf2; 'debug' is the Debug build, only checked to build
+        # 'debug' presets are only checked to build, so they publish nothing
         include: ${{ fromJson(needs.presets.outputs.matrix) }}
 
     env:
@@ -136,7 +132,6 @@ jobs:
         "$BUILD_DIR"
         "$PICO_SDK_PATH"
 
-    # One MemBrowse target per board
     - name: Run MemBrowse analysis
       if: ${{ matrix.variant == 'firmware' }}
       uses: membrowse/membrowse-action@v1
@@ -166,25 +161,24 @@ jobs:
         rm -rf artifacts
         mkdir artifacts
 
-    - name: 'Move upload files'
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant == 'firmware' }}
-      run: |
-        mv "$BUILD_DIR"/flipperone-mcu-firmware.bin artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.bin
-        mv "$BUILD_DIR"/flipperone-mcu-firmware.uf2 artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.uf2
-        mv "$BUILD_DIR"/flipperone-mcu-firmware.elf artifacts/flipper-one-mcu-${{ matrix.target }}-firmware-${SUFFIX}.elf
-        mv "$BUILD_DIR"/partition_table.uf2 artifacts/flipper-one-mcu-partition-table-${SUFFIX}.uf2
+    # Published names have one owner, this script: no other job re-derives one.
+    - name: 'Pack artifacts'
+      id: pack
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      env:
+        TARGET: ${{ matrix.target }}
+        VARIANT: ${{ matrix.variant }}
+      run: >
+        python3 firmware/scripts/mcu_artifacts.py pack
+        --variant "$VARIANT" --target "$TARGET" --suffix "$SUFFIX"
+        --build-dir "$BUILD_DIR" --out artifacts --github-output "$GITHUB_OUTPUT"
 
-    - name: 'Move recovery file'
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant == 'recovery' }}
-      run: |
-        mv "$BUILD_DIR"/recovery.uf2 artifacts/flipper-one-mcu-${{ matrix.target }}-recovery-${SUFFIX}.uf2
-
-    # The jobs below collect 'firmware-*'; unit-tests takes firmware-<target> by name.
+    # Fixed name, so the jobs below can find it; the versioned names are in its manifest.
     - name: 'Stash artifacts for the jobs below'
       if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
       uses: actions/upload-artifact@v4
       with:
-        name: firmware-${{ matrix.target }}${{ matrix.variant == 'recovery' && '-recovery' || '' }}
+        name: ${{ steps.pack.outputs.artifact_name }}
         path: artifacts/*
         if-no-files-found: error
 
@@ -195,7 +189,8 @@ jobs:
       contents: read
     uses: ./.github/workflows/mcu-system-smoke.yml
     with:
-      suffix: ${{ needs.firmware.outputs.suffix }}
+      firmware_url: ${{ needs.publish.outputs.system_firmware_url }}
+      table_url: ${{ needs.publish.outputs.system_table_url }}
     secrets:
       MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
 
@@ -203,48 +198,78 @@ jobs:
     runs-on: ubuntu-latest
     needs: firmware
     if: ${{ !github.event.pull_request.head.repo.fork }}
+    permissions:
+      contents: read
+    outputs:
+      base_url: ${{ steps.describe.outputs.base_url }}
+      targets: ${{ steps.describe.outputs.targets }}
+      partition_table: ${{ steps.describe.outputs.partition_table }}
+      system_firmware_url: ${{ steps.describe.outputs.system_firmware_url }}
+      system_table_url: ${{ steps.describe.outputs.system_table_url }}
 
     steps:
+    - uses: actions/checkout@v6
+      with:
+        sparse-checkout: scripts/mcu_artifacts.py
+        sparse-checkout-cone-mode: false
+
+    # Not merged: describe() reads one manifest per artifact directory.
     - name: 'Collect artifacts from every target'
       uses: actions/download-artifact@v4
       with:
-        pattern: firmware-*
-        merge-multiple: true
+        pattern: mcu-*
         path: artifacts
+
+    - name: 'Describe what was published'
+      id: describe
+      env:
+        BASE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}
+        SYSTEM_TARGET: ${{ vars.FONE_MCU_SYSTEM_TARGET || 'f2' }}
+      run: >
+        python3 scripts/mcu_artifacts.py describe
+        --artifacts-dir artifacts --base-url "$BASE_URL" --system-target "$SYSTEM_TARGET"
+        --github-output "$GITHUB_OUTPUT"
 
     # The indexer wipes the destination directory on every request, so uploading
     # one target at a time would leave only whichever went up last. All of them
     # have to go in a single call.
     - name: 'Upload artifacts to update server'
+      shell: bash
+      env:
+        UPLOAD_FILES: ${{ steps.describe.outputs.upload_files }}
       run: |
-        FILES=$(for CUR in $(ls artifacts/); do echo "-F files=@artifacts/$CUR"; done)
+        mapfile -t FILES <<< "$UPLOAD_FILES"
+        echo "Publishing ${#FILES[@]} files"
+        printf '  %s\n' "${FILES[@]}"
+        ARGS=()
+        for FILE in "${FILES[@]}"; do ARGS+=(-F "files=@$FILE"); done
         curl --fail -L -H "Token: ${{ secrets.INDEXER_TOKEN }}" \
             -F "branch=${{ needs.firmware.outputs.branch_name }}" \
-            ${FILES[@]} \
+            "${ARGS[@]}" \
             "${{ secrets.INDEXER_URL }}"/flipper-one-mcu/uploadfiles
 
   # Posting from inside the matrix would have every target fight over the same
-  # comment, so the links for all of them are collected here instead.
+  # comment, so publish reports the links once and this job posts them.
   comment:
     runs-on: ubuntu-latest
-    needs: [presets, firmware, publish]
+    needs: [firmware, publish]
     if: ${{ !github.event.pull_request.head.repo.fork && github.event.pull_request }}
 
     steps:
-    # One line per target, in the same naming as the 'Move upload files' step
+    # Links are what publish reported: no file name is built here.
     - name: 'Compose comment'
       env:
-        BASE: https://update.flipperzero.one/builds/flipper-one-mcu/${{ needs.firmware.outputs.branch_name }}
-        SUFFIX: ${{ needs.firmware.outputs.suffix }}
-        TARGETS: ${{ needs.presets.outputs.targets }}
+        COMMIT_SHA: ${{ needs.firmware.outputs.commit_sha }}
+        PARTITION_TABLE: ${{ needs.publish.outputs.partition_table }}
+        TARGETS: ${{ needs.publish.outputs.targets }}
       run: |
         {
-          echo "**Compiled firmware for commit \`${{ needs.firmware.outputs.commit_sha }}\`:**"
-          echo "- [Partition table]($BASE/flipper-one-mcu-partition-table-$SUFFIX.uf2)"
-          for t in $(echo "$TARGETS" | jq -r '.[]'); do
-            echo "- [🍓 $t UF2 file]($BASE/flipper-one-mcu-$t-firmware-$SUFFIX.uf2)"
-            echo "- [🛟 $t recovery UF2]($BASE/flipper-one-mcu-$t-recovery-$SUFFIX.uf2)"
-          done
+          echo "**Compiled firmware for commit \`$COMMIT_SHA\`:**"
+          echo "- [Partition table]($PARTITION_TABLE)"
+          jq -r 'to_entries[] | .key as $target
+                 | "- [🍓 \($target) UF2 file](\(.value.firmware_uf2))",
+                   (if .value.recovery_uf2 then "- [🛟 \($target) recovery UF2](\(.value.recovery_uf2))" else empty end)' \
+            <<< "$TARGETS"
         } > comment.md
         cat comment.md
 
@@ -265,9 +290,8 @@ jobs:
         edit-mode: replace
 
   release:
-    # Only on version-tag pushes (e.g. 1.4.3). Creates the release for the tag and
-    # attaches the .uf2 of every target. action-gh-release uses the built-in
-    # GITHUB_TOKEN by default, so no secret needs to be configured.
+    # Needs nothing beyond the workflow's 'contents: write': action-gh-release uses the
+    # built-in GITHUB_TOKEN, so there is no release secret to look for.
     runs-on: ubuntu-latest
     needs: firmware
     if: startsWith(github.ref, 'refs/tags/')
@@ -276,16 +300,15 @@ jobs:
     - name: 'Collect artifacts from every target'
       uses: actions/download-artifact@v4
       with:
-        pattern: firmware-*
-        merge-multiple: true
+        pattern: mcu-*
         path: artifacts
 
     - name: 'Create GitHub Release'
       uses: softprops/action-gh-release@v3
       with:
         files: |
-          artifacts/*.uf2
-          artifacts/*.elf
+          artifacts/*/*.uf2
+          artifacts/*/*.elf
         generate_release_notes: true
         fail_on_unmatched_files: true
 

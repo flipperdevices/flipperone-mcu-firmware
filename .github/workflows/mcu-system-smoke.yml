@@ -3,8 +3,12 @@ name: MCU tests
 on:
   workflow_call:
     inputs:
-      suffix:
-        description: Published file name suffix (branch, date and commit) of this build
+      firmware_url:
+        description: Published firmware UF2 of this build
+        required: true
+        type: string
+      table_url:
+        description: Published partition table UF2 of this build
         required: true
         type: string
     secrets:
@@ -16,7 +20,7 @@ permissions:
 
 jobs:
   system-smoke:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
+    # Which events may spend the stand is decided by the caller, in build.yml.
     name: MCU tests (units + system)
     runs-on: ubuntu-latest
     # REMOTE_RUN_TIMEOUT_S in scripts/system_smoke.py plus time to cancel the remote run.
@@ -28,8 +32,8 @@ jobs:
       - name: Dispatch system qualification and return its result
         env:
           MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
-          MCU_SUFFIX: ${{ inputs.suffix }}
-          FONE_MCU_FIRMWARE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL }}
+          MCU_FIRMWARE_URL: ${{ inputs.firmware_url }}
+          MCU_TABLE_URL: ${{ inputs.table_url }}
           FONE_SYSTEM_TESTS_REPOSITORY: ${{ vars.FONE_SYSTEM_TESTS_REPOSITORY }}
           FONE_SYSTEM_TESTS_REPORTS_URL: ${{ vars.FONE_SYSTEM_TESTS_REPORTS_URL }}
           FONE_SYSTEM_TESTS_WORKFLOW: ${{ vars.FONE_SYSTEM_TESTS_WORKFLOW }}

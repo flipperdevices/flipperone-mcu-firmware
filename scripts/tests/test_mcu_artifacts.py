@@ -1,0 +1,171 @@
+"""Tests for scripts/mcu_artifacts.py: the published artifact layout."""
+
+import argparse
+import json
+from pathlib import Path
+
+import pytest
+
+import mcu_artifacts
+
+SUFFIX = 'feat_branch-01122026-abc12345'
+BASE_URL = 'https://update.example.com/builds/flipper-one-mcu/feat_branch'
+
+BUILD_OUTPUTS = {
+    'firmware': ('flipperone-mcu-firmware.bin', 'flipperone-mcu-firmware.uf2', 'flipperone-mcu-firmware.elf', 'partition_table.uf2'),
+    'recovery': ('recovery.uf2',),
+}
+
+
+def fake_build(directory, variant):
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in BUILD_OUTPUTS[variant]:
+        (directory / name).write_bytes(name.encode())
+    return directory
+
+
+def pack_arguments(build_dir, out, variant='firmware', target='f2'):
+    return argparse.Namespace(variant=variant, target=target, suffix=SUFFIX, build_dir=build_dir, out=out)
+
+
+def describe_arguments(artifacts_dir, system_target='f2'):
+    return argparse.Namespace(artifacts_dir=artifacts_dir, base_url=BASE_URL, system_target=system_target)
+
+
+def packed(tmp_path, target, variant):
+    """Pack one variant of one target the way a matrix job does."""
+    build_dir = fake_build(tmp_path / f'build-{target}-{variant}', variant)
+    out = tmp_path / 'artifacts' / f'mcu-{target}-{variant}'
+    mcu_artifacts.pack(pack_arguments(build_dir, out, variant=variant, target=target))
+    return out
+
+
+def test_pack_moves_outputs_under_the_published_names(tmp_path):
+    out = packed(tmp_path, 'f2', 'firmware')
+
+    assert sorted(path.name for path in out.iterdir()) == [
+        'flipper-one-mcu-f2-firmware-{}.bin'.format(SUFFIX),
+        'flipper-one-mcu-f2-firmware-{}.elf'.format(SUFFIX),
+        'flipper-one-mcu-f2-firmware-{}.uf2'.format(SUFFIX),
+        'flipper-one-mcu-partition-table-{}.uf2'.format(SUFFIX),
+        'manifest.json',
+    ]
+
+
+def test_pack_names_the_artifact_after_target_and_variant(tmp_path):
+    build_dir = fake_build(tmp_path / 'build', 'recovery')
+
+    outputs = mcu_artifacts.pack(pack_arguments(build_dir, tmp_path / 'artifacts' / 'mcu-f2-recovery', variant='recovery'))
+
+    assert outputs == {'artifact_name': 'mcu-f2-recovery'}
+
+
+def test_pack_records_the_manifest(tmp_path):
+    out = packed(tmp_path, 'f2', 'firmware')
+
+    manifest = json.loads((out / 'manifest.json').read_text())
+
+    assert manifest['target'] == 'f2'
+    assert manifest['variant'] == 'firmware'
+    assert manifest['suffix'] == SUFFIX
+    assert manifest['components']['partition_table'] == f'flipper-one-mcu-partition-table-{SUFFIX}.uf2'
+    assert manifest['components']['firmware_uf2'] == f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
+
+
+def test_pack_fails_loudly_when_the_build_output_is_missing(tmp_path):
+    build_dir = fake_build(tmp_path / 'build', 'firmware')
+    (build_dir / 'partition_table.uf2').unlink()
+
+    with pytest.raises(SystemExit, match='produced no partition_table.uf2'):
+        mcu_artifacts.pack(pack_arguments(build_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+
+
+def test_pack_rejects_an_unknown_variant(tmp_path):
+    with pytest.raises(SystemExit, match='unknown variant'):
+        mcu_artifacts.pack(pack_arguments(tmp_path, tmp_path / 'artifacts' / 'x', variant='debug'))
+
+
+def test_describe_reports_the_system_build_urls(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+    packed(tmp_path, 'f2', 'recovery')
+    packed(tmp_path, 'f1', 'firmware')
+
+    outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
+
+    assert outputs['base_url'] == BASE_URL + '/'
+    assert outputs['system_firmware_url'] == f'{BASE_URL}/flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
+    assert outputs['system_table_url'] == f'{BASE_URL}/flipper-one-mcu-partition-table-{SUFFIX}.uf2'
+
+
+def test_describe_merges_the_variants_of_one_target(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+    packed(tmp_path, 'f2', 'recovery')
+
+    targets = json.loads(mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))['targets'])
+
+    assert set(targets['f2']) == {'firmware_bin', 'firmware_elf', 'firmware_uf2', 'partition_table', 'recovery_uf2'}
+    assert targets['f2']['recovery_uf2'] == f'{BASE_URL}/flipper-one-mcu-f2-recovery-{SUFFIX}.uf2'
+
+
+def test_describe_needs_the_system_target_to_be_packed(tmp_path):
+    packed(tmp_path, 'f1', 'firmware')
+
+    with pytest.raises(SystemExit, match='f2 was not built'):
+        mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
+
+
+def test_describe_fails_when_an_artifact_lost_a_file(tmp_path):
+    out = packed(tmp_path, 'f2', 'firmware')
+    (out / f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2').unlink()
+
+    with pytest.raises(SystemExit, match='which the artifact does not contain'):
+        mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
+
+
+def test_describe_fails_when_no_manifest_was_packed(tmp_path):
+    (tmp_path / 'artifacts' / 'mcu-f2-firmware').mkdir(parents=True)
+
+    with pytest.raises(SystemExit, match='no manifest.json under'):
+        mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
+
+
+def test_describe_keeps_one_partition_table_name(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+    packed(tmp_path, 'f1', 'firmware')
+
+    outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
+
+    assert outputs['partition_table'] == f'{BASE_URL}/flipper-one-mcu-partition-table-{SUFFIX}.uf2'
+
+
+def test_describe_reports_the_files_to_upload(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+    packed(tmp_path, 'f2', 'recovery')
+
+    files = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))['upload_files'].splitlines()
+
+    assert sorted(Path(file).name for file in files) == [
+        f'flipper-one-mcu-f2-firmware-{SUFFIX}.bin',
+        f'flipper-one-mcu-f2-firmware-{SUFFIX}.elf',
+        f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2',
+        f'flipper-one-mcu-f2-recovery-{SUFFIX}.uf2',
+        f'flipper-one-mcu-partition-table-{SUFFIX}.uf2',
+    ]
+    assert all(str(tmp_path / 'artifacts') in file for file in files)
+
+
+def test_write_outputs_writes_a_delimited_block_for_multiline_values(tmp_path):
+    path = tmp_path / 'output'
+
+    mcu_artifacts.write_outputs({'upload_files': 'a\nb'}, path)
+
+    assert path.read_text() == 'upload_files<<EOF_UPLOAD_FILES\na\nb\nEOF_UPLOAD_FILES\n'
+
+
+def test_write_outputs_appends_github_output_lines(tmp_path):
+    path = tmp_path / 'output'
+    path.write_text('previous=value\n')
+
+    mcu_artifacts.write_outputs({'artifact_name': 'mcu-f2-firmware', 'base_url': BASE_URL}, path)
+
+    assert path.read_text() == f'previous=value\nartifact_name=mcu-f2-firmware\nbase_url={BASE_URL}\n'

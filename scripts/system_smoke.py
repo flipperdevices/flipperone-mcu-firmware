@@ -12,7 +12,6 @@ from pathlib import Path
 import signal
 import time
 from urllib.error import HTTPError
-from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 # Name of the workflow input that carries the test request, per receiving workflow.
@@ -63,18 +62,9 @@ def write_summary(text):
         stream.write(text + '\n\n')
 
 
-def published_firmware_urls(branch):
-    """Where the build job of this workflow run has uploaded the firmware and its partition table."""
-    directory = required_env('FONE_MCU_FIRMWARE_URL').rstrip('/') + '/' + quote(branch, safe='/') + '/'
-    suffix = quote(required_env('MCU_SUFFIX')) + '.uf2'
-    return (directory + 'flipper-one-mcu-f2-firmware-' + suffix,
-            directory + 'flipper-one-mcu-partition-table-' + suffix)
-
-
 def build_test_request():
     """Describe what to test. The receiving workflow checks every field against this PR and build."""
     pull_request = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']
-    uf2_url, table_url = published_firmware_urls(pull_request['head']['ref'])
     run_id, run_attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
     linux_build = os.environ.get('FONE_MCU_LINUX_BUILD')
     return {
@@ -85,8 +75,9 @@ def build_test_request():
         'pr_number': pull_request['number'],
         'firmware_commit': pull_request['head']['sha'],
         'source_sha': os.environ['GITHUB_SHA'],
-        'uf2_url': uf2_url,
-        'table_url': table_url,
+        # Built by this run's publish job, which owns the layout.
+        'uf2_url': required_env('MCU_FIRMWARE_URL'),
+        'table_url': required_env('MCU_TABLE_URL'),
         # Without a pinned build the stand keeps the Linux it already has.
         'linux_build_number': int(linux_build) if linux_build else None,
         'linux_channel': os.environ.get('FONE_MCU_LINUX_CHANNEL') or 'nightly',

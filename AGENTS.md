@@ -27,7 +27,7 @@ files and in the build workflow; read them there when a version matters for a re
 | `targets/` | Board descriptors (`f1` base, `f2` derived) and generated flash layout |
 | `assets/` | PNG/UI sources, protobuf (`assets/proto` submodule), generation scripts |
 | `debug/` | OpenOCD board config shared by VS Code, gdb and the agent tools; how to debug |
-| `scripts/` | `toolchain/` (toolchain bootstrap and pin), `get_env.py` (CI naming), `testops.py` (on-device test runner), `flash.py` (SWD flashing), `partition_table_update.py` |
+| `scripts/` | `toolchain/` (toolchain bootstrap and pin), `get_env.py` (CI naming), `mcu_artifacts.py` (published artifact layout), `testops.py` (on-device test runner), `flash.py` (SWD flashing), `partition_table_update.py` |
 | `toolchain.json` | The pinned flipperone-mcu-toolchain release, written by `scripts/toolchain/toolchain.py` |
 
 ## Build
@@ -61,11 +61,11 @@ Both require a leased stand (`FO_LEASE` / `/run/fo/lease.json`), which exists on
 self-hosted `fone-lab` runners. Which board CI covers is defined in the workflows — do not
 assume every target has hardware coverage.
 
-The agent tools and the `scripts/flipperone` library under them have host unit tests, with no
-device and no firmware build:
+The agent tools, the `scripts/flipperone` library under them and the flat CI helpers have host
+unit tests, with no device and no firmware build:
 
 ```shell
-python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
+python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests scripts/tests -q
 ```
 
 They need the packages of `scripts/requirements-test.txt`; CI runs them in

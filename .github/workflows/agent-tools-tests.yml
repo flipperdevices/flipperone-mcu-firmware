@@ -1,8 +1,9 @@
 name: Agent tools tests
 
-# Unit tests for scripts/flipperone, scripts/agent_tools and the get_port.py shim: no hardware, no
-# firmware build, fake ports. Installs scripts/requirements-test.txt: the build's
-# pinned packages (assets/python/requirements.txt) plus pytest.
+# Unit tests for scripts/flipperone, scripts/agent_tools, the get_port.py shim and the
+# flat CI helpers (scripts/mcu_artifacts.py): no hardware, no firmware build, fake ports.
+# Installs scripts/requirements-test.txt: the build's pinned packages
+# (assets/python/requirements.txt) plus pytest.
 on:
   pull_request:
     paths:
@@ -11,6 +12,8 @@ on:
       - 'scripts/requirements-test.txt'
       - 'scripts/agent_tools/**'
       - 'scripts/flipperone/**'
+      - 'scripts/tests/**'
+      - 'scripts/mcu_artifacts.py'
       - 'scripts/get_port.py'
   push:
     branches: [dev]
@@ -20,6 +23,8 @@ on:
       - 'scripts/requirements-test.txt'
       - 'scripts/agent_tools/**'
       - 'scripts/flipperone/**'
+      - 'scripts/tests/**'
+      - 'scripts/mcu_artifacts.py'
       - 'scripts/get_port.py'
   workflow_dispatch:
 
@@ -38,4 +43,4 @@ jobs:
           .venv/bin/pip install --disable-pip-version-check -r scripts/requirements-test.txt
 
       - name: Run the tests
-        run: .venv/bin/python -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
+        run: .venv/bin/python -m pytest scripts/flipperone/tests scripts/agent_tools/tests scripts/tests -q
