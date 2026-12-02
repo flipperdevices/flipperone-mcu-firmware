@@ -10,8 +10,11 @@ UPTIME_LINE = re.compile(r"^\d+\.\d+$", re.M)
 
 
 def strip_probe_banner(banner):
-    """Drop the probe's own banner lines and surrounding blank space."""
-    return b"\n".join(line for line in banner.split(b"\n") if PROBE_BANNER not in line).strip()
+    """Drop the probe's own banner lines, NUL bytes and surrounding blank space.
+
+    With the host off the console reads NULs: its UART line is low."""
+    kept = b"\n".join(line for line in banner.split(b"\n") if PROBE_BANNER not in line)
+    return kept.replace(b"\0", b"").strip()
 
 
 def split_done(reply):
