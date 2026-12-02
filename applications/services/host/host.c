@@ -312,13 +312,11 @@ static void host_set_cpu_state_internal(Host* instance, CpuState cpu_state) {
     }
     host_down_state_changed(instance, cpu_state);
 
-    // Boot phases a running host goes through by itself. Shutting down right
-    // after its start, with no request, is the boot loader's kernel handing
-    // over to the profile's.
+    // Boot phases a running host goes through by itself
     if(instance->state != HostStateOff && instance->state != HostStateMaskrom && cpu_state != was) {
         if(cpu_state == CpuStateRestarting) {
             host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
-        } else if(cpu_state == CpuStateShuttingDown && was == CpuStateKernelInit) {
+        } else if(cpu_state == CpuStateKexecReq || cpu_state == CpuStatePivotReq) {
             host_await_report(instance, HostStateHandover, HOST_STARTING_RESPONSE_MS);
         }
     }
