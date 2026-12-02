@@ -19,7 +19,7 @@ jobs:
     if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
     name: MCU tests (units + system)
     runs-on: ubuntu-latest
-    # RUN_TIMEOUT_S in scripts/system_smoke.py plus time to cancel the remote run.
+    # REMOTE_RUN_TIMEOUT_S in scripts/system_smoke.py plus time to cancel the remote run.
     timeout-minutes: 185
     steps:
       - uses: actions/checkout@v6
