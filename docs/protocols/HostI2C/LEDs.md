@@ -39,7 +39,7 @@ The link LEDs are the four indicators at the network connector:
 
 ## Color
 
-A color is RGB565, high byte first:
+A color is RGB565, sent low byte first like every register:
 
 | Bits | Meaning |
 |---|---|
@@ -70,7 +70,7 @@ Every link LED has its own pattern and runs it on its own timer, independently o
 
 ## Example
 
-Red on LINK, then blinking blue on WI-FI, with the `i2c-dev` tool `i2ctransfer` on bus 1:
+Red on LINK, then blinking blue on WI-FI, with the `i2c-dev` tool `i2ctransfer` on bus 0:
 
 ```sh
 # LINK LED color = 0xF800, static
@@ -80,7 +80,7 @@ i2ctransfer 0 w4@0x69 0x03 0x20 0x00 0x00 -y
 # WI-FI LED color = 0x001F, pattern = 3
 i2ctransfer 0 w4@0x69 0x03 0x12 0x1F 0x00 -y
 i2ctransfer 0 w4@0x69 0x03 0x22 0x03 0x00 -y
-    
+
 # Read WI-FI LED pattern back
 i2ctransfer 0 w2@0x69 0x03 0x22 r2 -y
 ```
