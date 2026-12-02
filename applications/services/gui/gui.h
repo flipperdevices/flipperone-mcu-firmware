@@ -51,17 +51,16 @@ void gui_remove_framebuffer_callback(Gui* gui, GuiFramebufferCallback callback, 
  */
 void gui_read_framebuffer(Gui* gui, GuiFramebufferCallback callback, void* context);
 
-/**
- * What a drawn frame stands on: its topmost enabled opaque view, the views
- * above it being drawn over it. Published after a frame whose base differs
- * from the previous frame's has gone to the display.
- */
+/** The topmost enabled opaque view of a drawn frame; the views above it are drawn over it */
 typedef struct {
     const View* view;
     FuriThread* owner; /**< The thread that added the view */
 } GuiFrameBase;
 
-/** Publishes GuiFrameBase from the GUI thread */
+/**
+ * Publishes GuiFrameBase once a frame on a new base is on the display. Subscribers run in
+ * the GUI thread, unlocked; the message is valid only during the call.
+ */
 FuriPubSub* gui_get_frame_base_pubsub(Gui* gui);
 
 size_t gui_get_width(Gui* gui);

@@ -81,8 +81,7 @@ struct Desktop {
 
     FuriEventLoopTimer* power_update_timer;
 
-    // Start keeps the power menu over the app it started until a frame
-    // stands on that app's view
+    // After Start, until a frame stands on the started app's view
     bool power_menu_awaits_app;
     FuriPubSubSubscription* frame_base_subscription;
     FuriEventFlag* frame_base_flag;
@@ -258,7 +257,7 @@ static void desktop_app_message_logic(FuriEventLoopObject* object, void* context
         break;
     case DesktopMessageTypeAppClosed:
         furi_check(desktop->app.running);
-        // It never drew a frame
+        // Closed before it drew a frame
         if(desktop->power_menu_awaits_app) {
             desktop_power_menu_close(desktop);
         }

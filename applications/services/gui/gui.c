@@ -89,7 +89,7 @@ struct Gui {
     PopupMenu* menu;
 
     FuriPubSub* frame_base_pubsub;
-    GuiFrameBase frame_base; // of the last frame drawn
+    GuiFrameBase last_frame_base;
 };
 
 static int gui_view_compare(const ViewHandle* a, const ViewHandle* b) {
@@ -160,7 +160,7 @@ static void gui_input_events_glue(const void* value, void* ctx) {
     furi_message_queue_put(ctx, value, FuriWaitForever);
 }
 
-// What the frame drawn now stands on; all zero with no view to draw
+// All zero with no view to draw
 static GuiFrameBase gui_frame_base(Gui* gui) {
     GuiFrameBase base = {0};
     ViewHandleArray_it_t it;
@@ -277,8 +277,8 @@ static void gui_redraw(Gui* gui) {
     furi_mutex_release(gui->callback_mutex);
 
     const GuiFrameBase base = gui_frame_base(gui);
-    const bool base_changed = base.view != gui->frame_base.view || base.owner != gui->frame_base.owner;
-    gui->frame_base = base;
+    const bool base_changed = base.view != gui->last_frame_base.view || base.owner != gui->last_frame_base.owner;
+    gui->last_frame_base = base;
 
     gui_unlock(gui);
 
