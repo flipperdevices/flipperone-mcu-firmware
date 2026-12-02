@@ -160,14 +160,18 @@ static void gui_input_events_glue(const void* value, void* ctx) {
     furi_message_queue_put(ctx, value, FuriWaitForever);
 }
 
-// All zero with no view to draw
+// Not gui_view_find_opaque_from_top(): it returns the bottom view once it reaches the root
+// layer, enabled or not. All zero with no enabled opaque view.
 static GuiFrameBase gui_frame_base(Gui* gui) {
     GuiFrameBase base = {0};
     ViewHandleArray_it_t it;
-    if(gui_view_find_opaque_from_top(gui->views, &it)) {
+    for(ViewHandleArray_it_last(it, gui->views); !ViewHandleArray_end_p(it); ViewHandleArray_previous(it)) {
         const ViewHandle* handle = ViewHandleArray_cref(it);
-        base.view = handle->view;
-        base.owner = handle->owner;
+        if(view_is_enabled(handle->view) && !view_is_transparent(handle->view)) {
+            base.view = handle->view;
+            base.owner = handle->owner;
+            break;
+        }
     }
     return base;
 }

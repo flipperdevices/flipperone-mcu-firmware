@@ -419,8 +419,8 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
         // Their data is the menu they are picked in
         return !message->data || scene_is_active(message->data);
     case DesktopSceneEventTypeStartCpuApp:
-        // Picked in the power menu
-        return scene_is_active(desktop->power_menu_scene);
+        // Picked in the power menu, not again while it waits for the app
+        return scene_is_active(desktop->power_menu_scene) && !desktop->power_menu_awaits_app;
     default:
         return true;
     }
