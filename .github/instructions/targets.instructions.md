@@ -16,9 +16,7 @@ applyTo: "targets/**"
 
 ## Quoted includes are forbidden here
 
-Headers are overridden by include order, not by copying: every directory in the inheritance chain stays on the include path, child first. A quoted include searches the including file's own directory first, so one translation unit can pull in the parent's and the child's copy of a header at once. `#pragma once` keys on the path and will not deduplicate them, and every type in the header is then redeclared.
-
-Flag any quoted include under `targets/`, SDK headers included. It must be angle-bracket form.
+Flag any quoted include under `targets/`, SDK headers included. It must be angle-bracket form: a quoted one can pull in both the parent's and the child's copy of a header (`docs/Targets.md`, *No quoted includes*).
 
 ## Adding a target
 

@@ -7,7 +7,7 @@
 3. Install the recommended extensions: CMake Tools, clangd, Cortex-Debug.
 4. Pick a preset in the CMake Tools panel.
 
-VSCode finds the toolchain through the tree's `.toolchain` link, with no fbtenv environment. After switching to a branch that pins another toolchain release, run `fbtenv` again. On Windows the tasks name the `.exe` tools, and `fbtenv.ps1` adds an extensionless `clangd` link for the clangd extension.
+VSCode finds the toolchain through the tree's `.toolchain` link ([Building.md](Building.md#toolchain)), with no fbtenv environment. On Windows the tasks name the `.exe` tools, and `fbtenv.ps1` adds an extensionless `clangd` link for the clangd extension.
 
 ## Code navigation and formatting
 

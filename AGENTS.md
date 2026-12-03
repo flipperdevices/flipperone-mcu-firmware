@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Orientation for AI agents working in this repository. Keep it short and factual — `docs/Targets.md`, `CONTRIBUTING.md` and `.github/copilot-instructions.md` own the details.
+Orientation for AI agents working in this repository. Keep it short and factual: the documentation in `docs/` ([index](docs/README.md)), `CONTRIBUTING.md` and `.github/copilot-instructions.md` own the details, so link them instead of repeating them.
 
 ## What this is
 
@@ -8,25 +8,9 @@ Firmware for the Flipper One low-power MCU (Raspberry Pi RP2350B): display, butt
 
 Do not quote pinned versions here. The SDK, toolchain and picotool pins live in the build files and in the build workflow; read them there when a version matters for a review.
 
-## Layout
+## Layout, build and test
 
-| Path | Contents |
-| --- | --- |
-| `CMakeLists.txt` | Board selection, compile flags, flash layout, linking |
-| `applications/` | `applications.c` registry of services/apps/CLI commands |
-| `applications/services/` | Long-running services, one thread + one event loop each |
-| `applications/main/` | Boot-time apps and CLI commands (`cpu`, `dmesg`, `saradc`, `self_check`) |
-| `applications/debug/` | Hardware test apps and `unit_test_app` |
-| `applications/template/app.c` | Canonical minimal app (`app_alloc` / `app_body` / `app_free`) |
-| `lib/` | First-party `toolbox`, `cli`, `containers`, `drivers`, `uart_pio`, `tusb`; submodules `corelibs`, `freertos`, `micro-ecc`, `nanopb`, `pico-kvstore`, `rtt` |
-| `targets/` | Board descriptors (`f1` base, `f2` derived) and generated flash layout |
-| `assets/` | PNG/UI sources, protobuf (`assets/proto` submodule), generation scripts |
-| `docs/` | Developer documentation, one file per topic; index in `docs/README.md` |
-| `debug/` | OpenOCD board config shared by VS Code, gdb and the agent tools |
-| `scripts/` | `toolchain/` (toolchain bootstrap and pin), `flipperone/` (device library under the agent tools and the scripts), `flash.py` (SWD flashing), `screen_stream.py` (screen and input in a window), `updater.py` (update over I²C, on the host), `otp.py` (OTP blocks), `testops.py` (on-device test runner), `get_env.py` and `ci_presets.py` (CI), `partition_table_update.py` |
-| `toolchain.json` | The pinned flipperone-mcu-toolchain release, written by `scripts/toolchain/toolchain.py` |
-
-## Build
+Repository layout: [docs/Architecture.md](docs/Architecture.md#source-layout).
 
 ```shell
 source scripts/toolchain/fbtenv.sh
@@ -34,28 +18,9 @@ cmake --preset f2-release
 cmake --build --preset f2-release
 ```
 
-`fbtenv.sh` (`fbtenv.ps1` on Windows) sets up the flipperone-mcu-toolchain release pinned in `toolchain.json`, downloading it the first time; source it in every new shell. `FW_TARGET` defaults to `f2`; `f1` is the other board. Presets are in `CMakePresets.json`, each with its own `build/<preset>/`. Output is `build/f2-release/flipperone-mcu-firmware.uf2`.
+Source `fbtenv` in every new shell. Presets, boards and the toolchain: [docs/Building.md](docs/Building.md); flashing: [docs/Flashing.md](docs/Flashing.md). Do not edit `toolchain.json` or the `sdkVersion`/`toolchainVersion`/`picotoolVersion` lines of `CMakeLists.txt` by hand: `scripts/toolchain/toolchain.py` writes them.
 
-Configure checks the tools against `toolchain.json` (`cmake/toolchain_check.cmake`). Do not edit `toolchain.json` or the `sdkVersion`/`toolchainVersion`/`picotoolVersion` lines of `CMakeLists.txt` by hand: `scripts/toolchain/toolchain.py` writes them. Details: [docs/Building.md](docs/Building.md); flashing: [docs/Flashing.md](docs/Flashing.md).
-
-## Test
-
-Firmware unit tests run on a real device over its UART:
-
-```shell
-python3 scripts/testops.py sanity --commit <sha> --target f2
-python3 scripts/testops.py unit-tests
-```
-
-Both require a leased stand (`FO_LEASE` / `/run/fo/lease.json`), which exists only on the self-hosted `fone-lab` runners. Which board CI covers is defined in the workflows — do not assume every target has hardware coverage.
-
-The agent tools and the `scripts/flipperone` library under them have host unit tests, with no device and no firmware build:
-
-```shell
-python3 -m pytest scripts/flipperone/tests scripts/agent_tools/tests -q
-```
-
-They need the packages of `scripts/requirements-test.txt`; CI runs them in `.github/workflows/agent-tools-tests.yml`. The tests of `scripts/toolchain` need only pytest: `python3 -m pytest scripts/toolchain/tests -q`. Details: [docs/Testing.md](docs/Testing.md).
+Tests: [docs/Testing.md](docs/Testing.md). The on-device tests run only on the self-hosted `fone-lab` runners; which board CI covers is defined in the workflows, so do not assume every target has hardware coverage. The host tests of the scripts need no device.
 
 ## Agent Tools
 

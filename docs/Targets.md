@@ -20,12 +20,7 @@ The directory name is the target name and must look like `f<number>`; the number
 
 ## Building for a target
 
-The default is `f2`. To build another one:
-
-* **Command line** — a preset per board, e.g. `cmake --preset f1-release` (see [CMakePresets.json](../CMakePresets.json)), or `-DFW_TARGET=f1` without one. Each preset has its own build directory, `build/<preset>/`.
-* **VSCode** — pick the preset in CMake Tools. The executable is always named after `project()`, so the tasks and debug entries never mention a target.
-
-CI builds every preset of [CMakePresets.json](../CMakePresets.json), so with the same flags, and publishes the firmware and recovery builds as `flipper-one-mcu-<target>-firmware-<suffix>.uf2` and `...-recovery-<suffix>.uf2`.
+The default is `f2`. Each board has its own presets: [Building.md](Building.md#presets-and-targets). The executable is always named after `project()`, so the VSCode tasks and debug configurations never name a target.
 
 ## What a descriptor is
 

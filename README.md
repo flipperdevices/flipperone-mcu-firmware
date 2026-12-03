@@ -26,16 +26,7 @@ The firmware is `build/f2-release/flipperone-mcu-firmware.uf2`. The first run do
 
 ## Documentation
 
-| Document | Covers |
-| --- | --- |
-| [Architecture](docs/Architecture.md) | The two processors and how the firmware is organised |
-| [Building](docs/Building.md) | The toolchain, presets, the toolchain check |
-| [VSCode](docs/VSCode.md) | clangd, tasks, debug configurations |
-| [Flashing](docs/Flashing.md) | Devices, bare boards, slots, recovery |
-| [Debugging](docs/Debugging.md) | Logs, the debugger, crash reports |
-| [Testing](docs/Testing.md) | On-device unit tests and host tests |
-| [Protocols](docs/protocols/README.md) | Contracts with Linux and host tools |
-| [All documents](docs/README.md) | Targets, OTP, applications and the rest |
+Developer documentation, one page per topic: [docs/README.md](docs/README.md).
 
 ## Contributing
 

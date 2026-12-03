@@ -1,17 +1,6 @@
 # Building
 
-## Quick start
-
-```shell
-git clone --recursive https://github.com/flipperdevices/flipperone-mcu-firmware.git
-cd flipperone-mcu-firmware
-
-source scripts/toolchain/fbtenv.sh     # PowerShell: . .\scripts\toolchain\fbtenv.ps1
-cmake --preset f2-release
-cmake --build --preset f2-release
-```
-
-The firmware is `build/f2-release/flipperone-mcu-firmware.uf2`. To put it on a device, see [Flashing.md](Flashing.md).
+The commands of a first build are in the [README](../README.md#build); this page covers what they set up.
 
 ## Toolchain
 

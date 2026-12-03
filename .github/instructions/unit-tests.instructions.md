@@ -4,7 +4,7 @@ applyTo: "applications/debug/unit_test_app/**"
 
 # On-device unit test review rules
 
-`AGENTS.md` documents how the tests are run. This file is about what to check.
+`docs/Testing.md` documents how the tests are run. This file is about what to check.
 
 - The suites run on real hardware only, driven over the device's command line. There is no host test runner and no build-system test integration: do not propose adding one, and do not claim a test passes.
 - Tests are registered through a single list. A test function that is not on it never runs — check that every added case is reachable and that removing one does not leave a dangling entry.
