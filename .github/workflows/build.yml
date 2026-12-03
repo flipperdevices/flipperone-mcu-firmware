@@ -226,9 +226,11 @@ jobs:
         BASE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}
         SYSTEM_TARGET: ${{ vars.FONE_MCU_SYSTEM_TARGET || 'f2' }}
       run: >
-        python3 scripts/mcu_artifacts.py describe
-        --artifacts-dir artifacts --base-url "$BASE_URL" --system-target "$SYSTEM_TARGET"
-        --github-output "$GITHUB_OUTPUT"
+        python3 scripts/mcu_artifacts.py describe \
+          --artifacts-dir artifacts \
+          --base-url "$BASE_URL" \ 
+          --system-target "$SYSTEM_TARGET" \
+          --github-output "$GITHUB_OUTPUT"
 
     # The indexer wipes the destination directory on every request, so uploading
     # one target at a time would leave only whichever went up last. All of them
