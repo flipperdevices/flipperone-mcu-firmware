@@ -73,9 +73,8 @@ def read_manifests(artifacts_dir):
 
 
 def describe(args):
-    """Turn the packed manifests into the URLs and files the other jobs consume."""
+    """Turn the packed manifests into the names the other jobs consume."""
     targets = read_manifests(args.artifacts_dir)
-    base_url = args.base_url.rstrip('/') + '/'
 
     system = targets.get(args.system_target)
     if system is None:
@@ -93,18 +92,19 @@ def describe(args):
     if len(table_targets) > 1:
         print(f'note: {", ".join(table_targets)} publish the same partition table name, the last upload wins')
 
-    urls = {
-        target: {role: base_url + file.name for role, file in sorted(components.items())} for target, components in targets.items()
+    names = {
+        target: {role: file.name for role, file in sorted(components.items())} for target, components in targets.items()
     }
     files = sorted(str(file) for components in targets.values() for file in components.values())
-    for target, components in sorted(urls.items()):
+    for target, components in sorted(names.items()):
         print(f'{target}: {", ".join(components)}')
+    # Names, not URLs: GitHub drops a job output that contains a secret-masked value, and
+    # the download host is masked.
     return {
-        'base_url': base_url,
-        'targets': json.dumps(urls, separators=(',', ':')),
-        'partition_table': base_url + tables.pop(),
-        'system_firmware_url': urls[args.system_target]['firmware_uf2'],
-        'system_table_url': urls[args.system_target]['partition_table'],
+        'files': json.dumps(names, separators=(',', ':')),
+        'partition_table': tables.pop(),
+        'system_firmware': names[args.system_target]['firmware_uf2'],
+        'system_table': names[args.system_target]['partition_table'],
         'upload_files': '\n'.join(files),
     }
 
@@ -135,9 +135,8 @@ def main():
     pack_parser.add_argument('--out', type=Path, required=True)
     pack_parser.set_defaults(handler=pack)
 
-    describe_parser = commands.add_parser('describe', help='report the published URLs of every packed artifact')
+    describe_parser = commands.add_parser('describe', help='report the published names of every packed artifact')
     describe_parser.add_argument('--artifacts-dir', type=Path, required=True)
-    describe_parser.add_argument('--base-url', required=True)
     describe_parser.add_argument('--system-target', required=True)
     describe_parser.set_defaults(handler=describe)
 

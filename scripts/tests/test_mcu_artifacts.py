@@ -9,7 +9,6 @@ import pytest
 import mcu_artifacts
 
 SUFFIX = 'feat_branch-01122026-abc12345'
-BASE_URL = 'https://update.example.com/builds/flipper-one-mcu/feat_branch'
 
 BUILD_OUTPUTS = {
     'firmware': ('flipperone-mcu-firmware.bin', 'flipperone-mcu-firmware.uf2', 'flipperone-mcu-firmware.elf', 'partition_table.uf2'),
@@ -29,7 +28,7 @@ def pack_arguments(build_dir, out, variant='firmware', target='f2'):
 
 
 def describe_arguments(artifacts_dir, system_target='f2'):
-    return argparse.Namespace(artifacts_dir=artifacts_dir, base_url=BASE_URL, system_target=system_target)
+    return argparse.Namespace(artifacts_dir=artifacts_dir, system_target=system_target)
 
 
 def packed(tmp_path, target, variant):
@@ -85,26 +84,27 @@ def test_pack_rejects_an_unknown_variant(tmp_path):
         mcu_artifacts.pack(pack_arguments(tmp_path, tmp_path / 'artifacts' / 'x', variant='debug'))
 
 
-def test_describe_reports_the_system_build_urls(tmp_path):
+def test_describe_reports_the_system_build_names(tmp_path):
     packed(tmp_path, 'f2', 'firmware')
     packed(tmp_path, 'f2', 'recovery')
     packed(tmp_path, 'f1', 'firmware')
 
     outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
 
-    assert outputs['base_url'] == BASE_URL + '/'
-    assert outputs['system_firmware_url'] == f'{BASE_URL}/flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
-    assert outputs['system_table_url'] == f'{BASE_URL}/flipper-one-mcu-partition-table-{SUFFIX}.uf2'
+    assert outputs['system_firmware'] == f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
+    assert outputs['system_table'] == f'flipper-one-mcu-partition-table-{SUFFIX}.uf2'
+    # GitHub drops a job output that contains a secret-masked value, so no URL may cross.
+    assert 'http' not in json.dumps(outputs)
 
 
 def test_describe_merges_the_variants_of_one_target(tmp_path):
     packed(tmp_path, 'f2', 'firmware')
     packed(tmp_path, 'f2', 'recovery')
 
-    targets = json.loads(mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))['targets'])
+    files = json.loads(mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))['files'])
 
-    assert set(targets['f2']) == {'firmware_bin', 'firmware_elf', 'firmware_uf2', 'partition_table', 'recovery_uf2'}
-    assert targets['f2']['recovery_uf2'] == f'{BASE_URL}/flipper-one-mcu-f2-recovery-{SUFFIX}.uf2'
+    assert set(files['f2']) == {'firmware_bin', 'firmware_elf', 'firmware_uf2', 'partition_table', 'recovery_uf2'}
+    assert files['f2']['recovery_uf2'] == f'flipper-one-mcu-f2-recovery-{SUFFIX}.uf2'
 
 
 def test_describe_needs_the_system_target_to_be_packed(tmp_path):
@@ -135,7 +135,7 @@ def test_describe_keeps_one_partition_table_name(tmp_path):
 
     outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
 
-    assert outputs['partition_table'] == f'{BASE_URL}/flipper-one-mcu-partition-table-{SUFFIX}.uf2'
+    assert outputs['partition_table'] == f'flipper-one-mcu-partition-table-{SUFFIX}.uf2'
 
 
 def test_describe_reports_the_files_to_upload(tmp_path):
@@ -166,6 +166,6 @@ def test_write_outputs_appends_github_output_lines(tmp_path):
     path = tmp_path / 'output'
     path.write_text('previous=value\n')
 
-    mcu_artifacts.write_outputs({'artifact_name': 'mcu-f2-firmware', 'base_url': BASE_URL}, path)
+    mcu_artifacts.write_outputs({'artifact_name': 'mcu-f2-firmware', 'system_firmware': 'f2.uf2'}, path)
 
-    assert path.read_text() == f'previous=value\nartifact_name=mcu-f2-firmware\nbase_url={BASE_URL}\n'
+    assert path.read_text() == 'previous=value\nartifact_name=mcu-f2-firmware\nsystem_firmware=f2.uf2\n'

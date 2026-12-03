@@ -168,10 +168,14 @@ jobs:
       env:
         TARGET: ${{ matrix.target }}
         VARIANT: ${{ matrix.variant }}
-      run: >
-        python3 firmware/scripts/mcu_artifacts.py pack
-        --variant "$VARIANT" --target "$TARGET" --suffix "$SUFFIX"
-        --build-dir "$BUILD_DIR" --out artifacts --github-output "$GITHUB_OUTPUT"
+      run: |
+        python3 firmware/scripts/mcu_artifacts.py pack \
+          --variant "$VARIANT" \
+          --target "$TARGET" \
+          --suffix "$SUFFIX" \
+          --build-dir "$BUILD_DIR" \
+          --out artifacts \
+          --github-output "$GITHUB_OUTPUT"
 
     # Fixed name, so the jobs below can find it; the versioned names are in its manifest.
     - name: 'Stash artifacts for the jobs below'
@@ -188,9 +192,11 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/mcu-system-smoke.yml
+    # Names, not URLs: a job output that contains the masked download host is dropped.
     with:
-      firmware_url: ${{ needs.publish.outputs.system_firmware_url }}
-      table_url: ${{ needs.publish.outputs.system_table_url }}
+      branch: ${{ needs.firmware.outputs.branch_name }}
+      firmware_name: ${{ needs.publish.outputs.system_firmware }}
+      table_name: ${{ needs.publish.outputs.system_table }}
     secrets:
       MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
 
@@ -201,11 +207,10 @@ jobs:
     permissions:
       contents: read
     outputs:
-      base_url: ${{ steps.describe.outputs.base_url }}
-      targets: ${{ steps.describe.outputs.targets }}
+      files: ${{ steps.describe.outputs.files }}
       partition_table: ${{ steps.describe.outputs.partition_table }}
-      system_firmware_url: ${{ steps.describe.outputs.system_firmware_url }}
-      system_table_url: ${{ steps.describe.outputs.system_table_url }}
+      system_firmware: ${{ steps.describe.outputs.system_firmware }}
+      system_table: ${{ steps.describe.outputs.system_table }}
 
     steps:
     - uses: actions/checkout@v6
@@ -223,12 +228,10 @@ jobs:
     - name: 'Describe what was published'
       id: describe
       env:
-        BASE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}
         SYSTEM_TARGET: ${{ vars.FONE_MCU_SYSTEM_TARGET || 'f2' }}
-      run: >
+      run: |
         python3 scripts/mcu_artifacts.py describe \
           --artifacts-dir artifacts \
-          --base-url "$BASE_URL" \ 
           --system-target "$SYSTEM_TARGET" \
           --github-output "$GITHUB_OUTPUT"
 
@@ -262,16 +265,17 @@ jobs:
     - name: 'Compose comment'
       env:
         COMMIT_SHA: ${{ needs.firmware.outputs.commit_sha }}
+        BASE: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}
         PARTITION_TABLE: ${{ needs.publish.outputs.partition_table }}
-        TARGETS: ${{ needs.publish.outputs.targets }}
+        FILES: ${{ needs.publish.outputs.files }}
       run: |
         {
           echo "**Compiled firmware for commit \`$COMMIT_SHA\`:**"
-          echo "- [Partition table]($PARTITION_TABLE)"
-          jq -r 'to_entries[] | .key as $target
-                 | "- [🍓 \($target) UF2 file](\(.value.firmware_uf2))",
-                   (if .value.recovery_uf2 then "- [🛟 \($target) recovery UF2](\(.value.recovery_uf2))" else empty end)' \
-            <<< "$TARGETS"
+          echo "- [Partition table]($BASE/$PARTITION_TABLE)"
+          jq -r --arg base "$BASE" 'to_entries[] | .key as $target
+                 | "- [🍓 \($target) UF2 file](\($base)/\(.value.firmware_uf2))",
+                   (if .value.recovery_uf2 then "- [🛟 \($target) recovery UF2](\($base)/\(.value.recovery_uf2))" else empty end)' \
+            <<< "$FILES"
         } > comment.md
         cat comment.md
 
