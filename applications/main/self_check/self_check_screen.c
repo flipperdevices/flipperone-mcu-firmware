@@ -26,6 +26,10 @@
 #define SELF_CHECK_SCREEN_FOOTER_STEP 12
 #define SELF_CHECK_SCREEN_HARDWARE_X  132
 
+// From the animation mock
+#define SELF_CHECK_SCREEN_STEP_MS 250
+#define SELF_CHECK_SCREEN_DOTS_MS (4 * SELF_CHECK_SCREEN_STEP_MS)
+
 static const Clay_Color COLOR_LABEL = {0x69, 0x69, 0x69, 0xFF};
 
 typedef enum {
@@ -164,8 +168,10 @@ static void self_check_screen_field(Clay_ElementId id, float x, float y, const c
     }
 }
 
-void self_check_screen_layout(const SelfCheckScreen* instance, const char* title) {
+void self_check_screen_layout(const SelfCheckScreen* instance, const char* title, uint32_t elapsed_ms) {
     furi_check(instance);
+    const bool animated = elapsed_ms != SELF_CHECK_SCREEN_STATIC;
+    const size_t checks = animated ? MIN(elapsed_ms / SELF_CHECK_SCREEN_STEP_MS, (uint32_t)SelfCheckCount) : SelfCheckCount;
 
     CLAY(
         CLAY_APP_ID("Screen"),
@@ -175,9 +181,12 @@ void self_check_screen_layout(const SelfCheckScreen* instance, const char* title
         }) {
         SELF_CHECK_SCREEN_AT(CLAY_APP_ID("Title"), SELF_CHECK_SCREEN_LEFT, SELF_CHECK_SCREEN_TITLE_Y) {
             self_check_screen_text(clay_helper_string_from_chars(title), FontBig, COLOR_WHITE);
+            if(animated) {
+                self_check_screen_text(clay_helper_dots(elapsed_ms, SELF_CHECK_SCREEN_DOTS_MS), FontBig, COLOR_WHITE);
+            }
         }
 
-        for(size_t i = 0; i < SelfCheckCount; i++) {
+        for(size_t i = 0; i < checks; i++) {
             SELF_CHECK_SCREEN_AT(CLAY_IDI(TAG "Check", i), SELF_CHECK_SCREEN_LEFT, SELF_CHECK_SCREEN_CHECKS_Y + i * SELF_CHECK_SCREEN_CHECKS_STEP) {
                 self_check_screen_text(clay_helper_string_from(instance->checks[i]), FontBody, COLOR_WHITE);
             }

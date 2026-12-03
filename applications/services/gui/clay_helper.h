@@ -1,3 +1,4 @@
+/** @file Helpers for laying out Clay elements: strings, fixed-size images, animated dots. */
 #pragma once
 #include <furi/core/string.h>
 #include "clay.h"
@@ -29,6 +30,10 @@ Clay_String clay_helper_string_from(FuriString* furi_string);
  * @return Clay_String
  */
 Clay_String clay_helper_string_from_chars(const char* chars);
+
+/** The dots after a "Starting" text, elapsed_ms into their animation: none to
+ * three, one more every quarter of period_ms (at least 4 ms). The string is static. */
+Clay_String clay_helper_dots(uint32_t elapsed_ms, uint32_t period_ms);
 
 /**
  * @brief Place an image in the CLAY layout with a fixed size based on the image dimensions.

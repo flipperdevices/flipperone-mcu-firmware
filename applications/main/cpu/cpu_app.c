@@ -44,7 +44,7 @@ typedef struct {
     const Image* frame;
     Image host_frame;
     const SelfCheckScreen* self_check;
-    uint32_t starting_linux_tick; // when its animation started
+    uint32_t screen_tick; // when our screen showed: its animation's start
 } CpuAppModel;
 
 typedef enum {
@@ -137,10 +137,10 @@ static bool cpu_app_layout(void* _model) {
             }) {
             switch(__atomic_load_n(&model->screen, __ATOMIC_ACQUIRE)) {
             case CpuAppScreenSelfCheck:
-                self_check_screen_layout(model->self_check, "Starting CPU...");
+                self_check_screen_layout(model->self_check, "Starting CPU", furi_get_tick() - model->screen_tick);
                 break;
             case CpuAppScreenStartingLinux:
-                starting_linux_layout(furi_get_tick() - model->starting_linux_tick);
+                starting_linux_layout(furi_get_tick() - model->screen_tick);
                 break;
             case CpuAppScreenMaskrom:
                 cpu_app_maskrom_layout();
@@ -179,7 +179,7 @@ static bool cpu_app_model_init(CpuAppModel* model, void* context) {
 static bool cpu_app_model_own_screen(CpuAppModel* model, void* context) {
     const CpuAppScreen screen = (CpuAppScreen)(uintptr_t)context;
     if(model->screen == screen) return false;
-    model->starting_linux_tick = furi_get_tick();
+    model->screen_tick = furi_get_tick();
     // After the tick: the layout reads the screen first
     __atomic_store_n(&model->screen, screen, __ATOMIC_RELEASE);
     return true;
@@ -187,7 +187,7 @@ static bool cpu_app_model_own_screen(CpuAppModel* model, void* context) {
 
 static bool cpu_app_model_animate(CpuAppModel* model, void* context) {
     UNUSED(context);
-    return model->screen == CpuAppScreenStartingLinux;
+    return model->screen == CpuAppScreenSelfCheck || model->screen == CpuAppScreenStartingLinux;
 }
 
 // Swap one placeholder for another, never a frame from the host.
@@ -247,7 +247,9 @@ static void cpu_app_show_own_screen(CpuApp* instance, CpuAppScreen screen) {
     instance->own_screen = true;
     instance->black_frame = NULL;
     furi_event_loop_timer_stop(instance->own_screen_timer);
-    if(screen == CpuAppScreenStartingLinux) {
+    if(screen == CpuAppScreenSelfCheck) {
+        furi_event_loop_timer_start(instance->animation_timer, SELF_CHECK_SCREEN_FRAME_MS);
+    } else if(screen == CpuAppScreenStartingLinux) {
         furi_event_loop_timer_start(instance->animation_timer, STARTING_LINUX_FRAME_MS);
     } else {
         furi_event_loop_timer_stop(instance->animation_timer);
