@@ -44,4 +44,6 @@ jobs:
           FONE_SYSTEM_TESTS_REF: ${{ vars.FONE_SYSTEM_TESTS_REF || 'main' }}
           FONE_MCU_LINUX_BUILD: ${{ vars.FONE_MCU_LINUX_BUILD }}
           FONE_MCU_LINUX_CHANNEL: ${{ vars.FONE_MCU_LINUX_CHANNEL || 'nightly' }}
+        # exec, so a cancelled job's SIGTERM reaches the script's handler and cancels the
+        # remote run.
         run: exec python3 scripts/system_smoke.py

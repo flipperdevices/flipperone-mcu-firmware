@@ -12,11 +12,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Declaring 'permissions' drops every unlisted scope to 'none', so list everything
-# the workflow needs:
-# - contents: write — 'softprops/action-gh-release' creates releases and uploads assets
-# - issues/pull-requests: write — 'peter-evans/create-or-update-comment' posts the
-#   firmware link comment on PRs (PR comments go through the issues API)
+# Declaring 'permissions' drops every unlisted scope to 'none': 'contents: write' for the
+# release, 'issues' and 'pull-requests' for the PR comment (posted through the issues API).
 permissions:
   contents: write
   issues: write
@@ -66,7 +63,6 @@ jobs:
     outputs:
       branch_name: ${{ steps.names.outputs.branch_name }}
       commit_sha: ${{ steps.names.outputs.commit_sha }}
-      suffix: ${{ steps.names.outputs.suffix }}
 
     steps:
     - name: Clean workspace
@@ -168,6 +164,7 @@ jobs:
       env:
         TARGET: ${{ matrix.target }}
         VARIANT: ${{ matrix.variant }}
+        SUFFIX: ${{ steps.names.outputs.suffix }}
       run: |
         python3 firmware/scripts/mcu_artifacts.py pack \
           --variant "$VARIANT" \
@@ -235,9 +232,7 @@ jobs:
           --system-target "$SYSTEM_TARGET" \
           --github-output "$GITHUB_OUTPUT"
 
-    # The indexer wipes the destination directory on every request, so uploading
-    # one target at a time would leave only whichever went up last. All of them
-    # have to go in a single call.
+    # The indexer wipes the destination on every request, so every file goes in one call.
     - name: 'Upload artifacts to update server'
       shell: bash
       env:
@@ -253,8 +248,7 @@ jobs:
             "${ARGS[@]}" \
             "${{ secrets.INDEXER_URL }}"/flipper-one-mcu/uploadfiles
 
-  # Posting from inside the matrix would have every target fight over the same
-  # comment, so publish reports the links once and this job posts them.
+  # A job of its own: the matrix would have every target rewriting one comment.
   comment:
     runs-on: ubuntu-latest
     needs: [firmware, publish]
@@ -296,25 +290,27 @@ jobs:
         edit-mode: replace
 
   release:
-    # Needs nothing beyond the workflow's 'contents: write': action-gh-release uses the
-    # built-in GITHUB_TOKEN, so there is no release secret to look for.
+    # action-gh-release uses the built-in GITHUB_TOKEN: there is no release secret.
     runs-on: ubuntu-latest
     needs: firmware
     if: startsWith(github.ref, 'refs/tags/')
 
     steps:
+    # Merged: every target publishes the partition table under one name, and a release
+    # cannot hold two assets with the same name.
     - name: 'Collect artifacts from every target'
       uses: actions/download-artifact@v4
       with:
         pattern: mcu-*
         path: artifacts
+        merge-multiple: true
 
     - name: 'Create GitHub Release'
       uses: softprops/action-gh-release@v3
       with:
         files: |
-          artifacts/*/*.uf2
-          artifacts/*/*.elf
+          artifacts/*.uf2
+          artifacts/*.elf
         generate_release_notes: true
         fail_on_unmatched_files: true
 

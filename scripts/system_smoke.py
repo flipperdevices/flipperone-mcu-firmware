@@ -75,7 +75,8 @@ def build_test_request():
         'pr_number': pull_request['number'],
         'firmware_commit': pull_request['head']['sha'],
         'source_sha': os.environ['GITHUB_SHA'],
-        # Built by this run's publish job, which owns the layout.
+        # Names reported by this run's publish job; mcu-system-smoke.yml prefixes the
+        # download root.
         'uf2_url': required_env('MCU_FIRMWARE_URL'),
         'table_url': required_env('MCU_TABLE_URL'),
         # Without a pinned build the stand keeps the Linux it already has.

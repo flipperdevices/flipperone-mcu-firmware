@@ -51,7 +51,7 @@ When reviewing a pull request:
 ## Review Environment
 
 - The review runtime has the full source tree with submodules populated. Read surrounding code, headers and sibling modules before commenting.
-- There is no compiler toolchain, no SDK, no build and no device attached. The build workflow compiles every target in its matrix; the on-device test job runs on self-hosted hardware and covers a single board; the memory report covers a single board. Which board each of them covers changes over time, so do not assert coverage from memory.
+- There is no compiler toolchain, no SDK, no build and no device attached. The build workflow compiles every target in its matrix; the on-device tests run in `flipperdevices/flipperone-system-testing`, dispatched by `mcu-system-smoke.yml` for the single board named by `vars.FONE_MCU_SYSTEM_TARGET`; the memory report covers a single board. Which board each of them covers changes over time, so do not assert coverage from memory.
 - Never state that a change compiles, links, lints cleanly or passes tests. If that matters for the finding, say which CI check to look at instead.
 - Do not try to install toolchains, fetch the SDK or run builds. Report code-level findings only.
 

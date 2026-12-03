@@ -58,8 +58,9 @@ python3 scripts/testops.py unit-tests
 ```
 
 Both require a leased stand (`FO_LEASE` / `/run/fo/lease.json`), which exists only on the
-self-hosted `fone-lab` runners. Which board CI covers is defined in the workflows — do not
-assume every target has hardware coverage.
+self-hosted runners of `flipperdevices/flipperone-system-testing`. CI dispatches its
+`pr-mcu-smoke.yml` from `.github/workflows/mcu-system-smoke.yml`, for the one board named
+by `vars.FONE_MCU_SYSTEM_TARGET` — do not assume every target has hardware coverage.
 
 The agent tools, the `scripts/flipperone` library under them and the flat CI helpers have host
 unit tests, with no device and no firmware build:

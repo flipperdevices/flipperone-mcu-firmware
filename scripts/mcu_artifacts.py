@@ -3,8 +3,8 @@
 
 The only owner of the published file names: a matrix job runs `pack` to move its build
 outputs into its artifact and record them in a manifest, and `publish` runs `describe` to
-turn those manifests into the URLs every other job consumes. The artifact name is fixed;
-the suffix inside the published names identifies the revision.
+report the names the other jobs join into URLs. The artifact name is fixed; the suffix
+inside the published names identifies the revision.
 """
 
 import argparse
