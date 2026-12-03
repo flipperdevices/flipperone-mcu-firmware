@@ -5,6 +5,10 @@
 
 #define TAG "Bq28z620"
 
+#define BQ28Z620_MAC_DATA_MAX       32
+#define BQ28Z620_MAC_WRITE_ATTEMPTS 1
+#define BQ28Z620_MAC_DELAY_MS       2
+
 #ifdef BQ28Z620_DEBUG_ENABLE
 #define BQ28Z620_DEBUG(...) FURI_LOG_D(__VA_ARGS__)
 #else
@@ -17,13 +21,13 @@ struct Bq28z620 {
     void* context;
 };
 
-static Bq28z620Status bq28z620_check_status(int stataus) {
+static Bq28z620Status bq28z620_check_status(int status) {
     Bq28z620Status ret = Bq28z620StatusUnknown;
-    if(stataus >= PICO_OK) {
+    if(status >= PICO_OK) {
         ret = Bq28z620StatusOk;
-    } else if(stataus == PICO_ERROR_GENERIC) {
+    } else if(status == PICO_ERROR_GENERIC) {
         ret = Bq28z620StatusError;
-    } else if(stataus == PICO_ERROR_TIMEOUT) {
+    } else if(status == PICO_ERROR_TIMEOUT) {
         ret = Bq28z620StatusTimeout;
     } else {
         ret = Bq28z620StatusUnknown;
@@ -55,6 +59,66 @@ static Bq28z620Status bq28z620_std_cmd(Bq28z620* instance, Bq28z620StdCmd std_cm
     }
 
     return bq28z620_check_status(ret);
+}
+
+static Bq28z620Status bq28z620_mac_read(Bq28z620* instance, Bq28z620SubCmd subcmd, uint8_t* data, size_t size) {
+    furi_check(instance);
+    furi_check(data);
+    furi_check(size <= BQ28Z620_MAC_DATA_MAX);
+
+    const uint8_t tx[] = {Bq28z620StdCmdMACSubcmd, subcmd & 0xFF, (subcmd >> 8) & 0xFF};
+    const uint8_t rx_cmd = Bq28z620StdCmdMACSubcmd;
+    uint8_t rx[2 + BQ28Z620_MAC_DATA_MAX + 2] = {0};
+
+    furi_hal_i2c_acquire(instance->i2c_handle);
+    // The gauge NACKs the first write while it wakes up: retry it
+    int ret = PICO_ERROR_GENERIC;
+    for(size_t attempt = 0; attempt < BQ28Z620_MAC_WRITE_ATTEMPTS && ret < PICO_OK; attempt++) {
+        if(attempt) {
+            furi_delay_ms(BQ28Z620_MAC_DELAY_MS);
+        }
+        ret = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, tx, sizeof(tx), FURI_HAL_I2C_TIMEOUT_US);
+    }
+    int ret_rx = PICO_OK;
+    if(ret >= PICO_OK) {
+        // Give the gauge time to fill MACData
+        furi_delay_ms(BQ28Z620_MAC_DELAY_MS);
+        ret = ret_rx = furi_hal_i2c_master_trx_blocking(instance->i2c_handle, instance->address, &rx_cmd, 1, rx, sizeof(rx), FURI_HAL_I2C_TIMEOUT_US);
+    }
+    furi_hal_i2c_release(instance->i2c_handle);
+
+    Bq28z620Status status = bq28z620_check_status(ret);
+    do {
+        if(status != Bq28z620StatusOk) {
+            FURI_LOG_E(TAG, "Failed to run MAC subcmd 0x%04X: %s %d", subcmd, ret_rx == PICO_OK ? "write" : "read", ret);
+            break;
+        }
+
+        const uint16_t echo = rx[0] | (rx[1] << 8);
+        const uint8_t sum = rx[2 + BQ28Z620_MAC_DATA_MAX];
+        const uint8_t len = rx[2 + BQ28Z620_MAC_DATA_MAX + 1];
+        if(echo != subcmd || len < 4 || (size_t)(len - 4) < size || len - 4 > BQ28Z620_MAC_DATA_MAX) {
+            FURI_LOG_E(TAG, "MAC subcmd 0x%04X: bad response, echo 0x%04X, len %u", subcmd, echo, len);
+            status = Bq28z620StatusError;
+            break;
+        }
+
+        // Checksum covers the subcommand echo and the data the gauge reports
+        uint8_t calc = 0;
+        for(size_t i = 0; i < (size_t)(len - 2); i++) {
+            calc += rx[i];
+        }
+        calc = ~calc;
+        if(calc != sum) {
+            FURI_LOG_E(TAG, "MAC subcmd 0x%04X: checksum 0x%02X, expected 0x%02X", subcmd, sum, calc);
+            status = Bq28z620StatusError;
+            break;
+        }
+
+        memcpy(data, &rx[2], size);
+    } while(false);
+
+    return status;
 }
 
 Bq28z620* bq28z620_init(const FuriHalI2cBusHandle* i2c_handle, uint8_t address) {
@@ -487,6 +551,18 @@ Bq28z620Status bq28z620_get_design_capacity(Bq28z620* instance, uint16_t* design
         BQ28Z620_DEBUG(TAG, "Raw DesignCapacity reg: %u, Design capacity: %u mAh", design_capacity_reg.design_capacity, *design_capacity);
     } else {
         FURI_LOG_E(TAG, "Failed to get design capacity");
+    }
+
+    return status;
+}
+
+Bq28z620Status bq28z620_get_manufacturer_info(Bq28z620* instance, Bq28z620MacSubcmdManufacturerInfoRegBits* manufacturer_info) {
+    furi_check(instance);
+    furi_check(manufacturer_info);
+
+    Bq28z620Status status = bq28z620_mac_read(instance, Bq28z620MacSubcmdManufacturerData, manufacturer_info->data, sizeof(manufacturer_info->data));
+    if(status != Bq28z620StatusOk) {
+        FURI_LOG_E(TAG, "Failed to get manufacturer info");
     }
 
     return status;
