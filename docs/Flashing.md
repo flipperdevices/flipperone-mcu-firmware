@@ -11,7 +11,11 @@ Entering firmware update mode on the device differs from a bare board. Follow th
 1. Hold **BOOTSEL** while connecting USB. A drive named `RP2350` appears.
 2. Copy the `.uf2` onto it. The board reboots into the new firmware.
 
-Not `picotool load -x`: without `-o` it reboots into a flash update of no slot, so the bootrom skips the new try-before-you-buy image ([Slots](#slots)).
+Or with picotool, which comes with the toolchain:
+
+```shell
+picotool load -x build/f2-release/flipperone-mcu-firmware.uf2
+```
 
 ## Over SWD
 
@@ -25,7 +29,7 @@ python3 scripts/flash.py --slot b --build-dir build/f1-release --no-partition-ta
 - It writes the partition table and the slot, verifies both and starts the firmware. The VSCode **Flash** task runs it ([VSCode.md](VSCode.md#build-flash-and-debug)).
 - If the other slot holds an image the bootrom would boot instead (a higher version, or slot A with the same version), it erases that slot's header first.
 - It boots the new try-before-you-buy image once as an update and waits until the image is accepted, then checks that the slot is the active one.
-- The agent tools flash too, with more checks: [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#firmware-slots-and-swd).
+- picotool's `-x` does the same over USB. The agent tools flash too, with more checks: [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#firmware-slots-and-swd).
 
 ## Slots
 
