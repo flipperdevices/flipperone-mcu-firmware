@@ -9,7 +9,7 @@ OTP is write-once. A written block cannot be changed, only read.
 The RP2350 OTP is 4096 rows of 24 bits, in 64 pages of 64 rows.
 
 | Rows | Pages | What |
-|---|---|---|
+| --- | --- | --- |
 | `0x000..0x03F` | 0 | Factory: chip id, random id, calibration |
 | `0x040..0x07F` | 1 | Boot configuration the bootrom reads. Ours in it: `BOOTSEL_LED_CFG` (`0x056`), `BOOT_FLAGS0.ENABLE_BOOTSEL_LED`, `USB_BOOT_FLAGS` (`0x059..0x05B`), `USB_WHITE_LABEL_ADDR` (`0x05C`) |
 | `0x080..0x0BF` | 2 | Boot keys |
@@ -27,7 +27,7 @@ Pages are locked whole: once a block is written, the rest of its pages is read o
 Every block is a run of ECC rows, 16 data bits each, little endian. It starts with a header and ends with a CRC:
 
 | Field | Type | |
-|---|---|---|
+| --- | --- | --- |
 | `magic` | u32 | `0x544F3146`, "F1OT" |
 | `index` | u16 | 1, 2 or 3 |
 | `version` | u16 | Layout version of this block, 1 for all three |
@@ -40,7 +40,7 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 ### Block 1, the board (34 bytes)
 
 | Field | Type | |
-|---|---|---|
+| --- | --- | --- |
 | `hw_version` | u16 | |
 | `target` | u16 | `FW_TARGET` number: `f2` is 2 |
 | `body` | u16 | |
@@ -50,7 +50,7 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 ### Block 2, the device (160 bytes)
 
 | Field | Type | |
-|---|---|---|
+| --- | --- | --- |
 | `mac` | u8[8][6] | eth0, eth1, usb, wifi 2.4 GHz station, wifi 5 GHz station, wifi 2.4 GHz AP, wifi 5 GHz AP, bt |
 | `name` | char[32] | NUL terminated |
 | `model` | char[32] | NUL terminated |
@@ -64,7 +64,7 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 ### Block 3, the signatures (214 bytes)
 
 | Field | Type | |
-|---|---|---|
+| --- | --- | --- |
 | `key_id` | u16 | Key in `targets/f1/furi_hal/furi_hal_otp_keys.h` |
 | `curve` | u16 | 1: ECDSA P-256 with SHA-256 |
 | `public_key` | u8[64] | X ‖ Y. Must equal the firmware's key `key_id` |

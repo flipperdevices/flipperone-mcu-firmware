@@ -27,7 +27,6 @@ When reviewing a pull request:
 
 **Safety**
 - Memory: leaks, use-after-free, buffer overflows, missing `free`/`close` on all exit paths.
-- The system allocator (`malloc`) never returns `NULL` — on allocation failure it crashes the system. Do not flag missing `NULL` checks after `malloc`/`calloc`/`realloc` as issues, and treat code that adds such checks as dead/misleading.
 - Resources: file handles, mutexes, record handles always released on all paths?
 - Input validation: external data (network, files, user input) validated before use?
 - Error handling: all error returns checked? Partial success states handled correctly?
@@ -57,8 +56,10 @@ When reviewing a pull request:
 
 ## Repository References
 
-- `AGENTS.md` - architecture overview, module layout, build and test commands. Trust it over any path quoted elsewhere.
-- `docs/TARGETS.md` - board descriptor API, inheritance, and the rules for that directory.
+- `docs/Architecture.md` - the source layout; `docs/Building.md` and `docs/Testing.md` - build and test commands. Trust them over any path quoted elsewhere.
+- `AGENTS.md` - orientation and rules for AI agents.
+- `docs/Targets.md` - board descriptor API, inheritance, and the rules for that directory.
+- `docs/README.md` - index of the developer documentation (building, flashing, debugging, testing).
 - `CONTRIBUTING.md` - contribution process and the AI-assisted development policy.
 - `.clang-format` - formatting rules; do not restate them in a review.
 - `.github/instructions/*.instructions.md` - path-scoped rules that refine this file for a given area of the tree.

@@ -1,11 +1,11 @@
 # Backlight
 
-The backlight registers of the I2C intercom: display brightness, the inactivity timeout, and the control word that wakes the backlight or keeps it on.
+The backlight registers of the I²C intercom: display brightness, the inactivity timeout, and the control word that wakes the backlight or keeps it on.
 
 ## Map
 
 | Address | Register | Access | After reset |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `0x0350` | Backlight level, `0..255` | R/W | From flash, `26` (10%) if never written |
 | `0x0352` | Backlight timeout, in 100 ms units | R/W | From flash, `100` (10 s) if never written |
 | `0x0354` | Backlight control | R/W | `0` |
@@ -31,7 +31,7 @@ The firmware also restarts the timer on its own input events: any key press or t
 ## Control
 
 | Bit | Name | Effect |
-|---|---|---|
+| --- | --- | --- |
 | `0` | Override | Keep the backlight on and ignore the timeout. Setting it turns the backlight on |
 | `1` | Ping | Wake the backlight: turn it on at the stored level and restart the timeout |
 
