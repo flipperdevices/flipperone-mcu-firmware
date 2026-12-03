@@ -38,6 +38,7 @@
 typedef struct {
     View* view;
     GuiViewPriority priority;
+    FuriThread* owner;
 } ViewHandle;
 
 ARRAY_DEF(ViewHandleArray, ViewHandle, M_POD_OPLIST);
@@ -86,6 +87,9 @@ struct Gui {
     // frame path. Think about a generalized approach (e.g. an overlay/layer
     // abstraction) instead of special-casing the menu.
     PopupMenu* menu;
+
+    FuriPubSub* frame_base_pubsub;
+    GuiFrameBase last_frame_base;
 };
 
 static int gui_view_compare(const ViewHandle* a, const ViewHandle* b) {
@@ -154,6 +158,22 @@ static void gui_input_events_glue(const void* value, void* ctx) {
     furi_assert(value);
     furi_assert(ctx);
     furi_message_queue_put(ctx, value, FuriWaitForever);
+}
+
+// Not gui_view_find_opaque_from_top(): it returns the bottom view once it reaches the root
+// layer, enabled or not. All zero with no enabled opaque view.
+static GuiFrameBase gui_frame_base(Gui* gui) {
+    GuiFrameBase base = {0};
+    ViewHandleArray_it_t it;
+    for(ViewHandleArray_it_last(it, gui->views); !ViewHandleArray_end_p(it); ViewHandleArray_previous(it)) {
+        const ViewHandle* handle = ViewHandleArray_cref(it);
+        if(view_is_enabled(handle->view) && !view_is_transparent(handle->view)) {
+            base.view = handle->view;
+            base.owner = handle->owner;
+            break;
+        }
+    }
+    return base;
 }
 
 static void gui_redraw(Gui* gui) {
@@ -260,7 +280,16 @@ static void gui_redraw(Gui* gui) {
         }
     furi_mutex_release(gui->callback_mutex);
 
+    const GuiFrameBase base = gui_frame_base(gui);
+    const bool base_changed = base.view != gui->last_frame_base.view || base.owner != gui->last_frame_base.owner;
+    gui->last_frame_base = base;
+
     gui_unlock(gui);
+
+    // Unlocked: a subscriber may call into the GUI
+    if(base_changed) {
+        furi_pubsub_publish(gui->frame_base_pubsub, (void*)&base);
+    }
 }
 
 static void gui_input_touch(Gui* gui, InputTouchEvent* input_event) {
@@ -365,7 +394,7 @@ void gui_add_view(Gui* gui, View* view, GuiViewPriority priority) {
     }
 
     // Add view port and link with gui
-    ViewHandle handle = {.view = view, .priority = priority};
+    ViewHandle handle = {.view = view, .priority = priority, .owner = furi_thread_get_current()};
     ViewHandleArray_push_back(gui->views, handle);
     view_gui_set(view, gui);
 
@@ -507,6 +536,8 @@ static Gui* gui_alloc(void) {
     Clay_Initialize(arena, (Clay_Dimensions){JD9853_WIDTH, JD9853_HEIGHT}, (Clay_ErrorHandler){gui_handle_clay_errors, gui});
     Clay_SetMeasureTextFunction(clay_render_measure_text, NULL);
 
+    gui->frame_base_pubsub = furi_pubsub_alloc();
+
     //Gui callback initialization
     gui->callback_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     GuiCallbackArray_init(gui->gui_callbacks_pair);
@@ -531,6 +562,11 @@ int32_t gui_srv(void* p) {
     furi_event_loop_run(gui->event_loop);
 
     return 0;
+}
+
+FuriPubSub* gui_get_frame_base_pubsub(Gui* gui) {
+    furi_check(gui);
+    return gui->frame_base_pubsub;
 }
 
 size_t gui_get_width(Gui* gui) {

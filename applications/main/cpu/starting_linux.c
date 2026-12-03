@@ -22,7 +22,6 @@
 #define STARTING_LINUX_INSIDE_START 1
 #define STARTING_LINUX_INSIDE_END   97
 #define STARTING_LINUX_RUN_MS       1000
-#define STARTING_LINUX_DOT_MS       (STARTING_LINUX_RUN_MS / 4)
 
 // Kept at zero width too: a missing row would move the ones below it up
 static void starting_linux_rect(Clay_ElementId id, int32_t width, int32_t height) {
@@ -93,22 +92,16 @@ void starting_linux_layout(uint32_t elapsed_ms) {
             }
         }
 
-        // No dots to three, one more every quarter of the thumb's run
-        static const Clay_String texts[] = {
-            CLAY_STRING_CONST("Starting Linux"),
-            CLAY_STRING_CONST("Starting Linux."),
-            CLAY_STRING_CONST("Starting Linux.."),
-            CLAY_STRING_CONST("Starting Linux..."),
-        };
+        // The dots keep pace with the thumb
         CLAY(
             CLAY_APP_ID("Text"),
             {.layout = {
                  .sizing = {.width = CLAY_SIZING_FIXED(STARTING_LINUX_TEXT_WIDTH)},
                  .padding = {.top = STARTING_LINUX_TEXT_Y},
              }}) {
-            CLAY_TEXT(
-                texts[(elapsed_ms % STARTING_LINUX_RUN_MS) / STARTING_LINUX_DOT_MS],
-                CLAY_TEXT_CONFIG({.fontId = FontBig, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+            Clay_TextElementConfig* text = CLAY_TEXT_CONFIG({.fontId = FontBig, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE});
+            CLAY_TEXT(CLAY_STRING("Starting Linux"), text);
+            CLAY_TEXT(clay_helper_dots(elapsed_ms, STARTING_LINUX_RUN_MS), text);
         }
     }
 }

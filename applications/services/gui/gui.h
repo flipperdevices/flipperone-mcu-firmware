@@ -4,6 +4,7 @@
  */
 
 #pragma once
+#include <furi.h>
 #include <input/input.h>
 #include <input_touch/input_touch.h>
 #include "view.h"
@@ -49,6 +50,18 @@ void gui_remove_framebuffer_callback(Gui* gui, GuiFramebufferCallback callback, 
  * not call back into the GUI.
  */
 void gui_read_framebuffer(Gui* gui, GuiFramebufferCallback callback, void* context);
+
+/** The topmost enabled opaque view of a drawn frame; the views above it are drawn over it */
+typedef struct {
+    const View* view;
+    FuriThread* owner; /**< The thread that added the view */
+} GuiFrameBase;
+
+/**
+ * Publishes GuiFrameBase once a frame on a new base is on the display. Subscribers run in
+ * the GUI thread, unlocked; the message is valid only during the call.
+ */
+FuriPubSub* gui_get_frame_base_pubsub(Gui* gui);
 
 size_t gui_get_width(Gui* gui);
 size_t gui_get_height(Gui* gui);

@@ -24,8 +24,8 @@ static void power_menu_item_selected(size_t item_id, void* context) {
         FURI_LOG_I(TAG, "Exit");
         desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, desktop);
     } else if(item_id == PowerMenuItemStartCpu) {
+        // The desktop closes the menu once the app is on screen
         desktop_send_scene_event(desktop, DesktopSceneEventTypeStartCpuApp, desktop);
-        desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, desktop);
     } else if(item_id == PowerMenuItemPowerOff) {
         Power* power = furi_record_open(RECORD_POWER);
         power_off(power);
