@@ -112,3 +112,17 @@ def test_main_reports_the_failure_in_the_summary(tmp_path, monkeypatch):
 
     assert system_smoke.main() == 1
     assert 'MCU tests failed: MCU tests did not pass' in summary.read_text()
+
+
+def test_summary_without_the_variable_only_prints(monkeypatch, capsys):
+    monkeypatch.delenv('GITHUB_STEP_SUMMARY', raising=False)
+
+    system_smoke.write_summary('MCU tests failed: no stand')
+
+    assert capsys.readouterr().out == 'MCU tests failed: no stand\n'
+
+
+def test_cancel_survives_a_missing_setting(monkeypatch):
+    monkeypatch.delenv('FONE_SYSTEM_TESTS_REPOSITORY', raising=False)
+
+    system_smoke.cancel_remote_run(1)

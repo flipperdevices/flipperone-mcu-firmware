@@ -2,18 +2,18 @@
 
 ## On-device unit tests
 
-The firmware's unit tests (`applications/debug/unit_test_app`) run on a real device only, driven over its console. CI sends them to a self-hosted stand of `flipperdevices/flipperone-system-testing`, for the board in `vars.FONE_MCU_SYSTEM_TARGET`, from [build.yml](../.github/workflows/build.yml):
+The firmware's unit tests (`applications/debug/unit_test_app`) run on a real device only, driven over its console. CI does not drive them from this repository: it asks a stand in `flipperdevices/flipperone-system-testing` to run them, as [The CI stand](#the-ci-stand) describes.
+
+On your own device, run `unit_tests` in the MCU console. A leased stand (they exist only on the system tests' runners) can be driven from here, with `scripts/testops.py`:
 
 ```shell
-python3 scripts/testops.py sanity --commit <sha> --target f2   # the running build is <sha>
-python3 scripts/testops.py unit-tests                          # runs the unit_tests command
+python3 scripts/testops.py sanity --commit <sha> --target <target>   # the running build is <sha>
+python3 scripts/testops.py unit-tests                                # runs the unit_tests command
 ```
-
-Both need a leased stand (`FO_LEASE` or `/run/fo/lease.json`), which exists only on the runners of `flipperdevices/flipperone-system-testing`. On your own device, run `unit_tests` in the MCU console instead.
 
 - Register every test in the suite's list; a test missing from it never runs.
 - The run fails when the heap leaked, so each test frees what it allocates.
-- `testops.py` matches the command's prompt and status line. Changing the command's name or output breaks CI unless the script changes with it.
+- `testops.py` matches the command's prompt and status line: renaming the command or changing its output breaks the script until it changes too.
 
 ### The CI stand
 
@@ -32,6 +32,8 @@ Both need a leased stand (`FO_LEASE` or `/run/fo/lease.json`), which exists only
 | `MCU_PR_TEST_TOKEN` | secret | Dispatches the run and reads it back |
 
 Without them the required `build` check fails on every pull request, because the smoke job cannot dispatch.
+
+Because the stand downloads the build from the update server, that server gates the check as well: an upload the indexer rejects, or a download that is not served yet, fails the pull request for a reason outside it. The published name carries the commit, so the stand never tests a stale file silently.
 
 ## Host tests
 

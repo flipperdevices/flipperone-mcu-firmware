@@ -58,8 +58,10 @@ def system_tests_api(path, body=None, *, timeout=30):
 
 def write_summary(text):
     print(text, flush=True)
-    with Path(required_env('GITHUB_STEP_SUMMARY')).open('a') as stream:
-        stream.write(text + '\n\n')
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        with Path(summary).open('a') as stream:
+            stream.write(text + '\n\n')
 
 
 def build_test_request():
@@ -117,7 +119,7 @@ def wait_for_remote_run(run_id):
 def cancel_remote_run(run_id):
     try:
         system_tests_api(f'/actions/runs/{run_id}/cancel', {}, timeout=2)
-    except OSError:
+    except (OSError, ValueError):
         write_summary('Remote cancellation could not be confirmed; the system job has its own timeout.')
 
 

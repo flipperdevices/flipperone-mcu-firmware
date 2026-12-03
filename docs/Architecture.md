@@ -27,7 +27,7 @@ They are connected by SPI, I²C and UART, plus GPIO lines for BOOT_0, BOOT_1 and
 | `assets/` | Images, fonts and protobuf definitions (the `assets/proto` submodule), and their generators |
 | `docs/` | This documentation, one file per topic: [README.md](README.md) |
 | `debug/` | The OpenOCD board config: [Debugging.md](Debugging.md) |
-| `scripts/` | `toolchain/` (`fbtenv` and the pin), `flipperone/` (the device library under the agent tools and the scripts), `flash.py` (SWD flashing), `screen_stream.py` (screen and input in a window), `updater.py` (update over I²C), `otp.py` (OTP blocks), `testops.py` (on-device test runner), `get_env.py` and `ci_presets.py` (CI), `mcu_artifacts.py` (the published file names), `partition_table_update.py` |
+| `scripts/` | `toolchain/` (`fbtenv` and the pin), `flipperone/` (the device library under the agent tools and the scripts), `flash.py` (SWD flashing), `screen_stream.py` (screen and input in a window), `updater.py` (update over I²C), `otp.py` (OTP blocks), `testops.py` (on-device test runner), `get_env.py` and `ci_presets.py` (CI), `mcu_artifacts.py` (the published file names), `system_smoke.py` (dispatch to the system tests), `partition_table_update.py` |
 | `toolchain.json` | The pinned toolchain release: [Building.md](Building.md#toolchain) |
 
 Writing services and apps: [Applications.md](Applications.md).

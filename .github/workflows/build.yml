@@ -236,16 +236,18 @@ jobs:
       shell: bash
       env:
         UPLOAD_FILES: ${{ steps.describe.outputs.upload_files }}
+        INDEXER_TOKEN: ${{ secrets.INDEXER_TOKEN }}
+        INDEXER_URL: ${{ secrets.INDEXER_URL }}
       run: |
         mapfile -t FILES <<< "$UPLOAD_FILES"
         echo "Publishing ${#FILES[@]} files"
         printf '  %s\n' "${FILES[@]}"
         ARGS=()
         for FILE in "${FILES[@]}"; do ARGS+=(-F "files=@$FILE"); done
-        curl --fail -L -H "Token: ${{ secrets.INDEXER_TOKEN }}" \
+        curl --fail -L -H "Token: $INDEXER_TOKEN" \
             -F "branch=${{ needs.firmware.outputs.branch_name }}" \
             "${ARGS[@]}" \
-            "${{ secrets.INDEXER_URL }}"/flipper-one-mcu/uploadfiles
+            "$INDEXER_URL"/flipper-one-mcu/uploadfiles
 
   # A job of its own: the matrix would have every target rewriting one comment.
   comment:
