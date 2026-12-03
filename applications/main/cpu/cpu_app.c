@@ -34,6 +34,7 @@ typedef enum {
     CpuAppScreenSelfCheck,
     CpuAppScreenStartingLinux,
     CpuAppScreenMaskrom,
+    CpuAppScreenCount,
 } CpuAppScreen;
 
 /* The model is lock free and Clay keeps the image pointer from layout until
@@ -44,7 +45,9 @@ typedef struct {
     const Image* frame;
     Image host_frame;
     const SelfCheckScreen* self_check;
-    uint32_t starting_linux_tick; // when its animation started
+    // When each screen showed, its animation's start: one per screen, so a
+    // switch moves only the start of the screen it switches to
+    uint32_t screen_ticks[CpuAppScreenCount];
 } CpuAppModel;
 
 typedef enum {
@@ -135,12 +138,14 @@ static bool cpu_app_layout(void* _model) {
                         .childAlignment = {.y = CLAY_ALIGN_Y_CENTER, .x = CLAY_ALIGN_X_CENTER},
                     },
             }) {
-            switch(__atomic_load_n(&model->screen, __ATOMIC_ACQUIRE)) {
+            const CpuAppScreen screen = __atomic_load_n(&model->screen, __ATOMIC_ACQUIRE);
+            const uint32_t elapsed_ms = furi_get_tick() - model->screen_ticks[screen];
+            switch(screen) {
             case CpuAppScreenSelfCheck:
-                self_check_screen_layout(model->self_check, "Starting CPU...");
+                self_check_screen_layout(model->self_check, "Starting CPU", elapsed_ms);
                 break;
             case CpuAppScreenStartingLinux:
-                starting_linux_layout(furi_get_tick() - model->starting_linux_tick);
+                starting_linux_layout(elapsed_ms);
                 break;
             case CpuAppScreenMaskrom:
                 cpu_app_maskrom_layout();
@@ -179,15 +184,27 @@ static bool cpu_app_model_init(CpuAppModel* model, void* context) {
 static bool cpu_app_model_own_screen(CpuAppModel* model, void* context) {
     const CpuAppScreen screen = (CpuAppScreen)(uintptr_t)context;
     if(model->screen == screen) return false;
-    model->starting_linux_tick = furi_get_tick();
+    model->screen_ticks[screen] = furi_get_tick();
     // After the tick: the layout reads the screen first
     __atomic_store_n(&model->screen, screen, __ATOMIC_RELEASE);
     return true;
 }
 
+// 0 for a screen without an animation
+static uint32_t cpu_app_screen_frame_ms(CpuAppScreen screen) {
+    switch(screen) {
+    case CpuAppScreenSelfCheck:
+        return SELF_CHECK_SCREEN_FRAME_MS;
+    case CpuAppScreenStartingLinux:
+        return STARTING_LINUX_FRAME_MS;
+    default:
+        return 0;
+    }
+}
+
 static bool cpu_app_model_animate(CpuAppModel* model, void* context) {
     UNUSED(context);
-    return model->screen == CpuAppScreenStartingLinux;
+    return cpu_app_screen_frame_ms(model->screen) != 0;
 }
 
 // Swap one placeholder for another, never a frame from the host.
@@ -247,8 +264,9 @@ static void cpu_app_show_own_screen(CpuApp* instance, CpuAppScreen screen) {
     instance->own_screen = true;
     instance->black_frame = NULL;
     furi_event_loop_timer_stop(instance->own_screen_timer);
-    if(screen == CpuAppScreenStartingLinux) {
-        furi_event_loop_timer_start(instance->animation_timer, STARTING_LINUX_FRAME_MS);
+    const uint32_t frame_ms = cpu_app_screen_frame_ms(screen);
+    if(frame_ms) {
+        furi_event_loop_timer_start(instance->animation_timer, frame_ms);
     } else {
         furi_event_loop_timer_stop(instance->animation_timer);
     }
