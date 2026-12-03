@@ -46,7 +46,7 @@ typedef struct {
     Image host_frame;
     const SelfCheckScreen* self_check;
     // When each screen showed, its animation's start: one per screen, so a
-    // switch never moves the start of the screen the layout may still be drawing
+    // switch moves only the start of the screen it switches to
     uint32_t screen_ticks[CpuAppScreenCount];
 } CpuAppModel;
 
@@ -190,9 +190,21 @@ static bool cpu_app_model_own_screen(CpuAppModel* model, void* context) {
     return true;
 }
 
+// 0 for a screen without an animation
+static uint32_t cpu_app_screen_frame_ms(CpuAppScreen screen) {
+    switch(screen) {
+    case CpuAppScreenSelfCheck:
+        return SELF_CHECK_SCREEN_FRAME_MS;
+    case CpuAppScreenStartingLinux:
+        return STARTING_LINUX_FRAME_MS;
+    default:
+        return 0;
+    }
+}
+
 static bool cpu_app_model_animate(CpuAppModel* model, void* context) {
     UNUSED(context);
-    return model->screen == CpuAppScreenSelfCheck || model->screen == CpuAppScreenStartingLinux;
+    return cpu_app_screen_frame_ms(model->screen) != 0;
 }
 
 // Swap one placeholder for another, never a frame from the host.
@@ -252,10 +264,9 @@ static void cpu_app_show_own_screen(CpuApp* instance, CpuAppScreen screen) {
     instance->own_screen = true;
     instance->black_frame = NULL;
     furi_event_loop_timer_stop(instance->own_screen_timer);
-    if(screen == CpuAppScreenSelfCheck) {
-        furi_event_loop_timer_start(instance->animation_timer, SELF_CHECK_SCREEN_FRAME_MS);
-    } else if(screen == CpuAppScreenStartingLinux) {
-        furi_event_loop_timer_start(instance->animation_timer, STARTING_LINUX_FRAME_MS);
+    const uint32_t frame_ms = cpu_app_screen_frame_ms(screen);
+    if(frame_ms) {
+        furi_event_loop_timer_start(instance->animation_timer, frame_ms);
     } else {
         furi_event_loop_timer_stop(instance->animation_timer);
     }
