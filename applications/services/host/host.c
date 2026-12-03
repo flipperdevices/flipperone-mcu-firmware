@@ -6,6 +6,7 @@
 #include <updater/updater.h>
 #include <pd/pd.h>
 #include <usb_mux/usb_mux.h>
+#include <led/led.h>
 #include <furi_bsp_linux.h>
 #include <furi_bsp_expander.h>
 #include <i2c_intercom/i2c_registers.h>
@@ -148,6 +149,10 @@ static void host_power_cut(Host* instance) {
 
     power_output_hand_over(instance->power);
     furi_bsp_linux_reset();
+    // The link LEDs are the host's, and a cut gives it no chance to switch them off
+    Led* led = furi_record_open(RECORD_LEDS);
+    led_link_off(led);
+    furi_record_close(RECORD_LEDS);
     // What the host reported is gone with its power, so a stale state does not
     // read as part of the next boot: Unknown until it reports again
     instance->cpu_state = CpuStateUnknown;
