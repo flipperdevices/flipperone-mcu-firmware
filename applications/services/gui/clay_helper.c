@@ -17,6 +17,17 @@ Clay_String clay_helper_string_from_chars(const char* chars) {
     return clay_string;
 }
 
+Clay_String clay_helper_dots(uint32_t elapsed_ms, uint32_t period_ms) {
+    furi_check(period_ms >= 4);
+    // A slice of one static string: Clay tells the slices apart by length
+    static const char dots[] = "...";
+    return (Clay_String){
+        .isStaticallyAllocated = true,
+        .length = MIN((elapsed_ms % period_ms) / (period_ms / 4), 3U),
+        .chars = dots,
+    };
+}
+
 void clay_fixed_image(Clay_ElementId id, const Image* image) {
     CLAY(
         id,
