@@ -7,7 +7,11 @@ The commands of a first build are in the [README](../README.md#build); this page
 Every build tool comes from one pinned release of [flipperone-mcu-toolchain](https://github.com/flipperdevices/flipperone-mcu-toolchain): Arm GCC, the Pico SDK, picotool, OpenOCD, CMake, Ninja, clangd and clang-format, and Python with the packages the generators use. [`toolchain.json`](../toolchain.json) names the release.
 
 `fbtenv` sets it up. Source it once in every new shell:
+  - `bash`, `zsh`: `source scripts/toolchain/fbtenv.sh`
+  - `PowerShell`: `. .\scripts\toolchain\fbtenv.ps1`
+  - `nushell`: `overlay use scripts/toolchain/fbtenv.nu`
 
+Here's what each of the 3 scripts do:
 - The first time, it downloads the archive for your machine (400–500 MB), checks its sha256 against `toolchain.json`, and unpacks it into `~/.flipper/flipperone-mcu-toolchain/<tag>/` (or `$FLIPPERONE_TOOLCHAIN_HOME/<tag>/`).
 - It points the tree's `.toolchain` link at that release (a junction on Windows). Each checkout or worktree has its own link, so trees pinned to different releases work side by side. Editors and tools find the toolchain through it without fbtenv.
 - Offline: download the archive yourself and point `FLIPPERONE_TOOLCHAIN_ARCHIVE` at it.

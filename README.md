@@ -17,7 +17,9 @@ Firmware for the Flipper One low-power MCU (Raspberry Pi RP2350): the co-process
 git clone --recursive https://github.com/flipperdevices/flipperone-mcu-firmware.git
 cd flipperone-mcu-firmware
 
-source scripts/toolchain/fbtenv.sh     # PowerShell: . .\scripts\toolchain\fbtenv.ps1
+source scripts/toolchain/fbtenv.sh # in bash and zsh
+  # OR in PowerShell: . .\scripts\toolchain\fbtenv.ps1
+  # OR in nushell: overlay use scripts/toolchain/fbtenv.nu
 cmake --preset f2-release
 cmake --build --preset f2-release
 ```
