@@ -91,10 +91,20 @@ def test_describe_reports_the_system_build_names(tmp_path):
 
     outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
 
+    assert set(outputs) == {'files', 'partition_table', 'system_firmware', 'upload_files'}
     assert outputs['system_firmware'] == f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
-    assert outputs['system_table'] == f'flipper-one-mcu-partition-table-{SUFFIX}.uf2'
     # GitHub drops a job output that contains a secret-masked value, so no URL may cross.
     assert 'http' not in json.dumps(outputs)
+
+
+def test_describe_uploads_a_shared_partition_table_once(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+    packed(tmp_path, 'f1', 'firmware')
+
+    outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
+
+    uploaded = [Path(path).name for path in outputs['upload_files'].splitlines()]
+    assert len(uploaded) == len(set(uploaded)) == 7
 
 
 def test_describe_merges_the_variants_of_one_target(tmp_path):

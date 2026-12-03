@@ -193,7 +193,7 @@ jobs:
     with:
       branch: ${{ needs.firmware.outputs.branch_name }}
       firmware_name: ${{ needs.publish.outputs.system_firmware }}
-      table_name: ${{ needs.publish.outputs.system_table }}
+      table_name: ${{ needs.publish.outputs.partition_table }}
     secrets:
       MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
 
@@ -207,7 +207,6 @@ jobs:
       files: ${{ steps.describe.outputs.files }}
       partition_table: ${{ steps.describe.outputs.partition_table }}
       system_firmware: ${{ steps.describe.outputs.system_firmware }}
-      system_table: ${{ steps.describe.outputs.system_table }}
 
     steps:
     - uses: actions/checkout@v6

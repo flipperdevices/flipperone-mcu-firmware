@@ -95,7 +95,8 @@ def describe(args):
     names = {
         target: {role: file.name for role, file in sorted(components.items())} for target, components in targets.items()
     }
-    files = sorted(str(file) for components in targets.values() for file in components.values())
+    # One upload per published name: the partition table is one name for every target.
+    by_name = {file.name: file for components in targets.values() for file in components.values()}
     for target, components in sorted(names.items()):
         print(f'{target}: {", ".join(components)}')
     # Names, not URLs: GitHub drops a job output that contains a secret-masked value, and
@@ -104,8 +105,7 @@ def describe(args):
         'files': json.dumps(names, separators=(',', ':')),
         'partition_table': tables.pop(),
         'system_firmware': names[args.system_target]['firmware_uf2'],
-        'system_table': names[args.system_target]['partition_table'],
-        'upload_files': '\n'.join(files),
+        'upload_files': '\n'.join(str(file) for _, file in sorted(by_name.items())),
     }
 
 

@@ -58,14 +58,16 @@ def system_tests_api(path, body=None, *, timeout=30):
 
 def write_summary(text):
     print(text, flush=True)
-    with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as stream:
+    with Path(required_env('GITHUB_STEP_SUMMARY')).open('a') as stream:
         stream.write(text + '\n\n')
 
 
 def build_test_request():
     """Describe what to test. The receiving workflow checks every field against this PR and build."""
-    pull_request = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['pull_request']
-    run_id, run_attempt = os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
+    pull_request = json.loads(Path(required_env('GITHUB_EVENT_PATH')).read_text()).get('pull_request')
+    if pull_request is None:
+        raise ValueError('this workflow expects a pull_request event')
+    run_id, run_attempt = required_env('GITHUB_RUN_ID'), required_env('GITHUB_RUN_ATTEMPT')
     linux_build = os.environ.get('FONE_MCU_LINUX_BUILD')
     return {
         'schema': 3,
@@ -74,7 +76,7 @@ def build_test_request():
         'run_attempt': int(run_attempt),
         'pr_number': pull_request['number'],
         'firmware_commit': pull_request['head']['sha'],
-        'source_sha': os.environ['GITHUB_SHA'],
+        'source_sha': required_env('GITHUB_SHA'),
         # Names reported by this run's publish job; mcu-system-smoke.yml prefixes the
         # download root.
         'uf2_url': required_env('MCU_FIRMWARE_URL'),
@@ -150,7 +152,7 @@ def main():
     try:
         test_firmware()
         return 0
-    except (OSError, ValueError) as error:
+    except (KeyError, OSError, ValueError) as error:
         write_summary('MCU tests failed: ' + str(error))
         return 1
 
