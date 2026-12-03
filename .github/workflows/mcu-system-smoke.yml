@@ -3,15 +3,11 @@ name: MCU tests
 on:
   workflow_call:
     inputs:
-      branch:
-        description: Branch the build is published under
-        required: true
-        type: string
-      firmware_name:
+      firmware_url:
         description: Published firmware UF2 of this build
         required: true
         type: string
-      table_name:
+      table_url:
         description: Published partition table UF2 of this build
         required: true
         type: string
@@ -36,8 +32,8 @@ jobs:
       - name: Dispatch system qualification and return its result
         env:
           MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
-          MCU_FIRMWARE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ inputs.branch }}/${{ inputs.firmware_name }}
-          MCU_TABLE_URL: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ inputs.branch }}/${{ inputs.table_name }}
+          MCU_FIRMWARE_URL: ${{ inputs.firmware_url }}
+          MCU_TABLE_URL: ${{ inputs.table_url }}
           FONE_SYSTEM_TESTS_REPOSITORY: ${{ vars.FONE_SYSTEM_TESTS_REPOSITORY }}
           FONE_SYSTEM_TESTS_REPORTS_URL: ${{ vars.FONE_SYSTEM_TESTS_REPORTS_URL }}
           FONE_SYSTEM_TESTS_WORKFLOW: ${{ vars.FONE_SYSTEM_TESTS_WORKFLOW }}

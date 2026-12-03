@@ -77,8 +77,7 @@ def build_test_request():
         'pr_number': pull_request['number'],
         'firmware_commit': pull_request['head']['sha'],
         'source_sha': required_env('GITHUB_SHA'),
-        # Names reported by this run's publish job; mcu-system-smoke.yml prefixes the
-        # download root.
+        # The caller prefixes the update-server root onto the published name.
         'uf2_url': required_env('MCU_FIRMWARE_URL'),
         'table_url': required_env('MCU_TABLE_URL'),
         # Without a pinned build the stand keeps the Linux it already has.

@@ -189,11 +189,11 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/mcu-system-smoke.yml
-    # Names, not URLs: a job output that contains the masked download host is dropped.
+    # The URL is built here, from the names publish reports: a job output that contains the
+    # masked download host is dropped. Same root as the comment below.
     with:
-      branch: ${{ needs.firmware.outputs.branch_name }}
-      firmware_name: ${{ needs.publish.outputs.system_firmware }}
-      table_name: ${{ needs.publish.outputs.partition_table }}
+      firmware_url: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}/${{ needs.publish.outputs.system_firmware }}
+      table_url: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}/${{ needs.publish.outputs.partition_table }}
     secrets:
       MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
 
