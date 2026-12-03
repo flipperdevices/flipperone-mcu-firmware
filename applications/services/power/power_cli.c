@@ -9,31 +9,6 @@
 #include "power_consumption_cli.h"
 
 typedef struct {
-    bool charge_state_known;
-    PowerChargeState charge_state;
-    bool charge_enabled;
-    uint8_t charge;
-
-    int16_t current_battery;
-    int16_t current_usb;
-
-    float voltage_battery;
-    float voltage_usb;
-
-    float temperature_charger;
-    float temperature_battery;
-
-    uint16_t charge_ilim_usb;
-    uint16_t charge_ilim_battery;
-    uint16_t charge_level_limit;
-
-    struct {
-        Bq2579xChargerStatusReg charger_status;
-        Bq2579xFaultStatusReg charger_fault;
-    } debug;
-} PowerInfo;
-
-typedef struct {
     const char* name;
     const char* arg_spec;
     const char* description;
@@ -102,45 +77,20 @@ static void power_cli_print_property(const char* key, const char* value, bool la
     printf("%-30s: %s\r\n", key, value);
 }
 
-static void power_get_info(Power* power, PowerInfo* info) {
-    furi_check(power);
-    furi_check(info);
-
-    power_bq2579x_get_charger_status(power, &info->debug.charger_status);
-    power_bq2579x_get_charger_fault(power, &info->debug.charger_fault);
-
-    info->charge_state_known = power_get_charge_state(power, &info->charge_state);
-    power_bq2579x_charge_is_enabled(power, &info->charge_enabled);
-
-    power_bq28z620_get_relative_state_of_charge(power, &info->charge);
-    power_bq28z620_get_voltage(power, &info->voltage_battery);
-    power_bq28z620_get_current(power, &info->current_battery);
-    power_bq28z620_get_temperature(power, &info->temperature_battery);
-
-    info->charge_level_limit = 0xFF;
-    //power_bq28z620_get_state_of_health(power, &info->charge_level_limit);
-
-    uint16_t vsys_mv = 0;
-    power_bq2579x_get_vbus_mv(power, &vsys_mv);
-    info->voltage_usb = vsys_mv / 1000.0f;
-    int16_t ibus_ma = 0;
-    power_bq2579x_get_ibus_ma(power, &ibus_ma);
-    info->current_usb = ibus_ma;
-
-    power_bq2579x_get_ico_current_limit_ma(power, (uint16_t*)&info->charge_ilim_usb);
-    power_bq2579x_get_charge_current_limit_ma(power, (uint16_t*)&info->charge_ilim_battery);
-
-    power_bq2579x_get_charger_temperature(power, &info->temperature_charger);
-}
+// A value the device did not give is printed as n/a
+#define POWER_CLI_OUT(ctx, ok, fmt, group, name, ...)                  \
+    do {                                                               \
+        if(ok) {                                                       \
+            property_value_out(ctx, fmt, 2, group, name, __VA_ARGS__); \
+        } else {                                                       \
+            property_value_out(ctx, NULL, 2, group, name, "n/a");      \
+        }                                                              \
+    } while(0)
 
 static bool power_cli_info(PipeSide* pipe, FuriString* args) {
     UNUSED(args);
 
     Power* power = furi_record_open(RECORD_POWER);
-    PowerInfo info;
-    power_get_info(power, &info);
-    furi_record_close(RECORD_POWER);
-
     FuriString* value = furi_string_alloc();
     FuriString* key = furi_string_alloc();
 
@@ -157,28 +107,47 @@ static bool power_cli_info(PipeSide* pipe, FuriString* args) {
         [PowerChargeStateCharging] = "charging",
         [PowerChargeStateCharged] = "charged",
     };
-    property_value_out(&prop_ctx, "%s", 1, "state", info.charge_state_known ? charge_states[info.charge_state] : "unknown");
+    PowerChargeState charge_state;
+    bool ok = power_get_charge_state(power, &charge_state);
+    property_value_out(&prop_ctx, NULL, 1, "state", ok ? charge_states[charge_state] : "n/a");
 
-    property_value_out(&prop_ctx, "%u%%", 2, "BAT", "level", info.charge);
-    property_value_out(&prop_ctx, "%.0f mV", 2, "BAT", "voltage", info.voltage_battery * 1000.0f);
-    property_value_out(&prop_ctx, "%d mA", 2, "BAT", "current", info.current_battery);
-    property_value_out(&prop_ctx, "%.1fC", 2, "BAT", "NTC", info.temperature_battery);
+    uint8_t charge;
+    ok = power_bq28z620_get_relative_state_of_charge(power, &charge);
+    POWER_CLI_OUT(&prop_ctx, ok, "%u%%", "BAT", "level", charge);
+    float voltage_battery;
+    ok = power_bq28z620_get_voltage(power, &voltage_battery);
+    POWER_CLI_OUT(&prop_ctx, ok, "%.0f mV", "BAT", "voltage", voltage_battery * 1000.0f);
+    int16_t current_battery;
+    ok = power_bq28z620_get_current(power, &current_battery);
+    POWER_CLI_OUT(&prop_ctx, ok, "%d mA", "BAT", "current", current_battery);
+    float temperature_battery;
+    ok = power_bq28z620_get_temperature(power, &temperature_battery);
+    POWER_CLI_OUT(&prop_ctx, ok, "%.1fC", "BAT", "NTC", temperature_battery);
 
-    property_value_out(&prop_ctx, "%.0f mV", 2, "USB", "voltage", info.voltage_usb * 1000.0f);
-    property_value_out(&prop_ctx, "%u mA", 2, "USB", "current", info.current_usb);
-    property_value_out(&prop_ctx, "%u mA", 2, "USB", "current_limit", info.charge_ilim_usb);
+    uint16_t voltage_usb;
+    ok = power_bq2579x_get_vbus_mv(power, &voltage_usb);
+    POWER_CLI_OUT(&prop_ctx, ok, "%u mV", "USB", "voltage", voltage_usb);
+    int16_t current_usb;
+    ok = power_bq2579x_get_ibus_ma(power, &current_usb);
+    POWER_CLI_OUT(&prop_ctx, ok, "%d mA", "USB", "current", current_usb);
+    uint16_t ilim_usb;
+    ok = power_bq2579x_get_ico_current_limit_ma(power, &ilim_usb);
+    POWER_CLI_OUT(&prop_ctx, ok, "%u mA", "USB", "current_limit", ilim_usb);
 
-    property_value_out(&prop_ctx, "%u", 2, "charger", "enabled", info.charge_enabled);
-    property_value_out(&prop_ctx, "%lu%%", 2, "charger", "level_limit", info.charge_level_limit);
-    property_value_out(&prop_ctx, "%u mA", 2, "charger", "current_limit", info.charge_ilim_battery);
-    property_value_out(&prop_ctx, "%.1fC", 2, "charger", "temperature", info.temperature_charger);
-
-#if POWER_CLI_DEBUG == 1
-    power_cli_info_print_debug(&prop_ctx, &info);
-#endif
+    bool charge_enabled;
+    ok = power_bq2579x_charge_is_enabled(power, &charge_enabled);
+    POWER_CLI_OUT(&prop_ctx, ok, "%u", "charger", "enabled", charge_enabled);
+    property_value_out(&prop_ctx, NULL, 2, "charger", "level_limit", "n/a");
+    uint16_t ilim_battery;
+    ok = power_bq2579x_get_charge_current_limit_ma(power, &ilim_battery);
+    POWER_CLI_OUT(&prop_ctx, ok, "%u mA", "charger", "current_limit", ilim_battery);
+    float temperature_charger;
+    ok = power_bq2579x_get_charger_temperature(power, &temperature_charger);
+    POWER_CLI_OUT(&prop_ctx, ok, "%.1fC", "charger", "temperature", temperature_charger);
 
     furi_string_free(value);
     furi_string_free(key);
+    furi_record_close(RECORD_POWER);
     return true;
 }
 
