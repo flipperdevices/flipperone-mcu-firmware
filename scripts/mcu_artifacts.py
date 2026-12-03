@@ -105,6 +105,8 @@ def describe(args):
         'files': json.dumps(names, separators=(',', ':')),
         'partition_table': tables.pop(),
         'system_firmware': names[args.system_target]['firmware_uf2'],
+        # Read off the packed directory, so it cannot drift from ARTIFACT_NAME.
+        'system_artifact': system['firmware_uf2'].parent.name,
         'upload_files': '\n'.join(str(file) for _, file in sorted(by_name.items())),
     }
 

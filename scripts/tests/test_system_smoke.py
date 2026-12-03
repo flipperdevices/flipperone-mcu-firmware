@@ -22,6 +22,7 @@ def smoke_env(tmp_path, monkeypatch):
         'GITHUB_SHA': 'merge-sha',
         'MCU_FIRMWARE_URL': 'https://example.test/branch/firmware.uf2',
         'MCU_TABLE_URL': 'https://example.test/branch/table.uf2',
+        'MCU_ARTIFACT': 'mcu-f2-firmware',
     }.items():
         monkeypatch.setenv(name, value)
     for name in ('FONE_MCU_LINUX_BUILD', 'FONE_MCU_LINUX_CHANNEL'):
@@ -37,6 +38,7 @@ def test_request_describes_the_pr_and_the_build(smoke_env):
         'pr_number': PR_NUMBER,
         'firmware_commit': HEAD_SHA,
         'source_sha': 'merge-sha',
+        'artifact': 'mcu-f2-firmware',
         'uf2_url': 'https://example.test/branch/firmware.uf2',
         'table_url': 'https://example.test/branch/table.uf2',
         'linux_build_number': None,

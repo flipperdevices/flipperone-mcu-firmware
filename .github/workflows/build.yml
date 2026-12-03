@@ -192,6 +192,7 @@ jobs:
     # The URL is built here, from the names publish reports: a job output that contains the
     # masked download host is dropped. Same root as the comment below.
     with:
+      artifact: ${{ needs.publish.outputs.system_artifact }}
       firmware_url: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}/${{ needs.publish.outputs.system_firmware }}
       table_url: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}/${{ needs.publish.outputs.partition_table }}
     secrets:
@@ -207,6 +208,7 @@ jobs:
       files: ${{ steps.describe.outputs.files }}
       partition_table: ${{ steps.describe.outputs.partition_table }}
       system_firmware: ${{ steps.describe.outputs.system_firmware }}
+      system_artifact: ${{ steps.describe.outputs.system_artifact }}
 
     steps:
     - uses: actions/checkout@v6

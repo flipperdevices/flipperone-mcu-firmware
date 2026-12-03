@@ -3,6 +3,10 @@ name: MCU tests
 on:
   workflow_call:
     inputs:
+      artifact:
+        description: Artifact of this build, for a stand that reads it instead
+        required: true
+        type: string
       firmware_url:
         description: Published firmware UF2 of this build
         required: true
@@ -32,6 +36,7 @@ jobs:
       - name: Dispatch system qualification and return its result
         env:
           MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
+          MCU_ARTIFACT: ${{ inputs.artifact }}
           MCU_FIRMWARE_URL: ${{ inputs.firmware_url }}
           MCU_TABLE_URL: ${{ inputs.table_url }}
           FONE_SYSTEM_TESTS_REPOSITORY: ${{ vars.FONE_SYSTEM_TESTS_REPOSITORY }}

@@ -79,7 +79,8 @@ def build_test_request():
         'pr_number': pull_request['number'],
         'firmware_commit': pull_request['head']['sha'],
         'source_sha': required_env('GITHUB_SHA'),
-        # The caller prefixes the update-server root onto the published name.
+        # The stand reads the artifact when it can; the URLs are what it fetches until then.
+        'artifact': required_env('MCU_ARTIFACT'),
         'uf2_url': required_env('MCU_FIRMWARE_URL'),
         'table_url': required_env('MCU_TABLE_URL'),
         # Without a pinned build the stand keeps the Linux it already has.

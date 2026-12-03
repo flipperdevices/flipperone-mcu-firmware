@@ -17,7 +17,7 @@ python3 scripts/testops.py unit-tests                                # runs the 
 
 ### The CI stand
 
-[build.yml](../.github/workflows/build.yml) dispatches `pr-mcu-smoke.yml` in [`flipperdevices/flipperone-system-testing`](https://github.com/flipperdevices/flipperone-system-testing) through [mcu-system-smoke.yml](../.github/workflows/mcu-system-smoke.yml), and `scripts/system_smoke.py` sends the request and waits for the run. A fork in another repository needs these settings:
+[build.yml](../.github/workflows/build.yml) dispatches `pr-mcu-smoke.yml` in [`flipperdevices/flipperone-system-testing`](https://github.com/flipperdevices/flipperone-system-testing) through [mcu-system-smoke.yml](../.github/workflows/mcu-system-smoke.yml), and `scripts/system_smoke.py` sends the request and waits for the run. The request names both the run's firmware artifact and the published download URLs: the artifact is the reliable source, the URLs are what the stand fetches until it reads artifacts. `MCU_PR_TEST_TOKEN` needs Actions read on this repository for either. A fork in another repository needs these settings:
 
 | Name | Kind | Value |
 | --- | --- | --- |

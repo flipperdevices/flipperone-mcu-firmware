@@ -91,8 +91,9 @@ def test_describe_reports_the_system_build_names(tmp_path):
 
     outputs = mcu_artifacts.describe(describe_arguments(tmp_path / 'artifacts'))
 
-    assert set(outputs) == {'files', 'partition_table', 'system_firmware', 'upload_files'}
+    assert set(outputs) == {'files', 'partition_table', 'system_artifact', 'system_firmware', 'upload_files'}
     assert outputs['system_firmware'] == f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
+    assert outputs['system_artifact'] == 'mcu-f2-firmware'
     # GitHub drops a job output that contains a secret-masked value, so no URL may cross.
     assert 'http' not in json.dumps(outputs)
 
