@@ -32,7 +32,7 @@ Shows the probe and its firmware, connected ports, whether the MCU runs or is ha
 ## Commands
 
 | Command | What it does |
-|---|---|
+| --- | --- |
 | `status` | Probe firmware, ports, MCU state and uptime, firmware slots. MCU state and slots come over SWD; `--no-swd` skips them. If a debugger holds the probe, the serial part is printed and the command fails. Its `linux` line only guesses from the `mcu-usb` port; use `linux state` |
 | `ports` | Serial ports by role |
 | `screenshot OUT.png` | Device screen, 258x144 grayscale, saved 3x enlarged |
@@ -109,7 +109,7 @@ Screen and input go through the MCU's RPC protocol ([`assets/proto/rpc.proto`](.
 Linux does not start by itself after the MCU boots, after a shutdown, or after a host `reboot` (it then waits in the boot menu).
 
 | Command | What it does | Typical time |
-|---|---|---|
+| --- | --- | --- |
 | `linux state` | `off`; `powered, no shell prompt`; `up: shell answers`; `up: shell answers, but the MCU host app is not running`; `powered in maskrom mode` | 1 s |
 | `linux start [--entry N\|NAME]` | Powers the host, lists the boot entries, picks one (default 1), waits for the shell | 30–45 s |
 | `linux stop` | `sync`, then `poweroff` in Linux; waits until the MCU reports the host off | 7–20 s |
@@ -162,7 +162,7 @@ A hard stop can log `Bq2579x` errors in the MCU log (`Failed to write reg 0x01`,
 ## Ports
 
 | Role | What | Baud |
-|---|---|---|
+| --- | --- | --- |
 | `mcu` | MCU console through the probe's UART; always there, the tools use it | 1500000 |
 | `mcu-usb` | The same console on the MCU's own USB: needs a cable to the Flipper's USB port, and exists only while the host is off (the port switches to the host when it is powered) | any |
 | `mcu-log` | MCU log, output only | 1500000 |
@@ -190,7 +190,7 @@ Each probe's serial `f1_debug_xxxx_` carries four hex digits folded from its chi
 `f1.py probe "CMD"...` runs commands on the probe itself:
 
 | Command | Use |
-|---|---|
+| --- | --- |
 | `device_info` | Probe firmware version, commit and chip ID, in the MCU's `device_info` format |
 | `gpio mcu_reset 0`, then `1` | Hold the MCU in reset, then release it |
 | `power boot` | Reboot the probe into its USB bootloader; an `RP2350` drive appears, a `.uf2` copied onto it flashes the probe. `f1.py probe flash` does all of it |
@@ -204,7 +204,7 @@ Each probe's serial `f1_debug_xxxx_` carries four hex digits folded from its chi
 ## MCU console
 
 | Command | Use |
-|---|---|
+| --- | --- |
 | `uptime` | Seconds since MCU boot: a quick "did it reset?" |
 | `device_info` | Firmware branch, commit and version actually running |
 | `dmesg` | The last 10 KB of the MCU log, in RAM. Starts when the MCU apps start (around `Starting self check autorun`), so earlier boot lines are never in it; old lines are overwritten. For looking back; `f1.py log` captures from now on |
@@ -270,7 +270,7 @@ Builds use `PICO_CRT0_IMAGE_TYPE_TBYB`: the bootrom treats a new image as an unb
 After a crash the firmware prints a report to the MCU log and stops; it does not reboot at this stage of development. The console shows no prompt, and `screenshot` and `press` fail. The report does not survive a reset and `dmesg` starts empty, so **keep `f1.py log --out FILE` running in the background while testing something that may crash**.
 
 | What happened | MCU log | `status` |
-|---|---|---|
+| --- | --- | --- |
 | `furi_check`, `furi_assert`, `furi_crash` | `[CRASH][<thread>] <message>`, registers `r0`..`r11` and `lr`, stack and heap watermarks, `System halted` | `HALTED` if an SWD command ran before the crash with no probe-pin reset since; otherwise `running`, uptime still counting (see [Pitfalls](#pitfalls)) |
 | HardFault | `[E][FuriHalDebug] HardFault! lr=... pc=...`, registers, `CFSR`/`HFSR`/`MMFAR`/`BFAR`, free stack per task (`*** LOW ***` marks tight ones), then `[CRASH][ISR HardFault]` | same |
 | Hang (endless loop, interrupts off) | nothing | `running`, uptime counting |
@@ -309,7 +309,7 @@ After a crash the firmware prints a report to the MCU log and stops; it does not
 The agent tools are a thin command layer over `scripts/flipperone`, the library the human scripts in `scripts/` use too.
 
 | Path | What |
-|---|---|
+| --- | --- |
 | `agent_tools/f1.py` | Entry point: builds the parser, calls one command |
 | `agent_tools/cli/main.py` | The commands and their text output, nothing else |
 | `flipperone/logic/` | Device services: console, RPC session, Linux host, SWD, slot flashing |
