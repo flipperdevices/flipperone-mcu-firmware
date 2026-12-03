@@ -5,7 +5,6 @@
 #include <gui/gui.h>
 #include <gui/clay_helper.h>
 #include <gui/modules/popup_menu.h>
-#include <drivers/display/display_jd9853_reg.h>
 #include <drivers/pio_get_frame/pio_get_frame.h>
 #include <assets.h>
 #include <host/host.h>
@@ -45,6 +44,8 @@ typedef struct {
     Image host_frame;
     const SelfCheckScreen* self_check;
     uint32_t starting_linux_tick; // when its animation started
+    size_t screen_width;
+    size_t screen_height;
 } CpuAppModel;
 
 typedef enum {
@@ -113,7 +114,7 @@ static bool cpu_app_layout(void* _model) {
     furi_assert(_model);
     CpuAppModel* model = (CpuAppModel*)_model;
     Clay_Sizing layout_expand = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)};
-    Clay_Sizing layout_screen = {.width = CLAY_SIZING_FIXED(JD9853_WIDTH), .height = CLAY_SIZING_FIXED(JD9853_HEIGHT)};
+    Clay_Sizing layout_screen = {.width = CLAY_SIZING_FIXED(model->screen_width), .height = CLAY_SIZING_FIXED(model->screen_height)};
 
     CLAY(
         CLAY_APP_ID("OuterContainer"),
@@ -167,12 +168,15 @@ static void cpu_app_send_message(CpuApp* instance, CpuAppMessageType type) {
 }
 
 static bool cpu_app_model_init(CpuAppModel* model, void* context) {
+    CpuApp* instance = context;
     model->screen = CpuAppScreenFrame;
     model->frame = &display_waiting;
     model->host_frame.format = ImageFormatRawGray8;
-    model->host_frame.width = JD9853_WIDTH;
-    model->host_frame.height = JD9853_HEIGHT;
-    model->self_check = context;
+    model->screen_width = gui_get_width(instance->gui);
+    model->screen_height = gui_get_height(instance->gui);
+    model->host_frame.width = model->screen_width;
+    model->host_frame.height = model->screen_height;
+    model->self_check = instance->self_check;
     return true;
 }
 
@@ -416,6 +420,7 @@ static void cpu_app_menu_item_selected(size_t item_id, void* context) {
 static CpuApp* cpu_app_alloc(void) {
     CpuApp* instance = malloc(sizeof(CpuApp));
     instance->gui = furi_record_open(RECORD_GUI);
+    gui_set_display_min_refresh(instance->gui, DisplayJd9853Refresh30);
     instance->host = furi_record_open(RECORD_HOST);
     instance->event_loop = furi_event_loop_alloc();
     instance->self_check = self_check_screen_alloc();
@@ -433,7 +438,7 @@ static CpuApp* cpu_app_alloc(void) {
 
     instance->display_view = view_alloc();
     view_allocate_model(instance->display_view, ViewModelTypeLockFree, sizeof(CpuAppModel));
-    cpu_app_model_apply(instance, cpu_app_model_init, instance->self_check);
+    cpu_app_model_apply(instance, cpu_app_model_init, instance);
 
     view_set_layout_callback(instance->display_view, cpu_app_layout);
 
@@ -457,6 +462,7 @@ static void cpu_app_free(CpuApp* instance) {
     gui_remove_view(instance->gui, instance->menu_view);
     popup_menu_free(instance->menu);
 
+    gui_set_display_min_refresh(instance->gui, DisplayJd9853Refresh10);
     furi_record_close(RECORD_GUI);
 
     view_free(instance->display_view);
