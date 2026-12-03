@@ -38,7 +38,7 @@ Firmware versions are reported as two registers: `major << 8 | minor`, and the p
 | `0xF002` | Running firmware version, `major << 8 \| minor` | read |
 | `0xF004` | Command: 1 start, 2 abort | write |
 | `0xF006` | Boot status: low byte active slot (`'A'` or `'B'`), high byte boot type | read |
-| `0xF008`, `0xF00C` | Version and patch of the last accepted update; 0 before the first | read |
+| `0xF008`, `0xF00C` | Version and patch of the image staged since this MCU start; 0 before one is staged | read |
 | `0xF00A` | Running firmware patch, 0 on B3 | read |
 | `0xF020` | CRC of the whole padded image | write |
 | `0xF022` | Number of blocks | write |
@@ -67,7 +67,7 @@ The new image runs once through the bootrom's flash-update boot and accepts itse
 
 ## Errors
 
-On an error the state is *Error* (4) and the high byte of the status holds the code. Send *abort* to return to *Idle*, then start again.
+On an error the state is *Error* (4) and the high byte of the status holds the code. Send *abort* to return to *Idle*, then repeat from step 2: abort also clears the CRC and the block count.
 
 | Code | Error | Cause |
 | --- | --- | --- |

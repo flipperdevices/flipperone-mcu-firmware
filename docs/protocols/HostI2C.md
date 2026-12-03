@@ -13,6 +13,8 @@ The Linux CPU controls the MCU through a register file on I²C: it reads input a
 - **Write:** a transaction starts with the 16-bit register address, high byte first, then the data. Data bytes go to consecutive addresses. Every write transaction starts with an address; it never continues an earlier one.
 - **Read:** write the two address bytes, then read, after a repeated START or in a later transaction. Reads auto-increment the address.
 - **Values:** registers are 16 bits wide, low byte first. The MCU acts on a register write when its high byte arrives, so write both bytes in one transaction.
+- **Timing:** writes are applied asynchronously, microseconds later or after a flash operation in progress, so a read right after a write can return the old value.
+- **Consistency:** reading a low byte latches its high byte, so read both bytes in one transaction to get one value. Read-to-clear registers are not latched.
 - **Interrupt line:** the MCU signals a pending, unmasked interrupt on the `CPU_INT` line (see the status register below).
 
 ## Source of truth
@@ -49,7 +51,7 @@ A mask bit set to 1 masks that interrupt: its events are not recorded at all, so
 
 ## Settings across an MCU restart
 
-The MCU keeps some settings in flash: LED brightness and the backlight level. Everything else Linux wrote is lost when the MCU restarts: the CPU state, the interrupt masks, the LED colours. The MCU then raises the **restart** system interrupt (bit 0), and Linux writes those settings again.
+The MCU keeps some settings in flash: LED brightness, the backlight level and the backlight timeout. Everything else Linux wrote is lost when the MCU restarts: the CPU state, the interrupt masks, the LED colours. The MCU then raises the **restart** system interrupt (bit 0), and Linux writes those settings again.
 
 The **frame request** system interrupt (bit 1) asks Linux to send its current frame: the MCU shows the Linux screen again but has no frame for it ([Display.md](Display.md)).
 
