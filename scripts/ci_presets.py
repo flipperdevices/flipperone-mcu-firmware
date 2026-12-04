@@ -4,7 +4,7 @@
     python3 scripts/ci_presets.py --build-type debug
     # [{"preset": "f2-debug", "target": "f2", "build_type": "debug"}, ...]
 
-The build type is "debug" for a Debug preset and "release" for the rest: CI builds the
+The build type is "debug" for a Debug preset and "release" for the rest: CI ships the
 release presets for a tag and the debug ones otherwise. Fails if a board under targets/
 lacks either.
 """
@@ -29,7 +29,7 @@ def cache_variables(presets, name):
     return merged
 
 
-def matrix(presets_json, targets):
+def matrix(presets_json, targets, build_types=BUILD_TYPES):
     presets = {p["name"]: p for p in presets_json["configurePresets"]}
     entries = []
     for name, preset in presets.items():
@@ -43,18 +43,18 @@ def matrix(presets_json, targets):
     problems += [f"targets/{t} has no {b} preset" for t in targets for b in BUILD_TYPES if (t, b) not in pairs]
     if problems:
         raise ValueError("CMakePresets.json: " + "; ".join(problems))
-    return entries
+    return [entry for entry in entries if entry["build_type"] in build_types]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--build-type", choices=BUILD_TYPES, help="only the presets of this type")
+    parser.add_argument("--build-type", choices=BUILD_TYPES, nargs="+",
+                        help="only the presets of these types")
     args = parser.parse_args()
     targets = sorted(d.parent.name for d in (REPO / "targets").glob("*/target.cmake"))
     try:
-        entries = matrix(json.loads((REPO / "CMakePresets.json").read_text()), targets)
-        if args.build_type:
-            entries = [entry for entry in entries if entry["build_type"] == args.build_type]
+        entries = matrix(json.loads((REPO / "CMakePresets.json").read_text()), targets,
+                         args.build_type or BUILD_TYPES)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

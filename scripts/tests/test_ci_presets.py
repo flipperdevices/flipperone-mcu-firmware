@@ -30,3 +30,13 @@ def test_two_presets_for_one_target_and_type_fail():
     with pytest.raises(ValueError, match='several presets build f2 release'):
         ci_presets.matrix(presets(('a', {'FW_TARGET': 'f2'}), ('b', {'FW_TARGET': 'f2'}),
                                   ('f2-debug', {'FW_TARGET': 'f2', 'CMAKE_BUILD_TYPE': 'Debug'})), ['f2'])
+
+
+def test_only_the_requested_build_types_are_listed():
+    everything = presets(('f2-release', {'FW_TARGET': 'f2'}),
+                         ('f2-debug', {'FW_TARGET': 'f2', 'CMAKE_BUILD_TYPE': 'Debug'}))
+
+    # A branch builds both: the release one is thrown away, it only has to compile.
+    assert [e['preset'] for e in ci_presets.matrix(everything, ['f2'], ['debug', 'release'])] == \
+        ['f2-release', 'f2-debug']
+    assert [e['preset'] for e in ci_presets.matrix(everything, ['f2'], ['release'])] == ['f2-release']
