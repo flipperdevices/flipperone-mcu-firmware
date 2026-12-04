@@ -48,7 +48,7 @@ function(_pick _out _env _git_value _fallback)
     endif()
 endfunction()
 
-_git(_commit rev-parse --short HEAD)
+_git(_commit rev-parse --short=8 HEAD)
 _pick(GIT_COMMIT COMMIT_SHA "${_commit}" "unknown")
 
 # The identity has to describe the tree that was compiled.
@@ -64,6 +64,12 @@ if(DEFINED ENV{COMMIT_SHA} AND NOT "$ENV{COMMIT_SHA}" STREQUAL "")
 endif()
 
 _git(_branch rev-parse --abbrev-ref HEAD)
+# A tagged commit is known by its tag, not by the detached HEAD a tag build checks
+# out or a detached worktree reports.
+_git(_tag describe --tags --exact-match HEAD)
+if(NOT "${_tag}" STREQUAL "")
+    set(_branch "${_tag}")
+endif()
 _pick(GIT_BRANCH BRANCH_NAME "${_branch}" "unknown")
 
 # Last tag if there is one, otherwise r<commit count>
@@ -86,12 +92,21 @@ else()
 endif()
 
 _git(_origin remote get-url origin)
+# Clones record the URL they were cloned from, with or without the .git suffix.
+string(REGEX REPLACE "\\.git$" "" _origin "${_origin}")
 set(GIT_ORIGIN "${_origin}")
 if(NOT GIT_ORIGIN)
     set(GIT_ORIGIN "unknown")
 endif()
 
-string(TIMESTAMP BUILD_DATE "%Y-%m-%d")
+# The commit's own date, not the day of the build, so one commit always builds the
+# same bytes; a dirty tree is nobody's release and keeps today's date.
+_git(_commit_date log -1 --format=%cs)
+if(BUILD_DIRTY OR "${_commit_date}" STREQUAL "")
+    string(TIMESTAMP BUILD_DATE "%Y-%m-%d")
+else()
+    set(BUILD_DATE "${_commit_date}")
+endif()
 
 # Values end up inside C string literals
 foreach(_var GIT_COMMIT GIT_BRANCH VERSION GIT_ORIGIN FIRMWARE_ORIGIN)

@@ -36,6 +36,14 @@ def describe_arguments(artifacts_dir, system_target='f2'):
     return argparse.Namespace(artifacts_dir=artifacts_dir, system_target=system_target)
 
 
+def release_arguments(artifacts_dir):
+    return argparse.Namespace(artifacts_dir=artifacts_dir)
+
+
+def compare_arguments(left, right):
+    return argparse.Namespace(left=left, right=right)
+
+
 def packed(tmp_path, target, variant):
     """Pack one variant of one target the way a matrix job does."""
     build_dir = fake_build(tmp_path / f'build-{target}-{variant}', variant)
@@ -74,8 +82,15 @@ def test_pack_records_the_manifest(tmp_path):
     assert manifest['variant'] == 'firmware'
     assert manifest['suffix'] == SUFFIX
     assert manifest['build'] == IDENTITY
+    assert manifest['release'] == ['firmware_uf2', 'firmware_elf', 'partition_table']
     assert manifest['components']['partition_table'] == f'flipper-one-mcu-partition-table-{SUFFIX}.uf2'
     assert manifest['components']['firmware_uf2'] == f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
+
+
+def test_pack_records_the_recovery_release_file(tmp_path):
+    out = packed(tmp_path, 'f2', 'recovery')
+
+    assert json.loads((out / 'manifest.json').read_text())['release'] == ['recovery_uf2']
 
 
 def test_pack_needs_the_build_identity(tmp_path):
@@ -249,3 +264,62 @@ def test_write_outputs_appends_github_output_lines(tmp_path):
     mcu_artifacts.write_outputs({'artifact_name': 'mcu-f2-firmware', 'system_firmware': 'f2.uf2'}, path)
 
     assert path.read_text() == 'previous=value\nartifact_name=mcu-f2-firmware\nsystem_firmware=f2.uf2\n'
+
+
+def test_release_lists_every_release_file_once(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+    packed(tmp_path, 'f2', 'recovery')
+    packed(tmp_path, 'f1', 'firmware')
+
+    outputs = mcu_artifacts.release(release_arguments(tmp_path / 'artifacts'))
+
+    released = sorted(Path(path).name for path in outputs['files'].splitlines())
+    assert released == [
+        f'flipper-one-mcu-f1-firmware-{SUFFIX}.elf',
+        f'flipper-one-mcu-f1-firmware-{SUFFIX}.uf2',
+        f'flipper-one-mcu-f2-firmware-{SUFFIX}.elf',
+        f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2',
+        f'flipper-one-mcu-f2-recovery-{SUFFIX}.uf2',
+        f'flipper-one-mcu-partition-table-{SUFFIX}.uf2',
+    ]
+
+
+def test_release_refuses_an_incomplete_set(tmp_path):
+    packed(tmp_path, 'f2', 'firmware')
+
+    with pytest.raises(SystemExit, match='carry no recovery_uf2'):
+        mcu_artifacts.release(release_arguments(tmp_path / 'artifacts'))
+
+
+def test_compare_passes_on_two_identical_builds(tmp_path):
+    left = fake_build(tmp_path / 'left', 'firmware')
+    right = fake_build(tmp_path / 'right', 'firmware')
+
+    assert mcu_artifacts.compare(compare_arguments(left, right)) == {}
+
+
+def test_compare_reports_the_files_that_differ(tmp_path):
+    left = fake_build(tmp_path / 'left', 'firmware')
+    right = fake_build(tmp_path / 'right', 'firmware')
+    (right / 'flipperone-mcu-firmware.uf2').write_bytes(b'other')
+
+    with pytest.raises(SystemExit):
+        mcu_artifacts.compare(compare_arguments(left, right))
+
+
+def test_compare_needs_the_same_files_on_both_sides(tmp_path):
+    left = fake_build(tmp_path / 'left', 'firmware')
+    right = fake_build(tmp_path / 'right', 'firmware')
+    (right / 'partition_table.uf2').unlink()
+
+    with pytest.raises(SystemExit):
+        mcu_artifacts.compare(compare_arguments(left, right))
+
+
+def test_compare_needs_build_outputs(tmp_path):
+    left, right = tmp_path / 'left', tmp_path / 'right'
+    left.mkdir()
+    right.mkdir()
+
+    with pytest.raises(SystemExit, match='no build outputs'):
+        mcu_artifacts.compare(compare_arguments(left, right))

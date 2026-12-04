@@ -107,6 +107,30 @@ include("lib/sdk/pico_sdk_import.cmake")
 
 project(flipperone-mcu-firmware C CXX ASM)
 
+# The same tree has to give the same bytes elsewhere: the image records __FILE__
+# paths and the ELF records them again in its debug info. GCC checks the maps in
+# reverse order, so the build directory goes last: it usually sits inside the
+# source tree and has to win. Debuggers find the real files with
+# `set substitute-path`; see docs/Debugging.md.
+set(FW_PATH_MAPS "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src")
+# __FILE__ keeps the path CMake was given, the debug comp_dir is the real one.
+file(REAL_PATH "${CMAKE_SOURCE_DIR}" _fw_real_src)
+if(NOT "${_fw_real_src}" STREQUAL "${CMAKE_SOURCE_DIR}")
+    list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${_fw_real_src}=/src")
+endif()
+list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build")
+file(REAL_PATH "${CMAKE_BINARY_DIR}" _fw_real_build)
+if(NOT "${_fw_real_build}" STREQUAL "${CMAKE_BINARY_DIR}")
+    list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${_fw_real_build}=/build")
+endif()
+if(PICO_SDK_PATH)
+    list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${PICO_SDK_PATH}=/sdk")
+endif()
+if(PICO_TOOLCHAIN_PATH)
+    list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${PICO_TOOLCHAIN_PATH}=/toolchain")
+endif()
+add_compile_options(${FW_PATH_MAPS})
+
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 

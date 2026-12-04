@@ -53,8 +53,21 @@ def test_identity_restates_the_tree_the_build_compiled(repository, tmp_path):
 
     assert result.returncode == 0, result.stderr
     written = json.loads(identity.read_text())
-    assert written == {'commit': head(repository)[:7], 'branch': 'work', 'version': 'r1',
-                       'dirty': False, 'date': written['date']}
+    assert written['commit'] == head(repository)[:8]
+    assert written['branch'] == 'work'
+    assert written['version'] == 'r1'
+    assert written['dirty'] is False
+    # The commit's date, not the day of the build: the same bytes on any day.
+    assert written['date'] == git(repository, 'log', '-1', '--format=%cs').stdout.strip()
+
+
+def test_identity_names_the_tag(repository, tmp_path):
+    git(repository, 'tag', '1.2.3')
+
+    _, identity = generate(repository, tmp_path)
+
+    written = json.loads(identity.read_text())
+    assert (written['branch'], written['version']) == ('1.2.3', '1.2.3')
 
 
 def test_identity_reports_a_modified_tracked_file(repository, tmp_path):

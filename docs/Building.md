@@ -42,6 +42,16 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
 
+## Reproducible builds
+
+One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, and `VERSION` — two builds of one commit checked out as different branches, or with different `COMMIT_SHA`/`BRANCH_NAME`/`DIST_SUFFIX` overrides, differ by design. The `origin` URL is normalised without its `.git` suffix, so a clone that was made with one still matches.
+
+The same commit does **not** build to the same bytes on macOS and Linux: the toolchain releases ship `arm-none-eabi` libraries that were built on different machines, with their build paths and a slightly different layout inside them, and no source-side flag can rewrite a library that is already compiled. Reproducibility is per platform and toolchain release.
+
+`scripts/check_reproducible.sh <preset>` builds the preset twice in temporary directories and compares the results; it refuses a dirty tree. Tag builds do the same in CI before anything is released.
+
+Sources are recorded as `/src`, build outputs as `/build` and the toolchain's SDK as `/sdk`, so a debugger needs the reverse mapping: see [Debugging.md](Debugging.md#source-paths).
+
 ## Toolchain check
 
 Configuring checks the tools against `toolchain.json`: with the toolchain, that it is the pinned release; without it, that the Pico SDK and GCC versions match. A mismatch stops the configuration with a hint. `-DFW_TOOLCHAIN_CHECK=WARN` builds anyway, `OFF` skips the check. Only the toolchain release reproduces CI's binaries exactly.

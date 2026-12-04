@@ -12,7 +12,7 @@ set(FW_IMAGE_MINOR 3)
 set(FW_IMAGE_PATCH 0)
 
 execute_process(
-    COMMAND git -C ${CMAKE_SOURCE_DIR} rev-parse --short HEAD
+    COMMAND git -C ${CMAKE_SOURCE_DIR} rev-parse --short=8 HEAD
     OUTPUT_VARIABLE GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(DEFINED ENV{COMMIT_SHA} AND NOT "$ENV{COMMIT_SHA}" STREQUAL "")
     set(GIT_COMMIT "$ENV{COMMIT_SHA}")
@@ -47,19 +47,20 @@ if(NOT GIT_ORIGIN)
     set(GIT_ORIGIN "unknown")
 endif()
 
-string(TIMESTAMP BUILD_DATE "%Y-%m-%d")
-
 execute_process(
     COMMAND git -C ${CMAKE_SOURCE_DIR} describe --tags --exact-match HEAD
     OUTPUT_VARIABLE FW_GIT_EXACT_TAG OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 
 if(FW_GIT_EXACT_TAG)
-    if(NOT FW_GIT_EXACT_TAG MATCHES "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
-        message(FATAL_ERROR "Version tag '${FW_GIT_EXACT_TAG}' is not X.Y.Z")
+    if(NOT FW_GIT_EXACT_TAG MATCHES "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)(-.+)?$")
+        message(FATAL_ERROR "Version tag '${FW_GIT_EXACT_TAG}' is not X.Y.Z or X.Y.Z-<suffix>")
     endif()
     set(FW_IMAGE_MAJOR ${CMAKE_MATCH_1})
     set(FW_IMAGE_MINOR ${CMAKE_MATCH_2})
     set(FW_IMAGE_PATCH ${CMAKE_MATCH_3})
+    # Only the numbers reach the picobin, so 0.2.0-rc1 packs like 0.2.0; the suffix
+    # survives in the program version the image reports.
+    set(FW_IMAGE_SUFFIX "${CMAKE_MATCH_4}")
 else()
     # Untagged: newest semver tag merged into HEAD + commit distance.
     execute_process(
@@ -103,7 +104,7 @@ endif()
 # build string.
 math(EXPR FW_IMAGE_VERSION_WORD "((${FW_IMAGE_MAJOR} & 0xFF) << 8) | (${FW_IMAGE_MINOR} & 0xFF)")
 pico_set_binary_version(${PROJECT_NAME} MAJOR ${FW_IMAGE_VERSION_WORD} MINOR 0)
-pico_set_program_version(${PROJECT_NAME} "${FW_IMAGE_MAJOR}.${FW_IMAGE_MINOR}.${FW_IMAGE_PATCH}")
+pico_set_program_version(${PROJECT_NAME} "${FW_IMAGE_MAJOR}.${FW_IMAGE_MINOR}.${FW_IMAGE_PATCH}${FW_IMAGE_SUFFIX}")
 
 math(EXPR VERSION_PACKED "(${FW_IMAGE_MAJOR} << 24) | (${FW_IMAGE_MINOR} << 16) | ${FW_IMAGE_PATCH}")
 math(EXPR VERSION_PACKED_HEX "${VERSION_PACKED}" OUTPUT_FORMAT HEXADECIMAL)

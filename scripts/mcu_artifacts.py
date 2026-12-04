@@ -2,13 +2,15 @@
 """Lay out the MCU build artifacts and describe what was published.
 
 The only owner of the published file names: a matrix job runs `pack` to move its build
-outputs into its artifact and record them in a manifest, and `publish` runs `describe` to
-report the names the other jobs join into URLs. The artifact name is fixed; the suffix
-inside the published names identifies the revision, and the manifest states the identity
-the firmware compiled in.
+outputs into its artifact and record them in a manifest, `publish` runs `describe` to report
+the names the other jobs join into URLs, `release` reports the files a GitHub release
+publishes, and `compare` checks that a rebuild produced the same bytes. The artifact name is
+fixed; the suffix inside the published names identifies the revision, and the manifest states
+the identity the firmware compiled in.
 """
 
 import argparse
+import filecmp
 import json
 from pathlib import Path
 import re
@@ -37,6 +39,9 @@ COMPONENTS = {
 
 # What the hardware stand needs to flash a build.
 SYSTEM_COMPONENTS = ('firmware_uf2', 'partition_table')
+
+# What a GitHub release publishes: pack records it, the release job reads it.
+RELEASE_ROLES = ('firmware_uf2', 'firmware_elf', 'partition_table', 'recovery_uf2')
 
 
 def read_identity(build_dir):
@@ -71,6 +76,7 @@ def pack(args):
         'variant': args.variant,
         'suffix': args.suffix,
         'build': read_identity(args.build_dir),
+        'release': [role for role in COMPONENTS[args.variant] if role in RELEASE_ROLES],
         'components': {},
     }
     args.out.mkdir(parents=True, exist_ok=True)
@@ -157,6 +163,46 @@ def describe(args):
     }
 
 
+def release(args):
+    """Report the files a release publishes, as the packed manifests record them."""
+    targets = read_manifests(args.artifacts_dir)
+    packed = {role for components in targets.values() for role in components}
+    missing = sorted(set(RELEASE_ROLES) - packed)
+    if missing:
+        raise SystemExit(f'the artifacts carry no {", ".join(missing)}')
+    # One file per published name: every target packs the same partition table.
+    files = {file.name: file for components in targets.values()
+             for role, file in components.items() if role in RELEASE_ROLES}
+    for name in sorted(files):
+        print(name)
+    return {'files': '\n'.join(str(file) for _, file in sorted(files.items()))}
+
+
+def compare(args):
+    """Compare two build directories with the file names this module knows the build makes."""
+    compared, differing = 0, []
+    for components in COMPONENTS.values():
+        for built, _ in components.values():
+            left, right = args.left / built, args.right / built
+            if not left.exists() and not right.exists():
+                continue
+            if not (left.is_file() and right.is_file()):
+                differing.append(f'{built} is in one build only')
+                continue
+            compared += 1
+            if filecmp.cmp(left, right, shallow=False):
+                print(f'identical: {built}')
+            else:
+                differing.append(built)
+    if not compared and not differing:
+        raise SystemExit(f'no build outputs in {args.left} or {args.right}')
+    for line in differing:
+        print(f'differs:   {line}')
+    if differing:
+        raise SystemExit(1)
+    return {}
+
+
 def write_outputs(outputs, path):
     if path is None:
         for name, value in outputs.items():
@@ -188,7 +234,17 @@ def main():
     describe_parser.add_argument('--system-target', required=True)
     describe_parser.set_defaults(handler=describe)
 
-    for command in (pack_parser, describe_parser):
+    release_parser = commands.add_parser('release', help='report the files a GitHub release publishes')
+    release_parser.add_argument('--artifacts-dir', type=Path, required=True)
+    release_parser.set_defaults(handler=release)
+
+    compare_parser = commands.add_parser('compare', help='check that two build directories hold the same bytes')
+    compare_parser.add_argument('--left', type=Path, required=True)
+    compare_parser.add_argument('--right', type=Path, required=True)
+    # No outputs, but main() hands every command to write_outputs.
+    compare_parser.set_defaults(handler=compare, github_output=None)
+
+    for command in (pack_parser, describe_parser, release_parser):
         command.add_argument('--github-output', type=Path, help='append the outputs here instead of stdout')
 
     args = parser.parse_args()
