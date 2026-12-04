@@ -6,11 +6,11 @@ applyTo: ".github/**,scripts/**,assets/python/**,assets/scripts/**,assets/CMakeL
 
 ## Workflows
 
-- Jobs that touch hardware run on the self-hosted runner label declared in the actionlint configuration; everything else stays on a hosted runner. A new self-hosted label must be declared there too.
+- Jobs that touch hardware run in `flipperdevices/flipperone-system-testing`, dispatched by `mcu-system-smoke.yml`; every job in this repository stays on a hosted runner.
 - Jobs that publish artifacts, post comments or create releases must keep their fork  guard: fork pull requests cannot read secrets. Do not remove the guard.
 - Never echo, print or pass a secret on a command line; pass it through `env:` and let the  tool read it from the environment.
 - A workflow triggered from the target branch with access to secrets must not check out or execute pull-request code.
-- The build matrix comes from `CMakePresets.json` through `scripts/ci_presets.py`, and the build-links comment from the boards it lists. Do not add hand-written target lists to the workflow.
+- The build matrix comes from `CMakePresets.json` through `scripts/ci_presets.py`, and the published names from `scripts/mcu_artifacts.py`. Do not add hand-written target lists to the workflow.
 - Keep the agent environment workflow intact: its file name and job id are fixed by GitHub, and its steps must not install toolchains or run builds. The review runtime is source-only on purpose.
 
 ## Agent configuration
