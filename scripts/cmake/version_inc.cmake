@@ -1,22 +1,9 @@
-# Generates version.inc.h — the build metadata consumed by
-# lib/corelibs/lib/version/version.c. Runs in CMake script mode (-P) from the
-# version_inc target, i.e. on every build rather than once at configure time, so
-# the commit, branch and dirty flag always describe the tree actually being
-# compiled. The header is only rewritten when its content changes, so version.c
-# is not recompiled by a build that did not change anything git-visible.
-#
-# Also writes IDENTITY, the same values as JSON for the artifact manifest.
-#
-# Inputs (all -D):
-#   SOURCE_DIR       repository root, the git working tree to describe
-#   OUTPUT           path of the header to produce
-#   IDENTITY         path of the machine-readable metadata to produce
-#   CONFIG           build type, as CMAKE_BUILD_TYPE names it
-#   FIRMWARE_TARGET  numeric hardware target (f1 -> 1)
-#   FIRMWARE_ORIGIN  "Official" or a fork name
-#
-# CI overrides, read from the environment (set by scripts/get_env.py):
-#   COMMIT_SHA, BRANCH_NAME, DIST_SUFFIX
+# Generates version.inc.h (identity for lib/corelibs' version.c) and IDENTITY, the
+# same values as JSON for the artifact manifest. Runs from the version_inc target on
+# every build, so it describes the tree that was compiled; the header is rewritten
+# only on a change. -D inputs: SOURCE_DIR, OUTPUT, IDENTITY, CONFIG, FIRMWARE_TARGET,
+# FIRMWARE_ORIGIN. CI overrides COMMIT_SHA, BRANCH_NAME and DIST_SUFFIX from the
+# environment (scripts/get_env.py).
 
 foreach(_var SOURCE_DIR OUTPUT IDENTITY CONFIG FIRMWARE_TARGET FIRMWARE_ORIGIN)
     if(NOT DEFINED ${_var})
@@ -24,7 +11,7 @@ foreach(_var SOURCE_DIR OUTPUT IDENTITY CONFIG FIRMWARE_TARGET FIRMWARE_ORIGIN)
     endif()
 endforeach()
 
-# Runs a git command in SOURCE_DIR; leaves ${_out} empty on any failure.
+# Git in SOURCE_DIR; ${_out} stays empty on failure.
 function(_git _out)
     execute_process(
         COMMAND git -C "${SOURCE_DIR}" ${ARGN}
@@ -38,7 +25,7 @@ function(_git _out)
     set(${_out} "${_result}" PARENT_SCOPE)
 endfunction()
 
-# Environment override wins when set and non-empty, then git, then a fallback.
+# Environment override, else git, else the fallback.
 function(_pick _out _env _git_value _fallback)
     if(DEFINED ENV{${_env}} AND NOT "$ENV{${_env}}" STREQUAL "")
         set(${_out} "$ENV{${_env}}" PARENT_SCOPE)
@@ -83,8 +70,7 @@ if(NOT _version)
 endif()
 _pick(VERSION DIST_SUFFIX "${_version}" "unknown")
 
-# Untracked scratch dirs (local artifact folders, .copilot) must not make a
-# build report dirty: only tracked changes do.
+# Untracked scratch directories must not make a build dirty.
 _git(_status status --porcelain --untracked-files=no)
 if(_status)
     set(BUILD_DIRTY 1)
@@ -93,15 +79,14 @@ else()
 endif()
 
 _git(_origin remote get-url origin)
-# Clones record the URL they were cloned from, with or without the .git suffix.
+# The URL as cloned, with or without the .git suffix.
 string(REGEX REPLACE "\\.git$" "" _origin "${_origin}")
 set(GIT_ORIGIN "${_origin}")
 if(NOT GIT_ORIGIN)
     set(GIT_ORIGIN "unknown")
 endif()
 
-# The commit's own date, not the day of the build, so one commit always builds the
-# same bytes; a dirty tree is nobody's release and keeps today's date.
+# The commit's own date: one commit, one set of bytes. A dirty tree keeps today's.
 _git(_commit_date log -1 --format=%cs)
 if(BUILD_DIRTY OR "${_commit_date}" STREQUAL "")
     string(TIMESTAMP BUILD_DATE "%Y-%m-%d")
@@ -109,7 +94,7 @@ else()
     set(BUILD_DATE "${_commit_date}")
 endif()
 
-# Values end up inside C string literals
+# Values end up in C string literals
 foreach(_var GIT_COMMIT GIT_BRANCH VERSION GIT_ORIGIN FIRMWARE_ORIGIN)
     string(REPLACE "\\" "\\\\" ${_var} "${${_var}}")
     string(REPLACE "\"" "\\\"" ${_var} "${${_var}}")
@@ -129,8 +114,7 @@ set(_content "\
 #define FIRMWARE_ORIGIN \"${FIRMWARE_ORIGIN}\"
 ")
 
-# Write to a temporary and copy over only on change, so the header's mtime — and
-# with it the recompilation of version.c — moves only when the content does.
+# Copy only on a change, so version.c recompiles only when the metadata moved.
 get_filename_component(_out_dir "${OUTPUT}" DIRECTORY)
 file(MAKE_DIRECTORY "${_out_dir}")
 file(WRITE "${OUTPUT}.tmp" "${_content}")
@@ -142,7 +126,7 @@ if(NOT _copy_status EQUAL 0)
     message(FATAL_ERROR "version_inc.cmake: failed to write ${OUTPUT}")
 endif()
 
-# Same values for the artifact manifest; the escaping above is valid JSON as well.
+# The same values for the artifact manifest; the escaping above is valid JSON too.
 if(BUILD_DIRTY)
     set(_dirty true)
 else()

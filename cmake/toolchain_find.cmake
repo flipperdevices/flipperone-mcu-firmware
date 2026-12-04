@@ -1,6 +1,5 @@
-# The pinned toolchain: fbtenv's environment, else the installed release (e.g. an IDE).
-# Either wins over the Pico VS Code extension's paths, set above as plain variables, and
-# over a global PICO_SDK_PATH. -DPICO_SDK_PATH=<another SDK> opts out.
+# The pinned toolchain wins over the VS Code extension's paths and a global
+# PICO_SDK_PATH; -DPICO_SDK_PATH=<another SDK> opts out.
 file(READ "${CMAKE_CURRENT_LIST_DIR}/../toolchain.json" _fw_pin)
 string(JSON _fw_tag GET "${_fw_pin}" toolchain)
 if(DEFINED ENV{FLIPPERONE_TOOLCHAIN_HOME})
@@ -10,7 +9,7 @@ elseif(CMAKE_HOST_WIN32)
 else()
     set(_fw_home "$ENV{HOME}/.flipper/flipperone-mcu-toolchain")
 endif()
-# The tree's .toolchain link finds a release under a home the IDE does not know about
+# The tree's .toolchain link finds a release under a home an IDE does not know.
 set(_fw_root "")
 foreach(_fw_dir "${_fw_home}/${_fw_tag}" "${CMAKE_CURRENT_LIST_DIR}/../.toolchain")
     if(NOT _fw_root AND EXISTS "${_fw_dir}/cmake/initial-cache.cmake")
