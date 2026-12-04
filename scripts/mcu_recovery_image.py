@@ -13,31 +13,6 @@ import struct
 import sys
 from pathlib import Path
 
-# UF2 block: magic, flags, address, payload size, block number, block count, family.
-UF2_HEADER = struct.Struct('<8I')
-UF2_MAGIC_START = (0x0A324655, 0x9E5D5157)
-UF2_MAGIC_END = struct.Struct('<I')
-UF2_MAGIC_END_VALUE = 0x0AB16F30
-UF2_BLOCK_SIZE = 512
-UF2_PAYLOAD_AT = UF2_HEADER.size
-UF2_MAX_PAYLOAD = UF2_BLOCK_SIZE - UF2_PAYLOAD_AT - UF2_MAGIC_END.size
-# picotool's RP2350-E10 absolute block: extension tags, no image data.
-UF2_FLAG_EXTENSION_TAGS = 0x8000
-
-# Picobin (boot/picobin.h): a block is delimited by markers and holds 4-byte items.
-WORD = struct.Struct('<I')
-HALF = struct.Struct('<H')
-PICOBIN_BLOCK_START = 0xFFFFDED3
-PICOBIN_BLOCK_END = 0xAB123579
-PICOBIN_ITEM_TYPE_IMAGE_TYPE = 0x42
-# Item header: type, then the item size in words (header included), then the value words.
-PICOBIN_ITEM_TYPE_MASK = 0xFF
-PICOBIN_ITEM_WORDS_SHIFT = 8
-PICOBIN_ITEM_WORDS_MASK = 0xFF
-PICOBIN_MAX_ITEM_WORDS = 0x7F
-# PICOBIN_IMAGE_TYPE_EXE_TBYB_BITS.
-PICOBIN_IMAGE_TYPE_TBYB = 0x8000
-
 
 class ImageError(ValueError):
     """The file is not a firmware UF2 this script can work with."""
@@ -46,23 +21,34 @@ class ImageError(ValueError):
 class Uf2Block:
     """One 512-byte UF2 block: its header fields, and where its payload lives."""
 
+    # Magic, flags, address, payload size, block number, block count, family.
+    HEADER = struct.Struct('<8I')
+    MAGIC = (0x0A324655, 0x9E5D5157)
+    TAIL = struct.Struct('<I')
+    TAIL_MAGIC = 0x0AB16F30
+    SIZE = 512
+    PAYLOAD_AT = HEADER.size
+    MAX_PAYLOAD = SIZE - PAYLOAD_AT - TAIL.size
+    # picotool's RP2350-E10 absolute block: extension tags, no image data.
+    FLAG_EXTENSION_TAGS = 0x8000
+
     def __init__(self, data: bytes, offset: int):
-        if offset < 0 or offset + UF2_BLOCK_SIZE > len(data):
+        if offset < 0 or offset + self.SIZE > len(data):
             raise ImageError('the UF2 must be whole 512-byte blocks')
         (magic0, magic1, self.flags, self.address, self.size,
-         self.number, self.count, self.family) = UF2_HEADER.unpack_from(data, offset)
-        tail = UF2_MAGIC_END.unpack_from(data, offset + UF2_BLOCK_SIZE - UF2_MAGIC_END.size)[0]
-        if (magic0, magic1) != UF2_MAGIC_START or tail != UF2_MAGIC_END_VALUE:
+         self.number, self.count, self.family) = self.HEADER.unpack_from(data, offset)
+        tail = self.TAIL.unpack_from(data, offset + self.SIZE - self.TAIL.size)[0]
+        if (magic0, magic1) != self.MAGIC or tail != self.TAIL_MAGIC:
             raise ImageError('invalid UF2 magic')
-        if not 0 < self.size <= UF2_MAX_PAYLOAD:
+        if not 0 < self.size <= self.MAX_PAYLOAD:
             raise ImageError('invalid UF2 payload size')
-        self.payload_at = offset + UF2_PAYLOAD_AT
+        self.payload_at = offset + self.PAYLOAD_AT
         self.payload = memoryview(data)[self.payload_at:self.payload_at + self.size]
 
     @property
     def is_image(self) -> bool:
         """Whether this block carries image data rather than extension tags only."""
-        return not self.flags & UF2_FLAG_EXTENSION_TAGS
+        return not self.flags & self.FLAG_EXTENSION_TAGS
 
     @property
     def sequence(self) -> tuple[int, int]:
@@ -73,10 +59,10 @@ class Uf2File:
     """A UF2 file: its blocks, and each sequence of them complete."""
 
     def __init__(self, data: bytes):
-        if not data or len(data) % UF2_BLOCK_SIZE:
+        if not data or len(data) % Uf2Block.SIZE:
             raise ImageError('the UF2 must be whole 512-byte blocks')
         self.blocks = [
-            Uf2Block(data, offset) for offset in range(0, len(data), UF2_BLOCK_SIZE)]
+            Uf2Block(data, offset) for offset in range(0, len(data), Uf2Block.SIZE)]
         self._check_sequences()
 
     def _check_sequences(self) -> None:
@@ -98,25 +84,38 @@ class Uf2File:
 class PicobinItem:
     """An item of a picobin block, read from its one-word header."""
 
+    # The header packs the item type, then its size in words (header included).
+    HEADER = struct.Struct('<I')
+    VALUE = struct.Struct('<H')
+    TYPE_MASK = 0xFF
+    TYPE_IMAGE_TYPE = 0x42
+    WORDS_SHIFT = 8
+    WORDS_MASK = 0xFF
+    MAX_WORDS = 0x7F
+
     def __init__(self, block: Uf2Block, at: int):
-        self.header = WORD.unpack_from(block.payload, at)[0]
+        self.header = self.HEADER.unpack_from(block.payload, at)[0]
 
     @property
     def type(self) -> int:
-        return self.header & PICOBIN_ITEM_TYPE_MASK
+        return self.header & self.TYPE_MASK
 
     @property
     def words(self) -> int:
         """Size in 4-byte words, the header included."""
-        return (self.header >> PICOBIN_ITEM_WORDS_SHIFT) & PICOBIN_ITEM_WORDS_MASK
+        return (self.header >> self.WORDS_SHIFT) & self.WORDS_MASK
 
     @property
     def byte_size(self) -> int:
-        return self.words * WORD.size
+        return self.words * self.HEADER.size
 
 
 class ImageDefinition:
     """Locates the image type value of the start block's IMAGE_DEF item."""
+
+    # boot/picobin.h: a block is delimited by these and holds 4-byte items.
+    BLOCK_START = 0xFFFFDED3
+    BLOCK_END = 0xAB123579
 
     def __init__(self, uf2: Uf2File):
         self.file_offset = self._locate(uf2)
@@ -124,29 +123,28 @@ class ImageDefinition:
     def _locate(self, uf2: Uf2File) -> int:
         for block in uf2.image_blocks:
             for at in self._block_starts(block):
-                value = self._image_type_value(block, at + WORD.size)
+                value = self._image_type_value(block, at + PicobinItem.HEADER.size)
                 if value is not None:
                     return block.payload_at + value
         raise ImageError('no image definition in the start block')
 
-    @staticmethod
-    def _block_starts(block: Uf2Block):
-        for at in range(0, len(block.payload) - WORD.size + 1, WORD.size):
-            if WORD.unpack_from(block.payload, at)[0] == PICOBIN_BLOCK_START:
+    def _block_starts(self, block: Uf2Block):
+        step = PicobinItem.HEADER.size
+        for at in range(0, len(block.payload) - step + 1, step):
+            if PicobinItem.HEADER.unpack_from(block.payload, at)[0] == self.BLOCK_START:
                 yield at
 
-    @staticmethod
-    def _image_type_value(block: Uf2Block, at: int) -> int | None:
+    def _image_type_value(self, block: Uf2Block, at: int) -> int | None:
         """Offset of the image type value within the block payload, or None."""
-        while at + WORD.size <= len(block.payload):
-            if WORD.unpack_from(block.payload, at)[0] == PICOBIN_BLOCK_END:
+        while at + PicobinItem.HEADER.size <= len(block.payload):
+            if PicobinItem.HEADER.unpack_from(block.payload, at)[0] == self.BLOCK_END:
                 return None
             item = PicobinItem(block, at)
-            if item.type == PICOBIN_ITEM_TYPE_IMAGE_TYPE:
+            if item.type == PicobinItem.TYPE_IMAGE_TYPE:
                 if item.words != 1:
                     raise ImageError('unexpected image type item size')
-                return at + HALF.size
-            if not 1 <= item.words <= PICOBIN_MAX_ITEM_WORDS:
+                return at + PicobinItem.VALUE.size
+            if not 1 <= item.words <= PicobinItem.MAX_WORDS:
                 raise ImageError('unexpected picobin item size')
             at += item.byte_size
         return None
@@ -154,6 +152,9 @@ class ImageDefinition:
 
 class FirmwareImage:
     """A firmware UF2 and the picobin image type it carries."""
+
+    # PICOBIN_IMAGE_TYPE_EXE_TBYB_BITS.
+    TBYB = 0x8000
 
     def __init__(self, data: bytes):
         self.data = data
@@ -165,11 +166,11 @@ class FirmwareImage:
 
     @property
     def image_type(self) -> int:
-        return HALF.unpack_from(self.data, self.image_type_at)[0]
+        return PicobinItem.VALUE.unpack_from(self.data, self.image_type_at)[0]
 
     @property
     def try_before_buy(self) -> bool:
-        return bool(self.image_type & PICOBIN_IMAGE_TYPE_TBYB)
+        return bool(self.image_type & self.TBYB)
 
     def without_tbyb(self) -> bytes:
         """The same image with the try-before-you-buy bit cleared, nothing else changed."""
@@ -177,7 +178,7 @@ class FirmwareImage:
             raise ImageError(
                 f'the image is not try-before-you-buy: image type {self.image_type:#06x}')
         patched = bytearray(self.data)
-        HALF.pack_into(patched, self.image_type_at, self.image_type & ~PICOBIN_IMAGE_TYPE_TBYB)
+        PicobinItem.VALUE.pack_into(patched, self.image_type_at, self.image_type & ~self.TBYB)
         if sum(new != old for new, old in zip(patched, self.data)) != 1:
             raise ImageError('clearing the flag changed more than one byte')
         return bytes(patched)
