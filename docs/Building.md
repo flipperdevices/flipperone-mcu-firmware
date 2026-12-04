@@ -32,15 +32,25 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 | Preset | Builds |
 | --- | --- |
 | `f2-release` | f2 firmware (the default board) |
-| `f2-recovery` | f2 firmware and `recovery.uf2` |
 | `f2-debug` | f2 firmware, debug: `-Og`, `furi_assert` on |
 | `f1-release` | f1 firmware |
-| `f1-recovery` | f1 firmware and `recovery.uf2` |
 | `f1-debug` | f1 firmware, debug |
 
-`cmake --workflow --preset <name>` configures and builds in one command. CI builds every preset, with the same flags. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
+`cmake --workflow --preset <name>` configures and builds in one command. CI ships the release presets for a tag and the debug ones for everything else, with the same flags. A pull request and `dev` also build the release presets and throw the output away: a release preset that stops compiling fails on the pull request that broke it, not at the next tag. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
+
+Every build also produces `recovery.uf2` next to it: the partition table and the same firmware in one UF2, with the try-before-you-buy bit of the image type cleared by `scripts/mcu_recovery_image.py`, so the image boots on a plain reset. It is the same tree compiled once; the bit is the only difference.
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
+
+## Reproducible builds
+
+One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, and `VERSION` — two builds of one commit checked out as different branches, or with different `COMMIT_SHA`/`BRANCH_NAME`/`DIST_SUFFIX` overrides, differ by design. The `origin` URL is normalised without its `.git` suffix, so a clone that was made with one still matches.
+
+The same commit does **not** build to the same bytes on macOS and Linux: the toolchain releases ship `arm-none-eabi` libraries that were built on different machines, with their build paths and a slightly different layout inside them, and no source-side flag can rewrite a library that is already compiled. Reproducibility is per platform and toolchain release.
+
+`scripts/check_reproducible.sh <preset>` builds the preset twice in temporary directories and compares the results; it refuses a dirty tree. Tag builds do the same in CI before anything is released.
+
+Sources are recorded as `/src`, build outputs as `/build` and the toolchain's SDK as `/sdk`, so a debugger needs the reverse mapping: see [Debugging.md](Debugging.md#source-paths).
 
 ## Toolchain check
 

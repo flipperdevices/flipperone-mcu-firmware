@@ -5,26 +5,25 @@ on:
     branches:
       - dev
     tags:
-      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+*'
   pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Declaring 'permissions' drops every unlisted scope to 'none': 'contents: write' for the
-# release, 'issues' and 'pull-requests' for the PR comment (posted through the issues API).
 permissions:
   contents: write
   issues: write
   pull-requests: write
 
-# Tools are not configured here: .github/actions/toolchain sets up the
-# flipperone-mcu-toolchain release pinned in toolchain.json.
+env:
+  # The one build type whose output is packed and shipped: a tag ships release, everything
+  # else ships debug. The other type is still built on a branch and thrown away.
+  SHIPPED_BUILD_TYPE: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}
 
 jobs:
-  # Every configure preset in CMakePresets.json, so CI builds with the flags developers
-  # get; scripts/ci_presets.py fails if a board under targets/ has no firmware preset.
+  # Every configure preset in CMakePresets.json
   presets:
     runs-on: ubuntu-latest
     outputs:
@@ -39,8 +38,17 @@ jobs:
 
     - name: List presets
       id: list
+      env:
+        TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
       run: |
-        matrix=$(python3 scripts/ci_presets.py)
+        # A tag only builds the release presets. A branch builds both, so a release preset
+        # that no longer compiles fails on the pull request that broke it rather than at
+        # the next tag; the output of the type it does not ship is thrown away.
+        if [ "$TAGGED" = true ]; then
+          matrix=$(python3 scripts/ci_presets.py --build-type release)
+        else
+          matrix=$(python3 scripts/ci_presets.py --build-type debug release)
+        fi
         echo "presets: $matrix"
         echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -53,7 +61,6 @@ jobs:
       # One preset failing to build says nothing about the others, so let them finish
       fail-fast: false
       matrix:
-        # 'debug' presets are only checked to build, so they publish nothing
         include: ${{ fromJson(needs.presets.outputs.matrix) }}
 
     env:
@@ -110,6 +117,16 @@ jobs:
       working-directory: ${{github.workspace}}/firmware
       run: cmake --build --preset ${{ matrix.preset }}
 
+    # A release has to be rebuildable: the same tag built in another directory has to
+    # give the same bytes, the recovery image included.
+    - name: 'Rebuild and compare'
+      if: ${{ startsWith(github.ref, 'refs/tags/') }}
+      working-directory: ${{github.workspace}}/firmware
+      run: |
+        cmake --preset ${{ matrix.preset }} -B "$RUNNER_TEMP/repro"
+        cmake --build "$RUNNER_TEMP/repro"
+        python3 scripts/mcu_artifacts.py compare --left "$BUILD_DIR" --right "$RUNNER_TEMP/repro"
+
     - name: Fail if the build modified tracked files
       working-directory: ${{github.workspace}}/firmware
       shell: bash
@@ -123,7 +140,7 @@ jobs:
     # MemBrowse needs the linker script tree flattened into one directory; see
     # scripts/membrowse_ldscripts.sh for why and for what goes in.
     - name: Collect linker script for MemBrowse
-      if: ${{ matrix.variant == 'firmware' }}
+
       run: >
         ${{github.workspace}}/firmware/scripts/membrowse_ldscripts.sh
         ${{github.workspace}}/firmware
@@ -131,7 +148,8 @@ jobs:
         "$PICO_SDK_PATH"
 
     - name: Run MemBrowse analysis
-      if: ${{ matrix.variant == 'firmware' }}
+      # One report per board: the shipped build type writes it, the other one does not.
+      if: ${{ matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       uses: membrowse/membrowse-action@v1
       env:
         GIT_DIR: ${{github.workspace}}/firmware/.git
@@ -154,22 +172,22 @@ jobs:
         api_url: ${{ vars.MEMBROWSE_API_URL }}
 
     - name: 'Make artifacts directory'
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       run: |
         rm -rf artifacts
         mkdir artifacts
 
     # Published names have one owner, this script: no other job re-derives one.
+    # The build type that is not shipped on this ref stops here: its bytes are discarded.
     - name: 'Pack artifacts'
       id: pack
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       env:
         TARGET: ${{ matrix.target }}
-        VARIANT: ${{ matrix.variant }}
         SUFFIX: ${{ steps.names.outputs.suffix }}
       run: |
         python3 firmware/scripts/mcu_artifacts.py pack \
-          --variant "$VARIANT" \
+          --variant firmware \
           --target "$TARGET" \
           --suffix "$SUFFIX" \
           --build-dir "$BUILD_DIR" \
@@ -178,7 +196,7 @@ jobs:
 
     # Fixed name, so the jobs below can find it; the versioned names are in its manifest.
     - name: 'Stash artifacts for the jobs below'
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.pack.outputs.artifact_name }}
@@ -204,7 +222,8 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     needs: firmware
-    if: ${{ !github.event.pull_request.head.repo.fork }}
+    # A release candidate goes to the GitHub pre-release only, not to the update server.
+    if: ${{ !github.event.pull_request.head.repo.fork && !(startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-')) }}
     permissions:
       contents: read
     outputs:
@@ -302,35 +321,43 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
 
     steps:
-    # Merged: every target publishes the partition table under one name, and a release
-    # cannot hold two assets with the same name.
+    - uses: actions/checkout@v6
+      with:
+        sparse-checkout: scripts/mcu_artifacts.py
+        sparse-checkout-cone-mode: false
+
+    # Not merged: the manifest of each artifact stays in its own directory, so the file
+    # list comes from what the matrix jobs recorded.
     - name: 'Collect artifacts from every target'
       uses: actions/download-artifact@v4
       with:
         pattern: mcu-*
         path: artifacts
-        merge-multiple: true
+
+    - name: 'List the release files'
+      id: release
+      run: |
+        python3 scripts/mcu_artifacts.py release \
+          --artifacts-dir artifacts \
+          --github-output "$GITHUB_OUTPUT"
 
     - name: 'Create GitHub Release'
       uses: softprops/action-gh-release@v3
       with:
-        files: |
-          artifacts/*.uf2
-          artifacts/*.elf
+        files: ${{ steps.release.outputs.files }}
         generate_release_notes: true
         fail_on_unmatched_files: true
+        prerelease: ${{ contains(github.ref_name, '-') }}
+        make_latest: ${{ !contains(github.ref_name, '-') }}
 
-  # Branch protection requires a check named 'build'. A matrix job reports as
-  # 'firmware (f2-release)' and so on — names that change every time a preset
-  # is added — so the required check is this fixed-name job instead.
-  build:
+  # The single required check of the branch ruleset: it names the jobs it depends on, so
+  # the matrix can change without touching the ruleset.
+  checks:
     runs-on: ubuntu-latest
     needs: [firmware, publish, mcu-system-smoke]
     if: always()
 
     steps:
-    # A job skipped because something it needed failed still counts as success
-    # for a required check, so the results are inspected explicitly.
     - name: 'Check the jobs above'
       env:
         EVENT_NAME: ${{ github.event_name }}

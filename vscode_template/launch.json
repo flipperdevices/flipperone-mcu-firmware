@@ -18,6 +18,11 @@
             ],
             "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "runToEntryPoint": "main",
+            "preLaunchCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
+            ],
             // Slot A, booted once as an update so the try-before-you-buy image accepts itself
             "overrideLaunchCommands": ["monitor f1_program {${workspaceFolder}/build/current/flipperone-mcu-firmware.elf}"],
             "rttConfig": {
@@ -51,6 +56,11 @@
                 "${workspaceFolder}/debug/flipperone-mcu.cfg"
             ],
             "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
+            "preAttachCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
+            ],
             "rttConfig": {
                 "enabled": true,
                 "address": "auto",
@@ -84,6 +94,11 @@
             ],
             "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "rtos": "FreeRTOS",
+            "preLaunchCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
+            ],
             "runToEntryPoint": "main",
             // Slot A, booted once as an update so the try-before-you-buy image accepts itself
             "overrideLaunchCommands": ["monitor f1_program {${workspaceFolder}/build/current/flipperone-mcu-firmware.elf}"],
@@ -119,6 +134,11 @@
             ],
             "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "rtos": "FreeRTOS",
+            "preAttachCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
+            ],
             "rttConfig": {
                 "enabled": true,
                 "address": "auto",

@@ -36,6 +36,18 @@ To load a new build and debug it from the start:
 (gdb) continue
 ```
 
+## Source paths
+
+A built image carries mapped paths: `/src` for the sources, `/build` for generated files, `/sdk` for the Pico SDK ([Building.md](Building.md#reproducible-builds)). gdb reads the sources once it is told where they are, otherwise it reports `No such file or directory` for every one of them:
+
+```shell
+arm-none-eabi-gdb build/current/flipperone-mcu-firmware.elf -ex "target extended-remote :3333" \
+  -ex "set substitute-path /src $(pwd)" -ex "set substitute-path /build $(pwd)/build/current" \
+  -ex "set substitute-path /sdk $(pwd)/.toolchain/pico-sdk"
+```
+
+The VSCode configurations ([`vscode_template/launch.json`](../vscode_template/launch.json)) set all three before connecting.
+
 ## Helpers
 
 | Proc | Use |

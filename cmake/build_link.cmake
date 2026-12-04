@@ -1,5 +1,5 @@
-# Points build/current at FW_BUILD_DIR when that is a build/<preset> directory, for
-# clangd, the debugger and tools. Runs at configure time and, with -P, on every build.
+# Points build/current at FW_BUILD_DIR for clangd, the debugger and the tools.
+# Runs at configure time and, with -P, on every build.
 cmake_path(GET FW_BUILD_DIR PARENT_PATH _fw_parent)
 cmake_path(GET FW_BUILD_DIR FILENAME _fw_name)
 if(NOT _fw_parent STREQUAL "${FW_SOURCE_DIR}/build" OR _fw_name STREQUAL "current")
@@ -7,7 +7,7 @@ if(NOT _fw_parent STREQUAL "${FW_SOURCE_DIR}/build" OR _fw_name STREQUAL "curren
 endif()
 set(_fw_link "${_fw_parent}/current")
 if(CMAKE_HOST_WIN32)
-    # A junction needs no symlink privilege; rmdir drops a link, never a full directory
+    # A junction needs no symlink privilege; rmdir drops a link, never a directory.
     file(TO_NATIVE_PATH "${_fw_link}" _fw_link_native)
     file(TO_NATIVE_PATH "${FW_BUILD_DIR}" _fw_dir_native)
     execute_process(COMMAND cmd /c rmdir "${_fw_link_native}" OUTPUT_QUIET ERROR_QUIET)
