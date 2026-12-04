@@ -17,7 +17,7 @@ python3 scripts/testops.py unit-tests                                # runs the 
 
 ### The CI stand
 
-[build.yml](../.github/workflows/build.yml) dispatches `pr-mcu-smoke.yml` in [`flipperdevices/flipperone-system-testing`](https://github.com/flipperdevices/flipperone-system-testing) through [mcu-system-smoke.yml](../.github/workflows/mcu-system-smoke.yml), and `scripts/system_smoke.py` sends the request and waits for the run. The request names both the run's firmware artifact and the published download URL: the artifact is the reliable source, the URL is what the stand fetches until it reads artifacts. `MCU_PR_TEST_TOKEN` needs Actions read on this repository for either. These settings are what the workflows read:
+[build.yml](../.github/workflows/build.yml) dispatches `pr-mcu-smoke.yml` in [`flipperdevices/flipperone-system-testing`](https://github.com/flipperdevices/flipperone-system-testing) through [mcu-system-smoke.yml](../.github/workflows/mcu-system-smoke.yml), and `scripts/system_smoke.py` sends the request and waits for the run. The request names the run's firmware artifact, which is where the stand takes the images from, and the published download URL, which binds that artifact to the branch and commit. `MCU_PR_TEST_TOKEN` needs Actions read on this repository. These settings are what the workflows read:
 
 | Name | Kind | Value |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ python3 scripts/testops.py unit-tests                                # runs the 
 
 The workflows read them without fallbacks, so an unset one fails the smoke job instead of quietly using another value; only the two marked "when unset" default, and they default inside `scripts/system_smoke.py`. Without them the required `build` check fails on every pull request, because the smoke job cannot dispatch.
 
-Because the stand downloads the build from the update server, that server gates the check as well: an upload the indexer rejects, or a download that is not served yet, fails the pull request for a reason outside it. The published name carries the commit, so the stand never tests a stale file silently.
+Because the stand reads the artifact and not the update server, an indexer or CDN problem cannot fail or delay the check: a rejected upload, or a download that is not served yet, no longer reaches the stand. The artifact's `manifest.json` carries the commit, so the stand never tests a stale build.
 
 ## Host tests
 
