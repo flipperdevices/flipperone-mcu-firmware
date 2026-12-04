@@ -11,13 +11,14 @@
 #   SOURCE_DIR       repository root, the git working tree to describe
 #   OUTPUT           path of the header to produce
 #   IDENTITY         path of the machine-readable metadata to produce
+#   CONFIG           build type, as CMAKE_BUILD_TYPE names it
 #   FIRMWARE_TARGET  numeric hardware target (f1 -> 1)
 #   FIRMWARE_ORIGIN  "Official" or a fork name
 #
 # CI overrides, read from the environment (set by scripts/get_env.py):
 #   COMMIT_SHA, BRANCH_NAME, DIST_SUFFIX
 
-foreach(_var SOURCE_DIR OUTPUT IDENTITY FIRMWARE_TARGET FIRMWARE_ORIGIN)
+foreach(_var SOURCE_DIR OUTPUT IDENTITY CONFIG FIRMWARE_TARGET FIRMWARE_ORIGIN)
     if(NOT DEFINED ${_var})
         message(FATAL_ERROR "version_inc.cmake: -D${_var} is required")
     endif()
@@ -151,6 +152,7 @@ set(_json "{
   \"commit\": \"${GIT_COMMIT}\",
   \"branch\": \"${GIT_BRANCH}\",
   \"version\": \"${VERSION}\",
+  \"config\": \"${CONFIG}\",
   \"dirty\": ${_dirty},
   \"date\": \"${BUILD_DATE}\"
 }

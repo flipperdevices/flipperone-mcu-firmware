@@ -5,7 +5,6 @@ on:
     branches:
       - dev
     tags:
-      # Globs, not regexes: X.Y.Z and X.Y.Z-<suffix> in one pattern.
       - '[0-9]+.[0-9]+.[0-9]+*'
   pull_request:
 
@@ -34,8 +33,11 @@ jobs:
 
     - name: List presets
       id: list
+      env:
+        # Tags ship, everything else runs on a stand: a tag builds the release presets.
+        BUILD_TYPE: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}
       run: |
-        matrix=$(python3 scripts/ci_presets.py)
+        matrix=$(python3 scripts/ci_presets.py --build-type "$BUILD_TYPE")
         echo "presets: $matrix"
         echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -48,11 +50,11 @@ jobs:
       # One preset failing to build says nothing about the others, so let them finish
       fail-fast: false
       matrix:
-        # 'debug' presets are only checked to build, so they publish nothing
         include: ${{ fromJson(needs.presets.outputs.matrix) }}
 
     env:
       BUILD_DIR: ${{ github.workspace }}/firmware/build/${{ matrix.preset }}
+      RECOVERY_DIR: ${{ github.workspace }}/firmware/build/${{ matrix.preset }}-recovery
 
     # Identical across the matrix — the targets only differ in what they build
     outputs:
@@ -105,15 +107,26 @@ jobs:
       working-directory: ${{github.workspace}}/firmware
       run: cmake --build --preset ${{ matrix.preset }}
 
+    # The recovery image needs a firmware that boots without a flash-update handshake
+    # (no TBYB), which is compiled in, so it is a second build of the same tree.
+    - name: 'Build the recovery image'
+      working-directory: ${{github.workspace}}/firmware
+      run: |
+        cmake --preset ${{ matrix.preset }} -B "$RECOVERY_DIR" -DFW_RECOVERY=ON
+        cmake --build "$RECOVERY_DIR"
+
     # A release has to be rebuildable: the same tag built in another directory has to
     # give the same bytes.
     - name: 'Rebuild and compare'
-      if: ${{ startsWith(github.ref, 'refs/tags/') && matrix.variant != 'debug' }}
+      if: ${{ startsWith(github.ref, 'refs/tags/') }}
       working-directory: ${{github.workspace}}/firmware
       run: |
         cmake --preset ${{ matrix.preset }} -B "$RUNNER_TEMP/repro"
         cmake --build "$RUNNER_TEMP/repro"
         python3 scripts/mcu_artifacts.py compare --left "$BUILD_DIR" --right "$RUNNER_TEMP/repro"
+        cmake --preset ${{ matrix.preset }} -B "$RUNNER_TEMP/repro-recovery" -DFW_RECOVERY=ON
+        cmake --build "$RUNNER_TEMP/repro-recovery"
+        python3 scripts/mcu_artifacts.py compare --left "$RECOVERY_DIR" --right "$RUNNER_TEMP/repro-recovery"
 
     - name: Fail if the build modified tracked files
       working-directory: ${{github.workspace}}/firmware
@@ -128,7 +141,7 @@ jobs:
     # MemBrowse needs the linker script tree flattened into one directory; see
     # scripts/membrowse_ldscripts.sh for why and for what goes in.
     - name: Collect linker script for MemBrowse
-      if: ${{ matrix.variant == 'firmware' }}
+
       run: >
         ${{github.workspace}}/firmware/scripts/membrowse_ldscripts.sh
         ${{github.workspace}}/firmware
@@ -136,7 +149,6 @@ jobs:
         "$PICO_SDK_PATH"
 
     - name: Run MemBrowse analysis
-      if: ${{ matrix.variant == 'firmware' }}
       uses: membrowse/membrowse-action@v1
       env:
         GIT_DIR: ${{github.workspace}}/firmware/.git
@@ -159,7 +171,7 @@ jobs:
         api_url: ${{ vars.MEMBROWSE_API_URL }}
 
     - name: 'Make artifacts directory'
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      if: ${{ !github.event.pull_request.head.repo.fork }}
       run: |
         rm -rf artifacts
         mkdir artifacts
@@ -167,23 +179,23 @@ jobs:
     # Published names have one owner, this script: no other job re-derives one.
     - name: 'Pack artifacts'
       id: pack
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      if: ${{ !github.event.pull_request.head.repo.fork }}
       env:
         TARGET: ${{ matrix.target }}
-        VARIANT: ${{ matrix.variant }}
         SUFFIX: ${{ steps.names.outputs.suffix }}
       run: |
         python3 firmware/scripts/mcu_artifacts.py pack \
-          --variant "$VARIANT" \
+          --variant firmware \
           --target "$TARGET" \
           --suffix "$SUFFIX" \
           --build-dir "$BUILD_DIR" \
+          --recovery-dir "$RECOVERY_DIR" \
           --out artifacts \
           --github-output "$GITHUB_OUTPUT"
 
     # Fixed name, so the jobs below can find it; the versioned names are in its manifest.
     - name: 'Stash artifacts for the jobs below'
-      if: ${{ !github.event.pull_request.head.repo.fork && matrix.variant != 'debug' }}
+      if: ${{ !github.event.pull_request.head.repo.fork }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.pack.outputs.artifact_name }}
@@ -337,17 +349,12 @@ jobs:
         prerelease: ${{ contains(github.ref_name, '-') }}
         make_latest: ${{ !contains(github.ref_name, '-') }}
 
-  # Branch protection requires a check named 'build'. A matrix job reports as
-  # 'firmware (f2-release)' and so on — names that change every time a preset
-  # is added — so the required check is this fixed-name job instead.
   build:
     runs-on: ubuntu-latest
     needs: [firmware, publish, mcu-system-smoke]
     if: always()
 
     steps:
-    # A job skipped because something it needed failed still counts as success
-    # for a required check, so the results are inspected explicitly.
     - name: 'Check the jobs above'
       env:
         EVENT_NAME: ${{ github.event_name }}

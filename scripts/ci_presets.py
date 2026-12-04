@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Print the CI build matrix: every visible configure preset in CMakePresets.json.
 
-    python3 scripts/ci_presets.py   # [{"preset": "f2-release", "target": "f2", "variant": "firmware"}, ...]
+    python3 scripts/ci_presets.py --build-type debug
+    # [{"preset": "f2-debug", "target": "f2", "build_type": "debug"}, ...]
 
-The variant is "debug" for a Debug build, "recovery" for FW_RECOVERY=ON, else
-"firmware". Fails if a board under targets/ has no firmware preset.
+The build type is "debug" for a Debug preset and "release" for the rest: CI builds the
+release presets for a tag and the debug ones otherwise. Fails if a board under targets/
+lacks either.
 """
 
+import argparse
 import json
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+BUILD_TYPES = ("release", "debug")
 
 
 def cache_variables(presets, name):
@@ -32,25 +36,25 @@ def matrix(presets_json, targets):
         if preset.get("hidden"):
             continue
         variables = cache_variables(presets, name)
-        if variables.get("CMAKE_BUILD_TYPE") == "Debug":
-            variant = "debug"
-        elif variables.get("FW_RECOVERY") == "ON":
-            variant = "recovery"
-        else:
-            variant = "firmware"
-        entries.append({"preset": name, "target": variables.get("FW_TARGET", "f2"), "variant": variant})
-    pairs = [(e["target"], e["variant"]) for e in entries]
-    problems = [f"several presets build {t} {v}" for t, v in sorted(set(pairs)) if pairs.count((t, v)) > 1]
-    problems += [f"targets/{t} has no firmware preset" for t in targets if (t, "firmware") not in pairs]
+        kind = "debug" if variables.get("CMAKE_BUILD_TYPE") == "Debug" else "release"
+        entries.append({"preset": name, "target": variables.get("FW_TARGET", "f2"), "build_type": kind})
+    pairs = [(e["target"], e["build_type"]) for e in entries]
+    problems = [f"several presets build {t} {b}" for t, b in sorted(set(pairs)) if pairs.count((t, b)) > 1]
+    problems += [f"targets/{t} has no {b} preset" for t in targets for b in BUILD_TYPES if (t, b) not in pairs]
     if problems:
         raise ValueError("CMakePresets.json: " + "; ".join(problems))
     return entries
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--build-type", choices=BUILD_TYPES, help="only the presets of this type")
+    args = parser.parse_args()
     targets = sorted(d.parent.name for d in (REPO / "targets").glob("*/target.cmake"))
     try:
         entries = matrix(json.loads((REPO / "CMakePresets.json").read_text()), targets)
+        if args.build_type:
+            entries = [entry for entry in entries if entry["build_type"] == args.build_type]
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

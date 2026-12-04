@@ -21,11 +21,10 @@
         },
         {
             "label": "Build f2 recovery",
-            "detail": "Configure and build the f2-recovery preset: firmware and recovery.uf2",
-            "type": "process",
-            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
-            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
-            "args": ["--workflow", "--preset", "f2-recovery"],
+            "detail": "Build the recovery.uf2 of f2 in build/f2-recovery",
+            "type": "shell",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake --preset f2-release -B build/f2-recovery -DFW_RECOVERY=ON && ${workspaceFolder}/.toolchain/tools/cmake/bin/cmake --build build/f2-recovery",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe --preset f2-release -B build/f2-recovery -DFW_RECOVERY=ON && ${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe --build build/f2-recovery"},
             "group": "build",
             "problemMatcher": []
         },
@@ -51,11 +50,10 @@
         },
         {
             "label": "Build f1 recovery",
-            "detail": "Configure and build the f1-recovery preset: firmware and recovery.uf2",
-            "type": "process",
-            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
-            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
-            "args": ["--workflow", "--preset", "f1-recovery"],
+            "detail": "Build the recovery.uf2 of f1 in build/f1-recovery",
+            "type": "shell",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake --preset f1-release -B build/f1-recovery -DFW_RECOVERY=ON && ${workspaceFolder}/.toolchain/tools/cmake/bin/cmake --build build/f1-recovery",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe --preset f1-release -B build/f1-recovery -DFW_RECOVERY=ON && ${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe --build build/f1-recovery"},
             "group": "build",
             "problemMatcher": []
         },

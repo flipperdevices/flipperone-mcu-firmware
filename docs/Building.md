@@ -32,13 +32,18 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 | Preset | Builds |
 | --- | --- |
 | `f2-release` | f2 firmware (the default board) |
-| `f2-recovery` | f2 firmware and `recovery.uf2` |
 | `f2-debug` | f2 firmware, debug: `-Og`, `furi_assert` on |
 | `f1-release` | f1 firmware |
-| `f1-recovery` | f1 firmware and `recovery.uf2` |
 | `f1-debug` | f1 firmware, debug |
 
-`cmake --workflow --preset <name>` configures and builds in one command. CI builds every preset, with the same flags. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
+`cmake --workflow --preset <name>` configures and builds in one command. CI builds the release presets for a tag and the debug ones for everything else, with the same flags. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
+
+The recovery image is a second build of the same tree with `-DFW_RECOVERY=ON`: its firmware has to boot without a flash-update handshake (no TBYB), which is compiled in, so it cannot share the regular firmware. CI builds it next to every firmware build and publishes it with the rest:
+
+```shell
+cmake --preset f2-release -B build/f2-recovery -DFW_RECOVERY=ON
+cmake --build build/f2-recovery
+```
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
 

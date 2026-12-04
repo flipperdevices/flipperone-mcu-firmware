@@ -25,6 +25,7 @@ add_custom_target(version_inc
         "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
         "-DOUTPUT=${VERSION_INC_H}"
         "-DIDENTITY=${VERSION_INC_JSON}"
+        "-DCONFIG=${CMAKE_BUILD_TYPE}"
         "-DFIRMWARE_TARGET=${FIRMWARE_TARGET}"
         "-DFIRMWARE_ORIGIN=${FIRMWARE_ORIGIN}"
         -P "${CMAKE_CURRENT_LIST_DIR}/version_inc.cmake"
