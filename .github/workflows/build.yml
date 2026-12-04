@@ -78,6 +78,8 @@ jobs:
         submodules: recursive
         fetch-depth: 0
         fetch-tags: true
+        # Build the commit the image will name: the PR head, not the merge ref.
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
     - name: 'Get commit details'
       id: names

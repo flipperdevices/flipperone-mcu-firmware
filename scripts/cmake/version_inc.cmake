@@ -5,16 +5,19 @@
 # compiled. The header is only rewritten when its content changes, so version.c
 # is not recompiled by a build that did not change anything git-visible.
 #
+# Also writes IDENTITY, the same values as JSON for the artifact manifest.
+#
 # Inputs (all -D):
 #   SOURCE_DIR       repository root, the git working tree to describe
 #   OUTPUT           path of the header to produce
+#   IDENTITY         path of the machine-readable metadata to produce
 #   FIRMWARE_TARGET  numeric hardware target (f1 -> 1)
 #   FIRMWARE_ORIGIN  "Official" or a fork name
 #
 # CI overrides, read from the environment (set by scripts/get_env.py):
 #   COMMIT_SHA, BRANCH_NAME, DIST_SUFFIX
 
-foreach(_var SOURCE_DIR OUTPUT FIRMWARE_TARGET FIRMWARE_ORIGIN)
+foreach(_var SOURCE_DIR OUTPUT IDENTITY FIRMWARE_TARGET FIRMWARE_ORIGIN)
     if(NOT DEFINED ${_var})
         message(FATAL_ERROR "version_inc.cmake: -D${_var} is required")
     endif()
@@ -47,6 +50,18 @@ endfunction()
 
 _git(_commit rev-parse --short HEAD)
 _pick(GIT_COMMIT COMMIT_SHA "${_commit}" "unknown")
+
+# The identity has to describe the tree that was compiled.
+if(DEFINED ENV{COMMIT_SHA} AND NOT "$ENV{COMMIT_SHA}" STREQUAL "")
+    _git(_head rev-parse HEAD)
+    if(NOT "${_head}" STREQUAL "")
+        string(LENGTH "$ENV{COMMIT_SHA}" _sha_length)
+        string(SUBSTRING "${_head}" 0 ${_sha_length} _head_prefix)
+        if(NOT "${_head_prefix}" STREQUAL "$ENV{COMMIT_SHA}")
+            message(FATAL_ERROR "version_inc.cmake: HEAD ${_head} is not COMMIT_SHA $ENV{COMMIT_SHA}")
+        endif()
+    endif()
+endif()
 
 _git(_branch rev-parse --abbrev-ref HEAD)
 _pick(GIT_BRANCH BRANCH_NAME "${_branch}" "unknown")
@@ -110,3 +125,21 @@ file(REMOVE "${OUTPUT}.tmp")
 if(NOT _copy_status EQUAL 0)
     message(FATAL_ERROR "version_inc.cmake: failed to write ${OUTPUT}")
 endif()
+
+# Same values for the artifact manifest; the escaping above is valid JSON as well.
+if(BUILD_DIRTY)
+    set(_dirty true)
+else()
+    set(_dirty false)
+endif()
+set(_json "{
+  \"commit\": \"${GIT_COMMIT}\",
+  \"branch\": \"${GIT_BRANCH}\",
+  \"version\": \"${VERSION}\",
+  \"dirty\": ${_dirty},
+  \"date\": \"${BUILD_DATE}\"
+}
+")
+get_filename_component(_json_dir "${IDENTITY}" DIRECTORY)
+file(MAKE_DIRECTORY "${_json_dir}")
+file(WRITE "${IDENTITY}" "${_json}")
