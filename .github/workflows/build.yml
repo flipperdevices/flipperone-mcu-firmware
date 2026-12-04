@@ -189,12 +189,13 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/mcu-system-smoke.yml
-    # The URL is built here, from the names publish reports: a job output that contains the
-    # masked download host is dropped. Same root as the comment below.
+    # The root and the branch go in once, from the names publish reports: a job output that
+    # contains the masked download host is dropped.
     with:
       artifact: ${{ needs.publish.outputs.system_artifact }}
-      firmware_url: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}/${{ needs.publish.outputs.system_firmware }}
-      table_url: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}/${{ needs.publish.outputs.partition_table }}
+      base_url: ${{ vars.FONE_MCU_FIRMWARE_URL }}/${{ needs.firmware.outputs.branch_name }}
+      firmware_name: ${{ needs.publish.outputs.system_firmware }}
+      table_name: ${{ needs.publish.outputs.partition_table }}
     secrets:
       MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
 
@@ -226,7 +227,7 @@ jobs:
     - name: 'Describe what was published'
       id: describe
       env:
-        SYSTEM_TARGET: ${{ vars.FONE_MCU_SYSTEM_TARGET || 'f2' }}
+        SYSTEM_TARGET: ${{ vars.FONE_MCU_SYSTEM_TARGET }}
       run: |
         python3 scripts/mcu_artifacts.py describe \
           --artifacts-dir artifacts \
@@ -262,7 +263,7 @@ jobs:
     - name: 'Compose comment'
       env:
         COMMIT_SHA: ${{ needs.firmware.outputs.commit_sha }}
-        BASE: ${{ vars.FONE_MCU_FIRMWARE_URL || 'https://update.flipperzero.one/builds/flipper-one-mcu' }}/${{ needs.firmware.outputs.branch_name }}
+        BASE: ${{ vars.FONE_MCU_FIRMWARE_URL }}/${{ needs.firmware.outputs.branch_name }}
         PARTITION_TABLE: ${{ needs.publish.outputs.partition_table }}
         FILES: ${{ needs.publish.outputs.files }}
       run: |

@@ -17,21 +17,21 @@ python3 scripts/testops.py unit-tests                                # runs the 
 
 ### The CI stand
 
-[build.yml](../.github/workflows/build.yml) dispatches `pr-mcu-smoke.yml` in [`flipperdevices/flipperone-system-testing`](https://github.com/flipperdevices/flipperone-system-testing) through [mcu-system-smoke.yml](../.github/workflows/mcu-system-smoke.yml), and `scripts/system_smoke.py` sends the request and waits for the run. The request names both the run's firmware artifact and the published download URLs: the artifact is the reliable source, the URLs are what the stand fetches until it reads artifacts. `MCU_PR_TEST_TOKEN` needs Actions read on this repository for either. A fork in another repository needs these settings:
+[build.yml](../.github/workflows/build.yml) dispatches `pr-mcu-smoke.yml` in [`flipperdevices/flipperone-system-testing`](https://github.com/flipperdevices/flipperone-system-testing) through [mcu-system-smoke.yml](../.github/workflows/mcu-system-smoke.yml), and `scripts/system_smoke.py` sends the request and waits for the run. The request names both the run's firmware artifact and the published download URL: the artifact is the reliable source, the URL is what the stand fetches until it reads artifacts. `MCU_PR_TEST_TOKEN` needs Actions read on this repository for either. These settings are what the workflows read:
 
 | Name | Kind | Value |
 | --- | --- | --- |
-| `FONE_MCU_SYSTEM_TARGET` | variable | Board the stand has; `f2` when unset |
-| `FONE_MCU_FIRMWARE_URL` | variable | Root the build is published under, without the branch; the public update server when unset |
-| `FONE_SYSTEM_TESTS_REPOSITORY` | variable | `owner/repo` of the system tests; no default |
-| `FONE_SYSTEM_TESTS_REPORTS_URL` | variable | Root of the Allure reports; no default |
-| `FONE_SYSTEM_TESTS_WORKFLOW` | variable | `pr-mcu-smoke.yml` or `nightly-mcu.yml`; no default |
+| `FONE_MCU_SYSTEM_TARGET` | variable | Board the stand has |
+| `FONE_MCU_FIRMWARE_URL` | variable | Root the build is published under, without the branch |
+| `FONE_SYSTEM_TESTS_REPOSITORY` | variable | `owner/repo` of the system tests |
+| `FONE_SYSTEM_TESTS_REPORTS_URL` | variable | Root of the Allure reports |
+| `FONE_SYSTEM_TESTS_WORKFLOW` | variable | Receiving workflow: `nightly-mcu.yml` until `pr-mcu-smoke.yml` is registered on the default branch |
 | `FONE_SYSTEM_TESTS_REF` | variable | Ref of the system tests to run; `main` when unset |
-| `FONE_MCU_LINUX_BUILD` | variable | Linux build to pin; the stand keeps its own when unset |
+| `FONE_MCU_LINUX_BUILD` | variable | Linux build to pin; leave it unset to keep the Linux the stand already has |
 | `FONE_MCU_LINUX_CHANNEL` | variable | Linux channel; `nightly` when unset |
 | `MCU_PR_TEST_TOKEN` | secret | Dispatches the run and reads it back |
 
-Without them the required `build` check fails on every pull request, because the smoke job cannot dispatch.
+The workflows read them without fallbacks, so an unset one fails the smoke job instead of quietly using another value; only the two marked "when unset" default, and they default inside `scripts/system_smoke.py`. Without them the required `build` check fails on every pull request, because the smoke job cannot dispatch.
 
 Because the stand downloads the build from the update server, that server gates the check as well: an upload the indexer rejects, or a download that is not served yet, fails the pull request for a reason outside it. The published name carries the commit, so the stand never tests a stale file silently.
 
