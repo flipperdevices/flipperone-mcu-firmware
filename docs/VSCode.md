@@ -20,7 +20,7 @@ Ctrl+Shift+B (Cmd+Shift+B on macOS) lists the tasks:
 | Task | Does |
 | --- | --- |
 | **Build** | Builds the preset selected in CMake Tools |
-| **Build f2**, **Build f2 recovery**, **Build f2 debug**, **Build f1**, **Build f1 recovery**, **Build f1 debug** | Configures and builds that preset, or the recovery image of the target |
+| **Build f2**, **Build f2 debug**, **Build f1**, **Build f1 debug** | Configures and builds that preset, recovery image included |
 | **Flash** | Builds, then flashes `build/current` over SWD with `scripts/flash.py` ([Flashing.md](Flashing.md#over-swd)) |
 | **Flash over USB (BOOTSEL)**, **Write partition table over USB (BOOTSEL)** | Build, then load into an MCU already in BOOTSEL mode with picotool |
 

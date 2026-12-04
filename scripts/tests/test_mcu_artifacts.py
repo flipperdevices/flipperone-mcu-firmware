@@ -13,8 +13,7 @@ IDENTITY = {'commit': 'abc12345', 'branch': 'feat/branch', 'version': SUFFIX,
             'config': 'Release', 'dirty': False, 'date': '2026-12-04'}
 
 BUILD_OUTPUTS = ('flipperone-mcu-firmware.bin', 'flipperone-mcu-firmware.uf2',
-                 'flipperone-mcu-firmware.elf', 'partition_table.uf2')
-RECOVERY_OUTPUTS = ('recovery.uf2',)
+                 'flipperone-mcu-firmware.elf', 'partition_table.uf2', 'recovery.uf2')
 
 
 def fake_build(directory, names=BUILD_OUTPUTS, identity=IDENTITY):
@@ -28,9 +27,9 @@ def fake_build(directory, names=BUILD_OUTPUTS, identity=IDENTITY):
     return directory
 
 
-def pack_arguments(build_dir, recovery_dir, out, target='f2'):
+def pack_arguments(build_dir, out, target='f2'):
     return argparse.Namespace(variant='firmware', target=target, suffix=SUFFIX,
-                              build_dir=build_dir, recovery_dir=recovery_dir, out=out)
+                              build_dir=build_dir, out=out)
 
 
 def describe_arguments(artifacts_dir, system_target='f2'):
@@ -46,16 +45,14 @@ def compare_arguments(left, right):
 
 
 def builds(tmp_path, target, identity=IDENTITY):
-    """The two build directories a matrix job produces for one target."""
-    return (fake_build(tmp_path / f'build-{target}', identity=identity),
-            fake_build(tmp_path / f'build-{target}-recovery', RECOVERY_OUTPUTS, identity=None))
+    """The build directory a matrix job produces for one target."""
+    return fake_build(tmp_path / f'build-{target}', identity=identity)
 
 
 def packed(tmp_path, target, identity=IDENTITY):
     """Pack one target the way a matrix job does."""
-    build_dir, recovery_dir = builds(tmp_path, target, identity)
     out = tmp_path / 'artifacts' / f'mcu-{target}-firmware'
-    mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, out, target=target))
+    mcu_artifacts.pack(pack_arguments(builds(tmp_path, target, identity), out, target=target))
     return out
 
 
@@ -73,9 +70,7 @@ def test_pack_moves_outputs_under_the_published_names(tmp_path):
 
 
 def test_pack_names_the_artifact_after_target_and_variant(tmp_path):
-    build_dir, recovery_dir = builds(tmp_path, 'f1')
-
-    outputs = mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f1-firmware',
+    outputs = mcu_artifacts.pack(pack_arguments(builds(tmp_path, 'f1'), tmp_path / 'artifacts' / 'mcu-f1-firmware',
                                                 target='f1'))
 
     assert outputs == {'artifact_name': 'mcu-f1-firmware'}
@@ -97,26 +92,24 @@ def test_pack_records_the_manifest(tmp_path):
     assert manifest['components']['recovery_uf2'] == f'flipper-one-mcu-f2-recovery-{SUFFIX}.uf2'
 
 
-def test_pack_takes_the_recovery_image_from_its_own_build(tmp_path):
-    build_dir, recovery_dir = builds(tmp_path, 'f2')
-    (recovery_dir / 'recovery.uf2').unlink()
+def test_pack_needs_the_recovery_image_from_the_build(tmp_path):
+    build_dir = builds(tmp_path, 'f2')
+    (build_dir / 'recovery.uf2').unlink()
 
     with pytest.raises(SystemExit, match='produced no recovery.uf2'):
-        mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+        mcu_artifacts.pack(pack_arguments(build_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
 
 
 def test_pack_needs_the_build_identity(tmp_path):
-    build_dir, recovery_dir = builds(tmp_path, 'f2', identity=None)
-
     with pytest.raises(SystemExit, match='has no generated/version/version.json'):
-        mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+        mcu_artifacts.pack(pack_arguments(builds(tmp_path, 'f2', identity=None),
+                                          tmp_path / 'artifacts' / 'mcu-f2-firmware'))
 
 
 def test_pack_needs_every_identity_field(tmp_path):
-    build_dir, recovery_dir = builds(tmp_path, 'f2', identity={'commit': 'abc12345', 'dirty': False})
-
     with pytest.raises(SystemExit, match='states no branch, version, config, date'):
-        mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+        mcu_artifacts.pack(pack_arguments(builds(tmp_path, 'f2', identity={'commit': 'abc12345', 'dirty': False}),
+                                          tmp_path / 'artifacts' / 'mcu-f2-firmware'))
 
 
 @pytest.mark.parametrize('field,value,match', [
@@ -125,30 +118,29 @@ def test_pack_needs_every_identity_field(tmp_path):
     ('dirty', 'false', "states 'false' as the dirty flag"),
 ])
 def test_pack_needs_a_well_formed_identity(tmp_path, field, value, match):
-    build_dir, recovery_dir = builds(tmp_path, 'f2', identity={**IDENTITY, field: value})
-
     with pytest.raises(SystemExit, match=match):
-        mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+        mcu_artifacts.pack(pack_arguments(builds(tmp_path, 'f2', identity={**IDENTITY, field: value}),
+                                          tmp_path / 'artifacts' / 'mcu-f2-firmware'))
 
 
 def test_pack_rejects_an_identity_that_is_not_json(tmp_path):
-    build_dir, recovery_dir = builds(tmp_path, 'f2')
+    build_dir = builds(tmp_path, 'f2')
     (build_dir / 'generated' / 'version' / 'version.json').write_text('commit: abc12345')
 
     with pytest.raises(SystemExit, match='is not valid JSON'):
-        mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+        mcu_artifacts.pack(pack_arguments(build_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
 
 
 def test_pack_fails_loudly_when_the_build_output_is_missing(tmp_path):
-    build_dir, recovery_dir = builds(tmp_path, 'f2')
+    build_dir = builds(tmp_path, 'f2')
     (build_dir / 'partition_table.uf2').unlink()
 
     with pytest.raises(SystemExit, match='produced no partition_table.uf2'):
-        mcu_artifacts.pack(pack_arguments(build_dir, recovery_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
+        mcu_artifacts.pack(pack_arguments(build_dir, tmp_path / 'artifacts' / 'mcu-f2-firmware'))
 
 
 def test_pack_rejects_an_unknown_variant(tmp_path):
-    arguments = pack_arguments(tmp_path, tmp_path, tmp_path / 'artifacts' / 'x')
+    arguments = pack_arguments(tmp_path, tmp_path / 'artifacts' / 'x')
     arguments.variant = 'debug'
 
     with pytest.raises(SystemExit, match='unknown variant'):
@@ -259,11 +251,13 @@ def test_compare_needs_the_same_files_on_both_sides(tmp_path):
         mcu_artifacts.compare(compare_arguments(left, right))
 
 
-def test_compare_handles_the_recovery_build_on_its_own(tmp_path):
-    left = fake_build(tmp_path / 'left', RECOVERY_OUTPUTS)
-    right = fake_build(tmp_path / 'right', RECOVERY_OUTPUTS)
+def test_compare_reports_a_differing_recovery_image(tmp_path):
+    left = fake_build(tmp_path / 'left')
+    right = fake_build(tmp_path / 'right')
+    (right / 'recovery.uf2').write_bytes(b'other')
 
-    assert mcu_artifacts.compare(compare_arguments(left, right)) == {}
+    with pytest.raises(SystemExit):
+        mcu_artifacts.compare(compare_arguments(left, right))
 
 
 def test_compare_needs_build_outputs(tmp_path):

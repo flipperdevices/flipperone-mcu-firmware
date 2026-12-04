@@ -65,7 +65,6 @@ jobs:
 
     env:
       BUILD_DIR: ${{ github.workspace }}/firmware/build/${{ matrix.preset }}
-      RECOVERY_DIR: ${{ github.workspace }}/firmware/build/${{ matrix.preset }}-recovery
 
     # Identical across the matrix — the targets only differ in what they build
     outputs:
@@ -118,17 +117,8 @@ jobs:
       working-directory: ${{github.workspace}}/firmware
       run: cmake --build --preset ${{ matrix.preset }}
 
-    # The recovery image needs a firmware that boots without a flash-update handshake
-    # (no TBYB), which is compiled in, so it is a second build of the same tree.
-    - name: 'Build the recovery image'
-      if: ${{ matrix.build_type == env.SHIPPED_BUILD_TYPE }}
-      working-directory: ${{github.workspace}}/firmware
-      run: |
-        cmake --preset ${{ matrix.preset }} -B "$RECOVERY_DIR" -DFW_RECOVERY=ON
-        cmake --build "$RECOVERY_DIR"
-
     # A release has to be rebuildable: the same tag built in another directory has to
-    # give the same bytes.
+    # give the same bytes, the recovery image included.
     - name: 'Rebuild and compare'
       if: ${{ startsWith(github.ref, 'refs/tags/') }}
       working-directory: ${{github.workspace}}/firmware
@@ -136,9 +126,6 @@ jobs:
         cmake --preset ${{ matrix.preset }} -B "$RUNNER_TEMP/repro"
         cmake --build "$RUNNER_TEMP/repro"
         python3 scripts/mcu_artifacts.py compare --left "$BUILD_DIR" --right "$RUNNER_TEMP/repro"
-        cmake --preset ${{ matrix.preset }} -B "$RUNNER_TEMP/repro-recovery" -DFW_RECOVERY=ON
-        cmake --build "$RUNNER_TEMP/repro-recovery"
-        python3 scripts/mcu_artifacts.py compare --left "$RECOVERY_DIR" --right "$RUNNER_TEMP/repro-recovery"
 
     - name: Fail if the build modified tracked files
       working-directory: ${{github.workspace}}/firmware
@@ -204,7 +191,6 @@ jobs:
           --target "$TARGET" \
           --suffix "$SUFFIX" \
           --build-dir "$BUILD_DIR" \
-          --recovery-dir "$RECOVERY_DIR" \
           --out artifacts \
           --github-output "$GITHUB_OUTPUT"
 

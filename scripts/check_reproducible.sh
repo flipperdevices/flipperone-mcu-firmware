@@ -27,12 +27,9 @@ status=0
 for directory in a b; do
     cmake --preset "$preset" -B "$work/$directory" >"$work/$directory.log" 2>&1
     cmake --build "$work/$directory" -j >>"$work/$directory.log" 2>&1
-    cmake --preset "$preset" -B "$work/$directory-recovery" -DFW_RECOVERY=ON >>"$work/$directory.log" 2>&1
-    cmake --build "$work/$directory-recovery" -j >>"$work/$directory.log" 2>&1
 done
 
 python3 "$root/scripts/mcu_artifacts.py" compare --left "$work/a" --right "$work/b" || status=1
-python3 "$root/scripts/mcu_artifacts.py" compare --left "$work/a-recovery" --right "$work/b-recovery" || status=1
 
 if [[ $status -eq 0 ]]; then
     rm -rf "$work"

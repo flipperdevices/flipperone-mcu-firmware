@@ -65,9 +65,6 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 set(FW_TARGET "f2" CACHE STRING "Hardware target, a directory under targets/")
 set(FIRMWARE_ORIGIN "Official" CACHE STRING "Firmware origin")
-# A TBYB image starts only via a flash-update boot, which the bootrom does not do
-# after an absolute-family UF2.
-option(FW_RECOVERY "Build recovery.uf2: no TBYB, partition table and firmware in one UF2" OFF)
 
 # version.c reports the target as a bare number, so f1 -> 1
 if(NOT FW_TARGET MATCHES "^f([0-9]+)$")
@@ -200,11 +197,10 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
     PICO_FLASH_ASSUME_CORE1_SAFE=1
     #PICO_USE_SW_SPIN_LOCKS=0
 )
-if(NOT FW_RECOVERY)
-    # TBYB: a new image boots only via a flash-update boot and commits by buying.
-    target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
-endif()
-
+# TBYB: a new image boots only via a flash-update boot and commits by buying. The
+# recovery image is this same build with the bit cleared after the link; see the
+# recovery target below.
+target_compile_definitions(${PROJECT_NAME} PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
 pico_add_linker_script_override_path(${PROJECT_NAME} "${CMAKE_CURRENT_LIST_DIR}/targets")
 # Link-time heap symbols (__heap_start__, __heap_end__, __heap_size__).
 # Must come after the SDK's --script= so that __heap_start/__heap_end and
@@ -314,24 +310,27 @@ if(picotool_FOUND)
     )
     add_dependencies(${PROJECT_NAME} partition_table)
 
-    if(FW_RECOVERY)
-        add_custom_target(recovery ALL
-            COMMAND picotool uf2 combine
-                ${CMAKE_CURRENT_BINARY_DIR}/partition_table.uf2
-                ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.uf2
-                ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
-                --partition 0
-            BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
-            COMMENT "Building recovery image"
-            VERBATIM
-        )
-        add_dependencies(recovery ${PROJECT_NAME})
-    endif()
+    # The recovery image has to boot on a plain reset, so it goes out with the TBYB
+    # bit of the image type cleared: same bytes otherwise, no second build of the
+    # tree. It combines the partition table and the firmware into one UF2.
+    add_custom_target(recovery ALL
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/scripts/mcu_recovery_image.py
+            ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.uf2
+            ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-recovery.uf2
+        COMMAND picotool uf2 combine
+            ${CMAKE_CURRENT_BINARY_DIR}/partition_table.uf2
+            ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-recovery.uf2
+            ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
+            --partition 0
+        BYPRODUCTS
+            ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-recovery.uf2
+            ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
+        COMMENT "Building recovery image"
+        VERBATIM
+    )
+    add_dependencies(recovery ${PROJECT_NAME} partition_table)
 else()
-    if(FW_RECOVERY)
-        message(FATAL_ERROR "FW_RECOVERY needs picotool to build recovery.uf2")
-    endif()
-    message(WARNING "picotool not found, partition table will not be built")
+    message(WARNING "picotool not found, partition table and recovery image will not be built")
 endif()
 # The binary name is the same for every board, so say which one this is. A custom
 # target produces no output, so it is always out of date and reports on every

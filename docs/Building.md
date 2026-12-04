@@ -38,12 +38,7 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 
 `cmake --workflow --preset <name>` configures and builds in one command. CI ships the release presets for a tag and the debug ones for everything else, with the same flags. A pull request and `dev` also build the release presets and throw the output away: a release preset that stops compiling fails on the pull request that broke it, not at the next tag. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
 
-The recovery image is a second build of the same tree with `-DFW_RECOVERY=ON`: its firmware has to boot without a flash-update handshake (no TBYB), which is compiled in, so it cannot share the regular firmware. CI builds it next to every firmware build and publishes it with the rest:
-
-```shell
-cmake --preset f2-release -B build/f2-recovery -DFW_RECOVERY=ON
-cmake --build build/f2-recovery
-```
+Every build also produces `recovery.uf2` next to it: the partition table and the same firmware in one UF2, with the try-before-you-buy bit of the image type cleared by `scripts/mcu_recovery_image.py`, so the image boots on a plain reset. It is the same tree compiled once; the bit is the only difference.
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
 

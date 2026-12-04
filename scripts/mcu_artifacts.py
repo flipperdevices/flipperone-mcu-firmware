@@ -24,16 +24,16 @@ MANIFEST_SCHEMA = 2
 IDENTITY_PATH = Path('generated') / 'version' / 'version.json'
 IDENTITY_FIELDS = ('commit', 'branch', 'version', 'config', 'dirty', 'date')
 
-# Role -> (output the build produces, name it is published under, which build directory
-# holds it). The recovery image is a second build of the same tree: its firmware must be
-# non-TBYB, which is compiled in, so it cannot share the regular one.
+# Role -> (output the build produces, name it is published under). Every build produces
+# all of them: the recovery image is the same firmware with the image type's TBYB bit
+# cleared, so it needs no second build of the tree.
 COMPONENTS = {
     'firmware': {
-        'firmware_bin': ('flipperone-mcu-firmware.bin', 'flipper-one-mcu-{target}-firmware-{suffix}.bin', 'build'),
-        'firmware_uf2': ('flipperone-mcu-firmware.uf2', 'flipper-one-mcu-{target}-firmware-{suffix}.uf2', 'build'),
-        'firmware_elf': ('flipperone-mcu-firmware.elf', 'flipper-one-mcu-{target}-firmware-{suffix}.elf', 'build'),
-        'partition_table': ('partition_table.uf2', 'flipper-one-mcu-partition-table-{suffix}.uf2', 'build'),
-        'recovery_uf2': ('recovery.uf2', 'flipper-one-mcu-{target}-recovery-{suffix}.uf2', 'recovery'),
+        'firmware_bin': ('flipperone-mcu-firmware.bin', 'flipper-one-mcu-{target}-firmware-{suffix}.bin'),
+        'firmware_uf2': ('flipperone-mcu-firmware.uf2', 'flipper-one-mcu-{target}-firmware-{suffix}.uf2'),
+        'firmware_elf': ('flipperone-mcu-firmware.elf', 'flipper-one-mcu-{target}-firmware-{suffix}.elf'),
+        'partition_table': ('partition_table.uf2', 'flipper-one-mcu-partition-table-{suffix}.uf2'),
+        'recovery_uf2': ('recovery.uf2', 'flipper-one-mcu-{target}-recovery-{suffix}.uf2'),
     },
 }
 
@@ -81,8 +81,8 @@ def pack(args):
     }
     args.out.mkdir(parents=True, exist_ok=True)
 
-    for role, (built, published, from_dir) in COMPONENTS[args.variant].items():
-        source = (args.build_dir if from_dir == 'build' else args.recovery_dir) / built
+    for role, (built, published) in COMPONENTS[args.variant].items():
+        source = args.build_dir / built
         if not source.is_file():
             raise SystemExit(f'{args.variant} build produced no {built} in {source.parent}')
         name = published.format(target=args.target, suffix=args.suffix)
@@ -182,7 +182,7 @@ def compare(args):
     """Compare two build directories with the file names this module knows the build makes."""
     compared, differing = 0, []
     for components in COMPONENTS.values():
-        for built, _, _ in components.values():
+        for built, _ in components.values():
             left, right = args.left / built, args.right / built
             if not left.exists() and not right.exists():
                 continue
@@ -226,7 +226,6 @@ def main():
     pack_parser.add_argument('--target', required=True)
     pack_parser.add_argument('--suffix', required=True)
     pack_parser.add_argument('--build-dir', type=Path, required=True)
-    pack_parser.add_argument('--recovery-dir', type=Path, required=True)
     pack_parser.add_argument('--out', type=Path, required=True)
     pack_parser.set_defaults(handler=pack)
 
