@@ -31,23 +31,30 @@ def image_type_of(data):
 def test_clears_the_flag_and_nothing_else():
     source = uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB))
 
-    patched = mcu_recovery_image.recovery_image(source)
+    patched = mcu_recovery_image.FirmwareImage(source).without_tbyb()
 
     assert image_type_of(patched) == IMAGE_TYPE_EXE_RP2350
     assert len(patched) == len(source)
     assert sum(a != b for a, b in zip(patched, source)) == 1
 
 
+def test_reports_the_image_type_it_read():
+    image = mcu_recovery_image.FirmwareImage(uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB)))
+
+    assert image.image_type == IMAGE_TYPE_EXE_RP2350 | TBYB
+    assert image.try_before_buy is True
+
+
 def test_rejects_an_image_that_is_not_try_before_you_buy():
     source = uf2(start_block(IMAGE_TYPE_EXE_RP2350))
 
     with pytest.raises(mcu_recovery_image.ImageError, match='not try-before-you-buy'):
-        mcu_recovery_image.recovery_image(source)
+        mcu_recovery_image.FirmwareImage(source).without_tbyb()
 
 
 def test_rejects_a_uf2_without_an_image_definition():
     with pytest.raises(mcu_recovery_image.ImageError, match='no image definition'):
-        mcu_recovery_image.recovery_image(uf2(bytes(256)))
+        mcu_recovery_image.FirmwareImage(uf2(bytes(256)))
 
 
 def test_ignores_picotools_extension_block():
@@ -55,7 +62,7 @@ def test_ignores_picotools_extension_block():
     marker = uf2(bytes([0xEF]) * 256, flags=0xA000, number=0, count=2, address=0x10FFFF00)
     source = marker + uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB))
 
-    patched = mcu_recovery_image.recovery_image(source)
+    patched = mcu_recovery_image.FirmwareImage(source).without_tbyb()
 
     assert image_type_of(patched) == IMAGE_TYPE_EXE_RP2350
     assert patched[:len(marker)] == marker
@@ -65,9 +72,33 @@ def test_rejects_an_incomplete_sequence():
     source = uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB), count=2)
 
     with pytest.raises(mcu_recovery_image.ImageError, match='incomplete'):
-        mcu_recovery_image.recovery_image(source)
+        mcu_recovery_image.FirmwareImage(source)
 
 
 def test_rejects_a_file_that_is_not_whole_blocks():
     with pytest.raises(mcu_recovery_image.ImageError, match='whole 512-byte blocks'):
-        mcu_recovery_image.recovery_image(b'too short')
+        mcu_recovery_image.FirmwareImage(b'too short')
+
+
+def test_main_writes_the_recovery_variant(tmp_path):
+    source = tmp_path / 'firmware.uf2'
+    source.write_bytes(uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB)))
+    target = tmp_path / 'recovery.uf2'
+
+    assert mcu_recovery_image.main([str(source), str(target)]) == 0
+    assert image_type_of(target.read_bytes()) == IMAGE_TYPE_EXE_RP2350
+
+
+def test_main_reports_a_bad_input(tmp_path, capsys):
+    source = tmp_path / 'firmware.uf2'
+    source.write_bytes(uf2(start_block(IMAGE_TYPE_EXE_RP2350)))
+
+    assert mcu_recovery_image.main([str(source), str(tmp_path / 'recovery.uf2')]) == 1
+    assert 'not try-before-you-buy' in capsys.readouterr().err
+
+
+def test_main_needs_two_paths():
+    with pytest.raises(SystemExit) as error:
+        mcu_recovery_image.main(['only-one.uf2'])
+
+    assert error.value.code == 2
