@@ -20,7 +20,7 @@ cmake --build --preset f2-release
 
 Source `fbtenv` in every new shell. Presets, boards and the toolchain: [docs/Building.md](docs/Building.md); flashing: [docs/Flashing.md](docs/Flashing.md). Do not edit `toolchain.json` or the `sdkVersion`/`toolchainVersion`/`picotoolVersion` lines of `CMakeLists.txt` by hand: `scripts/toolchain/toolchain.py` writes them.
 
-Tests: [docs/Testing.md](docs/Testing.md). The on-device tests run only on the self-hosted `fone-lab` runners; which board CI covers is defined in the workflows, so do not assume every target has hardware coverage. The host tests of the scripts need no device.
+Tests: [docs/Testing.md](docs/Testing.md). The on-device tests run only on a self-hosted stand of `flipperdevices/flipperone-system-testing`, and cover the board in `vars.FONE_MCU_SYSTEM_TARGET`, so do not assume every target has hardware coverage. The host tests of the scripts need no device.
 
 ## Agent Tools
 

@@ -17,16 +17,18 @@ include_guard(GLOBAL)
 
 set(VERSION_INC_DIR "${CMAKE_BINARY_DIR}/generated/version")
 set(VERSION_INC_H "${VERSION_INC_DIR}/version.inc.h")
+set(VERSION_INC_JSON "${VERSION_INC_DIR}/version.json")
 
 # No OUTPUT, so the target is never up to date and runs on every build
 add_custom_target(version_inc
     COMMAND "${CMAKE_COMMAND}"
         "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
         "-DOUTPUT=${VERSION_INC_H}"
+        "-DIDENTITY=${VERSION_INC_JSON}"
         "-DFIRMWARE_TARGET=${FIRMWARE_TARGET}"
         "-DFIRMWARE_ORIGIN=${FIRMWARE_ORIGIN}"
         -P "${CMAKE_CURRENT_LIST_DIR}/version_inc.cmake"
-    BYPRODUCTS "${VERSION_INC_H}"
+    BYPRODUCTS "${VERSION_INC_H}" "${VERSION_INC_JSON}"
     COMMENT "Updating version.inc.h"
     VERBATIM
 )
