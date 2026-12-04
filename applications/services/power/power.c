@@ -55,6 +55,9 @@ struct Power {
     bool up_ports_power_held; // Power thread only
     bool outputs_handed_over;
     FuriEventLoopTimer* outputs_check_timer;
+
+    bool battery_info_known;
+    PowerBatteryInfo battery_info;
 };
 
 // A margin over the switches' soft start, not measured
@@ -83,6 +86,46 @@ static const struct {
             "USB-A 5V switch: power not good",
         },
 };
+
+static const char* const power_battery_type_names[PowerBatteryTypeCount] = {
+    [PowerBatteryTypeThanksunA2] = "Thanksun-A2",
+};
+
+static bool power_parse_battery_info(const Bq28z620MacSubcmdManufacturerInfoRegBits* manufacturer_info, PowerBatteryInfo* info) {
+    furi_assert(manufacturer_info);
+    furi_assert(info);
+
+    bool parse_success = true;
+
+    memcpy(info, manufacturer_info->data, sizeof(PowerBatteryInfo));
+    do {
+        if(info->magic != POWER_BATTERY_INFO_MAGIC) {
+            FURI_LOG_W(TAG, "Gauge manufacturer data incorrect magic");
+            parse_success = false;
+            break;
+        }
+
+        if(info->version != POWER_BATTERY_INFO_VERSION) {
+            FURI_LOG_W(TAG, "Gauge manufacturer data incorrect version: %u != ", info->version);
+            parse_success = false;
+            break;
+        }
+        if(info->version >= PowerBatteryTypeCount) {
+            FURI_LOG_W(TAG, "Gauge manufacturer data incorrect: %u", info->version);
+            parse_success = false;
+            break;
+        }
+
+        FURI_LOG_I(
+            TAG,
+            "Gauge manufacturer info: Battery type: %s, golden image version: %u.%u",
+            power_battery_type_names[info->version],
+            info->golden_image_version_major,
+            info->golden_image_version_minor);
+    } while(false);
+
+    return parse_success;
+}
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
     furi_assert(instance);
@@ -672,6 +715,10 @@ static Power* power_alloc(void) {
             instance->battery_charge = MIN(charge, 100);
             instance->battery_charge_known = true;
         }
+        Bq28z620MacSubcmdManufacturerInfoRegBits manufacturer_info = {0};
+        if(bq28z620_get_manufacturer_info(instance->bq28z620_header, &manufacturer_info) == Bq28z620StatusOk) {
+            instance->battery_info_known = power_parse_battery_info(&manufacturer_info, &instance->battery_info);
+        }
     }
 
     instance->outputs_check_timer = furi_event_loop_timer_alloc(instance->event_loop, power_outputs_check_timer_callback, FuriEventLoopTimerTypeOnce, instance);
@@ -1188,6 +1235,20 @@ bool power_get_battery_charge(Power* instance, uint8_t* percent) {
         *percent = instance->battery_charge;
     }
     return instance->battery_charge_known;
+}
+
+bool power_get_battery_info(Power* instance, PowerBatteryInfo* info) {
+    furi_check(instance);
+    furi_check(info);
+    // Both written before the record exists, never after
+    if(instance->battery_info_known) {
+        *info = instance->battery_info;
+    }
+    return instance->battery_info_known;
+}
+
+const char* power_battery_type_name(uint8_t battery_type) {
+    return battery_type < PowerBatteryTypeCount ? power_battery_type_names[battery_type] : NULL;
 }
 
 bool power_off(Power* instance) {
