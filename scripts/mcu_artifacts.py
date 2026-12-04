@@ -4,17 +4,23 @@
 The only owner of the published file names: a matrix job runs `pack` to move its build
 outputs into its artifact and record them in a manifest, and `publish` runs `describe` to
 report the names the other jobs join into URLs. The artifact name is fixed; the suffix
-inside the published names identifies the revision.
+inside the published names identifies the revision, and the manifest states the identity
+the firmware compiled in.
 """
 
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 
 # Fixed, so jobs can address an artifact; the build's identity is in its manifest.
 ARTIFACT_NAME = 'mcu-{target}-{variant}'
 MANIFEST_NAME = 'manifest.json'
+MANIFEST_SCHEMA = 2
+# Written by scripts/cmake/version_inc.cmake.
+IDENTITY_PATH = Path('generated') / 'version' / 'version.json'
+IDENTITY_FIELDS = ('commit', 'branch', 'version', 'dirty', 'date')
 
 # Role -> (output the build produces, name it is published under).
 COMPONENTS = {
@@ -33,12 +39,40 @@ COMPONENTS = {
 SYSTEM_COMPONENTS = ('firmware_uf2', 'partition_table')
 
 
+def read_identity(build_dir):
+    """Read the build metadata the firmware compiled in, as the generator wrote it."""
+    path = build_dir / IDENTITY_PATH
+    if not path.is_file():
+        raise SystemExit(f'{build_dir} has no {IDENTITY_PATH}: rebuild it, the generator writes it')
+    try:
+        written = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise SystemExit(f'{path} is not valid JSON: {error}')
+    missing = [field for field in IDENTITY_FIELDS if field not in written]
+    if missing:
+        raise SystemExit(f'{path} states no {", ".join(missing)}')
+    identity = {field: written[field] for field in IDENTITY_FIELDS}
+    # Fail here, not at the stand.
+    if not isinstance(identity['commit'], str) or not re.fullmatch(r'[0-9a-f]{7,40}', identity['commit']):
+        raise SystemExit(f'{path} states {identity["commit"]!r} as the commit')
+    if not isinstance(identity['dirty'], bool):
+        raise SystemExit(f'{path} states {identity["dirty"]!r} as the dirty flag')
+    return identity
+
+
 def pack(args):
     """Move a matrix job's build outputs into its artifact and describe them."""
     if args.variant not in COMPONENTS:
         raise SystemExit(f'unknown variant {args.variant!r}, expected one of {", ".join(COMPONENTS)}')
 
-    manifest = {'target': args.target, 'variant': args.variant, 'suffix': args.suffix, 'components': {}}
+    manifest = {
+        'schema': MANIFEST_SCHEMA,
+        'target': args.target,
+        'variant': args.variant,
+        'suffix': args.suffix,
+        'build': read_identity(args.build_dir),
+        'components': {},
+    }
     args.out.mkdir(parents=True, exist_ok=True)
 
     for role, (built, published) in COMPONENTS[args.variant].items():
@@ -56,8 +90,16 @@ def pack(args):
 def read_manifests(artifacts_dir):
     """Map every target to the published files of all of its variants."""
     targets = {}
+    commits = {}
     for path in sorted(artifacts_dir.glob(f'*/{MANIFEST_NAME}')):
         manifest = json.loads(path.read_text())
+        if (not isinstance(manifest, dict) or manifest.get('schema') != MANIFEST_SCHEMA
+                or not isinstance(manifest.get('build'), dict)):
+            raise SystemExit(f'{path.parent.name}: manifest is not schema {MANIFEST_SCHEMA}, repack the artifact')
+        identity_commit = manifest['build'].get('commit')
+        if not isinstance(identity_commit, str):
+            raise SystemExit(f'{path.parent.name}: manifest states no commit')
+        commits[path.parent.name] = identity_commit
         target = manifest['target']
         components = targets.setdefault(target, {})
         for role, name in manifest['components'].items():
@@ -69,6 +111,10 @@ def read_manifests(artifacts_dir):
             components[role] = file
     if not targets:
         raise SystemExit(f'no {MANIFEST_NAME} under {artifacts_dir}: did the matrix jobs pack their artifacts?')
+    # One run is one tree.
+    if len(set(commits.values())) > 1:
+        raise SystemExit('the artifacts disagree on the commit: '
+                         + ', '.join(f'{name} {commit}' for name, commit in sorted(commits.items())))
     return targets
 
 
