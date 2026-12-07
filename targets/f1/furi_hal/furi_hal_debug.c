@@ -35,17 +35,17 @@ bool furi_crash_handler(bool debug) {
 }
 
 // All four stay in flash: a fault raised during a flash write cannot be reported from it.
-#define FURI_HAL_FAULT_ENTRY(handler)                                                           \
-    __attribute__((naked)) void handler(void) {                                                 \
-        __asm volatile(/* Before the push: mrseq would see the pushed sp */ \
-                       "tst lr, #4                \n" /* EXC_RETURN bit[2]: 0=MSP, 1=PSP */     \
-                       "ite eq                    \n"                                           \
-                       "mrseq r0, msp             \n" /* r0 = hardware exception frame (MSP) */ \
-                       "mrsne r0, psp             \n" /* r0 = hardware exception frame (PSP) */ \
-                       "mov r1, lr                \n" /* r1 = EXC_RETURN */                     \
-                       "stmdb sp!, {r4-r11}       \n" /* NOW save r4-r11 (uses MSP as sp) */    \
-                       "mov r2, sp                \n" /* r2 = pointer to saved r4-r11 */        \
-                       "b furi_hal_fault_handler_c\n");                                         \
+#define FURI_HAL_FAULT_ENTRY(handler)                                          \
+    __attribute__((naked)) void handler(void) {                                \
+        __asm volatile(/* before the push: mrseq would see the pushed sp */    \
+                       "tst lr, #4                \n" /* bit2: 0=MSP, 1=PSP */ \
+                       "ite eq                    \n"                          \
+                       "mrseq r0, msp             \n"                          \
+                       "mrsne r0, psp             \n"                          \
+                       "mov r1, lr                \n"                          \
+                       "stmdb sp!, {r4-r11}       \n"                          \
+                       "mov r2, sp                \n"                          \
+                       "b furi_hal_fault_handler_c\n");                        \
     }
 
 FURI_HAL_FAULT_ENTRY(isr_hardfault)
@@ -54,9 +54,12 @@ FURI_HAL_FAULT_ENTRY(isr_busfault)
 FURI_HAL_FAULT_ENTRY(isr_usagefault)
 
 static void furi_hal_fault_print_cfsr(uint32_t cfsr) {
-#define FURI_HAL_FAULT_BIT(mask, text) \
-    if(cfsr & (mask))                  \
-    FURI_LOG_E(TAG, " - " text)
+#define FURI_HAL_FAULT_BIT(mask, text)   \
+    do {                                 \
+        if(cfsr & (mask)) {              \
+            FURI_LOG_E(TAG, " - " text); \
+        }                                \
+    } while(false)
     FURI_HAL_FAULT_BIT(SCB_CFSR_IACCVIOL_Msk, "instruction access violation");
     FURI_HAL_FAULT_BIT(SCB_CFSR_DACCVIOL_Msk, "data access violation");
     FURI_HAL_FAULT_BIT(SCB_CFSR_MUNSTKERR_Msk, "mem: unstacking for exception return");

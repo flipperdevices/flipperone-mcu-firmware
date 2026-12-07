@@ -103,8 +103,8 @@ void furi_hal_interrupt_init() {
      * PendSV_Handler uses "mrrc2 p4" to save/restore DCP state on every
      * context switch.  prvSetupFPU() only enables CP10+CP11; without CP4
      * bits [9:8] set to 0b11 in CPACR, the very first context switch raises
-     * a NOCP UsageFault that escalates to HardFault (CFSR=0x00080000,
-     * HFSR=0x40000000). */
+     * a NOCP UsageFault (CFSR=0x00080000). Before USGFAULTENA was set it
+     * escalated to HardFault with HFSR=0x40000000. */
     SCB->CPACR |= (3UL << 8U);  /* CP4 bits [9:8] = 0b11 (full access) */
     __DSB();
     __ISB();
@@ -353,7 +353,7 @@ const char* furi_hal_interrupt_get_name(uint8_t exception_number) {
     case -13:
         return "HardFault";
     case -12:
-        return "MemMgmt";
+        return "MemManage";
     case -11:
         return "BusFault";
     case -10:

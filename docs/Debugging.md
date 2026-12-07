@@ -73,4 +73,4 @@ The firmware does not reboot after a crash: it prints a report to the log and ha
 
 The fault section names the exception and the frame that faulted: `pc` is the instruction that faulted, `lr` its return address, and `r4`-`r11` the registers the hardware does not save. It prints `CFSR`, `HFSR`, `MMFAR`/`BFAR`, the CFSR bits that fired and the free stack of every task. The three configurable faults are enabled at boot, so a bad pointer and a stack overflow no longer collapse into one anonymous hard fault.
 
-Every report ends with `System halted. Connect debugger for more info` and leaves the core halted. `crash check|message|assert|halt|fault|usage` in the MCU console provokes them on purpose: `fault` writes an unmapped address and `usage` executes an undefined instruction.
+A crash report ends with `System halted. Connect debugger for more info`, a `furi_halt` with `System halted. Bye-bye!`; both leave the core halted. `crash check|message|assert|halt|fault|usage` in the MCU console provokes them on purpose: `fault` writes an unmapped address and `usage` executes an undefined instruction.
