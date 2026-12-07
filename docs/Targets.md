@@ -78,7 +78,7 @@ The top-level CMakeLists consumes all of this through three commands:
 ## Adding a target
 
 1. Create `targets/f<number>/target.cmake`. Start with `fw_base(<existing target>)` if the board is close to one that already exists, and add nothing else — it should build identically to its base before you start changing anything.
-2. Add `<name>-release`, `<name>-recovery` and `<name>-debug` presets to [CMakePresets.json](../CMakePresets.json): configure, build and workflow. CI picks them up by itself, and fails while a target has no release preset (`scripts/ci_presets.py`).
+2. Add `<name>-release` and `<name>-debug` presets to [CMakePresets.json](../CMakePresets.json): configure, build and workflow. CI picks them up by itself, and fails while a target lacks either (`scripts/ci_presets.py`).
 
 ## Configure errors
 

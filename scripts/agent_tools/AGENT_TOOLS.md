@@ -272,11 +272,12 @@ After a crash the firmware prints a report to the MCU log and stops; it does not
 | What happened | MCU log | `status` |
 | --- | --- | --- |
 | `furi_check`, `furi_assert`, `furi_crash` | `[CRASH][<thread>] <message>`, registers `r0`..`r11` and `lr`, stack and heap watermarks, `System halted` | `HALTED` if an SWD command ran before the crash with no probe-pin reset since; otherwise `running`, uptime still counting (see [Pitfalls](#pitfalls)) |
-| HardFault | `[E][FuriHalDebug] HardFault! lr=... pc=...`, registers, `CFSR`/`HFSR`/`MMFAR`/`BFAR`, free stack per task (`*** LOW ***` marks tight ones), then `[CRASH][ISR HardFault]` | same |
+| HardFault | `[E][FuriHalDebug] HardFault: pc=... lr=...`, registers, `CFSR`/`HFSR`/`MMFAR`/`BFAR` and the bits that fired, free stack per task (`*** LOW ***` marks tight ones), then `[CRASH][ISR HardFault]` | same |
+| `MemManage`, `BusFault`, `UsageFault` | the same report with its own exception name and the CFSR bits that fired, then `[CRASH][ISR <exception>]` | same |
 | Hang (endless loop, interrupts off) | nothing | `running`, uptime counting |
 
 - `running` only means the core executes. A dead console with `running` is a crash or a hang; only the log tells which.
-- Turn addresses into source lines with `f1.py swd symbol 0x1000a133`. In a `[CRASH]` report `lr` points into the function that failed the check. In a HardFault report `pc` is where it faulted and `lr_st` the saved return address (the caller); its plain `lr` is an exception code, not an address.
+- Turn addresses into source lines with `f1.py swd symbol 0x1000a133`. In a `[CRASH]` report `lr` points into the function that failed the check. In a fault report `pc` is the instruction that faulted and `lr` its return address in the faulting context; its `exc_return` is an exception code, not an address.
 - The ELF must be the running build, or the lines are wrong. The tools take the newest `.elf` in `build/` or `build/<preset>/`.
 - For a hang, `f1.py swd where` shows the stuck line; after a crash it shows only the crash handler.
 - Fault registers without halting: `f1.py swd read 0xE000ED28 4` gives CFSR, HFSR, DFSR, MMFAR.

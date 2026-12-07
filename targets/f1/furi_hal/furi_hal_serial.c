@@ -432,7 +432,7 @@ size_t furi_hal_serial_tx(FuriHalSerialHandle* handle, const uint8_t* buffer, si
 bool furi_hal_serial_tx_wait_complete(FuriHalSerialHandle* handle, uint32_t timeout) {
     furi_check(handle);
     if(handle->id == FuriHalSerialIdUartPio) {
-        // Not supported
+        uart_pio_tx_wait_idle();
         return true;
     }
     //Todo: implement timeout

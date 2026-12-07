@@ -558,3 +558,35 @@ void cli_command_nvm(PipeSide* pipe, FuriString* args, void* context) {
     } while(0);
     furi_string_free(action);
 }
+
+void cli_command_crash(PipeSide* pipe, FuriString* args, void* context) {
+    UNUSED(pipe);
+    UNUSED(context);
+    FuriString* kind = furi_string_alloc();
+    if(args_read_string_and_trim(args, kind)) {
+        const char* name = furi_string_get_cstr(kind);
+        printf("Crashing: %s\r\n", name);
+        if(strcmp(name, "check") == 0) {
+            furi_check(false);
+        } else if(strcmp(name, "message") == 0) {
+            furi_crash("crash command");
+        } else if(strcmp(name, "assert") == 0) {
+            furi_assert(false);
+            // A release build compiles furi_assert out
+            printf("furi_assert is compiled out, use check\r\n");
+        } else if(strcmp(name, "halt") == 0) {
+            furi_halt("crash command");
+        } else if(strcmp(name, "fault") == 0) {
+            // Unmapped private peripheral bus
+            *(volatile uint32_t*)0xE0100000u = 1;
+        } else if(strcmp(name, "usage") == 0) {
+            // Undefined instruction
+            __asm volatile("udf #0");
+        } else {
+            printf("Usage: crash check|message|assert|halt|fault|usage\r\n");
+        }
+    } else {
+        printf("Usage: crash check|message|assert|halt|fault|usage\r\n");
+    }
+    furi_string_free(kind);
+}

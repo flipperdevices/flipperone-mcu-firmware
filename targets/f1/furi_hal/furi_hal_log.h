@@ -18,6 +18,9 @@ void furi_hal_log_init(FuriLogLevel level, FuriHalLogOutput output);
 // call after hardware is ready to output logs
 void furi_hal_log_hardware_init(void);
 
+// wait until the log has left the wire, e.g. before halting the core on a crash
+void furi_hal_log_flush(void);
+
 #ifdef __cplusplus
 }
 #endif

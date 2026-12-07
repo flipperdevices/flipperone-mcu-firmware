@@ -20,7 +20,7 @@ Flag any quoted include under `targets/`, SDK headers included. It must be angle
 
 ## Adding a target
 
-Adding a board touches more than the descriptor: it needs release, recovery and debug presets in `CMakePresets.json`. CI builds every preset and `scripts/ci_presets.py` fails while a board has no release preset; `docs/Targets.md` has the checklist. Also check that a documented target is actually reachable: building a board in CI does not give it hardware coverage, which `vars.FONE_MCU_SYSTEM_TARGET` names for one board only.
+Adding a board touches more than the descriptor: it needs release and debug presets in `CMakePresets.json`. CI builds every preset and `scripts/ci_presets.py` fails while a board has no release or no debug preset; `docs/Targets.md` has the checklist. Also check that a documented target is actually reachable: building a board in CI does not give it hardware coverage, which `vars.FONE_MCU_SYSTEM_TARGET` names for one board only.
 
 ## Flash layout
 
