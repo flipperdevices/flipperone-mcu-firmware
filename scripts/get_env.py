@@ -1,136 +1,126 @@
 #!/usr/bin/env python3
+"""Report the commit identity of a GitHub event to the workflow that runs it.
+
+Writes COMMIT_SHA, BRANCH_NAME and DIST_SUFFIX to $GITHUB_ENV, which
+scripts/cmake/version_inc.cmake reads back, and the artifact suffix,
+branch_name and commit_sha to $GITHUB_OUTPUT, which the build job passes on.
+The event file is the payload of the triggering event; --type only has to be
+given when the payload does not identify itself.
+"""
 
 import argparse
 import datetime
 import json
 import os
-import random
-import re
-import shlex
-import string
 import sys
-import urllib.request
-import urllib.error
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+SHORT_SHA_LENGTH = 8
+TAG_PREFIX = 'refs/tags/'
+BRANCH_PREFIX = 'refs/heads/'
+KINDS = ('pull', 'tag', 'other')
 
 
-def id_gen(size=5, chars=string.ascii_uppercase + string.digits):
-    return "".join(random.choice(chars) for _ in range(size))
+@dataclass(frozen=True)
+class Details:
+    """The identity a build publishes under."""
+
+    branch: str
+    sha: str
+    suffix: str
+
+    @classmethod
+    def of(cls, event: dict, kind: str, today: datetime.date) -> "Details":
+        branch, sha, is_tag = _identity(event, kind)
+        sha = sha[:SHORT_SHA_LENGTH]
+        suffix = _file_safe(branch) if is_tag else f'{_file_safe(branch)}-{today:%d%m%Y}-{sha}'
+        return cls(branch=branch, sha=sha, suffix=suffix)
 
 
-def parse_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--event_file", help="Current GitHub event file", required=True)
-    parser.add_argument(
-        "--type",
-        help="Event file type",
-        required=True,
-        choices=["pull", "tag", "other"],
-    )
-    args = parser.parse_args()
-    return args
+def _ref(event: dict) -> str:
+    ref = event.get('ref', '')
+    if not isinstance(ref, str):
+        raise ValueError(f'ref {ref!r} is not a reference name')
+    return ref
 
 
-def get_commit_json(event):
-    commit_url = event["pull_request"]["base"]["repo"]["commits_url"].replace(
-        "{/sha}", f"/{event['pull_request']['head']['sha']}"
-    )
+def _identity(event: dict, kind: str) -> tuple[str, str, bool]:
+    """(branch or tag name, full commit sha, whether it is a tag) of the event."""
+    if kind == 'pull':
+        # A pull request names its head branch, without the refs/heads/ prefix.
+        head = event['pull_request']['head']
+        return head['ref'], head['sha'], False
+    ref = _ref(event)
+    if ref.startswith(TAG_PREFIX):
+        return ref[len(TAG_PREFIX):], event['head_commit']['id'], True
+    if ref.startswith(BRANCH_PREFIX):
+        # A push names the ref's new head; its commit list is empty on a deletion.
+        return ref[len(BRANCH_PREFIX):], event['after'], False
+    raise ValueError(f'ref {ref!r} is neither a branch nor a tag')
 
-    headers = {"Accept": "application/vnd.github.v3+json"}
-    if "GH_TOKEN" in os.environ:
-        print("Using GitHub token for authentication", file=sys.stderr)
-        headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
 
-    request = urllib.request.Request(commit_url, headers=headers)
+def _file_safe(name: str) -> str:
+    """Slash-free, so the name can be a file name."""
+    return name.replace('/', '_')
 
+
+def event_kind(event: dict) -> str:
+    """Which part of the payload to read, for an event that does not say."""
+    if 'pull_request' in event:
+        return 'pull'
+    if _ref(event).startswith(TAG_PREFIX):
+        return 'tag'
+    return 'other'
+
+
+def write_env(stream, name: str, value: str) -> None:
+    """A `$GITHUB_ENV` entry, able to carry newlines."""
+    delimiter = f'EOF_{uuid.uuid4().hex}'
+    print(f'{name}<<{delimiter}', file=stream)
+    print(value, file=stream)
+    print(delimiter, file=stream)
+
+
+def write_output(stream, name: str, value: str) -> None:
+    print(f'{name}={value}', file=stream)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--event-file', '--event_file', dest='event_file', type=Path, required=True,
+                        help='payload of the event that triggered the workflow')
+    parser.add_argument('--type', choices=KINDS,
+                        help='event kind; read from the payload when omitted')
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None, today: datetime.date | None = None) -> int:
+    args = parse_args(argv)
+    missing = [name for name in ('GITHUB_ENV', 'GITHUB_OUTPUT') if name not in os.environ]
+    if missing:
+        print(f'error: {", ".join(missing)} not set: run this inside a workflow step', file=sys.stderr)
+        return 1
     try:
-        with urllib.request.urlopen(request) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        print(f"HTTP Error: {e.code} {e.reason}", file=sys.stderr)
-        print(f"URL: {commit_url}", file=sys.stderr)
-        print(f"Response headers:\n{e.headers}", file=sys.stderr)
-        try:
-            print(f"Response body:\n{e.read().decode('utf-8')}", file=sys.stderr)
-        except Exception as read_e:
-            print(f"Could not read error response body: {read_e}", file=sys.stderr)
-        raise
-    except urllib.error.URLError as e:
-        print(f"URL Error: {e.reason}", file=sys.stderr)
-        raise
+        event = json.loads(args.event_file.read_text(encoding='utf-8'))
+        details = Details.of(event, args.type or event_kind(event),
+                             today or datetime.datetime.now(datetime.timezone.utc).date())
+    except (OSError, ValueError, KeyError) as error:
+        print(f'error: {args.event_file}: {error}', file=sys.stderr)
+        return 1
+    with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file, \
+            open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
+        for name, value in (('COMMIT_SHA', details.sha),
+                            ('BRANCH_NAME', details.branch),
+                            ('DIST_SUFFIX', details.suffix)):
+            write_env(env_file, name, value)
+        for name, value in (('branch_name', details.branch),
+                            ('commit_sha', details.sha),
+                            ('suffix', details.suffix)):
+            write_output(out_file, name, value)
+    return 0
 
 
-def get_details(event, args):
-    data = {}
-    current_time = datetime.datetime.now(datetime.timezone.utc).date()
-    if args.type == "pull":
-        commit_json = get_commit_json(event)
-        data["commit_comment"] = shlex.quote(commit_json["commit"]["message"])
-        data["commit_hash"] = commit_json["sha"]
-        ref = event["pull_request"]["head"]["ref"]
-        data["pull_id"] = event["pull_request"]["number"]
-        data["pull_name"] = shlex.quote(event["pull_request"]["title"])
-    elif args.type == "tag":
-        data["commit_comment"] = shlex.quote(event["head_commit"]["message"])
-        data["commit_hash"] = event["head_commit"]["id"]
-        ref = event["ref"]
-    else:
-        data["commit_comment"] = shlex.quote(event["commits"][-1]["message"])
-        data["commit_hash"] = event["commits"][-1]["id"]
-        ref = event["ref"]
-    data["commit_sha"] = data["commit_hash"][:8]
-    data["branch_name"] = re.sub(r"refs/\w+/", "", ref)
-    data["suffix"] = (
-        data["branch_name"].replace("/", "_")
-        + "-"
-        + current_time.strftime("%d%m%Y")
-        + "-"
-        + data["commit_sha"]
-    )
-    if ref.startswith("refs/tags/"):
-        data["suffix"] = data["branch_name"].replace("/", "_")
-    return data
-
-
-def add_env(name, value, file):
-    delimiter = id_gen()
-    print(f"{name}<<{delimiter}", file=file)
-    print(f"{value}", file=file)
-    print(f"{delimiter}", file=file)
-
-
-def add_set_output_var(name, value, file):
-    print(f"{name}={value}", file=file)
-
-
-def add_envs(data, gh_env_file, gh_out_file, args):
-    add_env("COMMIT_MSG", data["commit_comment"], gh_env_file)
-    add_env("COMMIT_HASH", data["commit_hash"], gh_env_file)
-    add_env("COMMIT_SHA", data["commit_sha"], gh_env_file)
-    add_env("SUFFIX", data["suffix"], gh_env_file)
-    add_env("BRANCH_NAME", data["branch_name"], gh_env_file)
-    add_env("DIST_SUFFIX", data["suffix"], gh_env_file)
-    add_env("WORKFLOW_BRANCH_OR_TAG", data["branch_name"], gh_env_file)
-    add_set_output_var("branch_name", data["branch_name"], gh_out_file)
-    add_set_output_var("commit_sha", data["commit_sha"], gh_out_file)
-    add_set_output_var("default_target", os.getenv("DEFAULT_TARGET"), gh_out_file)
-    add_set_output_var("suffix", data["suffix"], gh_out_file)
-    if args.type == "pull":
-        add_env("PULL_ID", data["pull_id"], gh_env_file)
-        add_env("PULL_NAME", data["pull_name"], gh_env_file)
-
-
-def main():
-    args = parse_args()
-    event_file = open(args.event_file, "r")
-    event = json.load(event_file)
-    gh_env_file = open(os.environ["GITHUB_ENV"], "a")
-    gh_out_file = open(os.environ["GITHUB_OUTPUT"], "a")
-    data = get_details(event, args)
-    add_envs(data, gh_env_file, gh_out_file, args)
-    event_file.close()
-    gh_env_file.close()
-    gh_out_file.close()
-
-
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    sys.exit(main())

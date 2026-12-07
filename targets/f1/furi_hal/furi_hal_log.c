@@ -61,3 +61,7 @@ void furi_hal_log_hardware_init(void) {
     FURI_LOG_RAW_I("\r\n");
     FURI_LOG_I(TAG, "Hardware log output initialized [level \"%s\", output \"%s\"]", level_str, log_output_to_string(furi_hal_log_config.output));
 }
+
+void furi_hal_log_flush(void) {
+    furi_hal_serial_control_log_flush();
+}

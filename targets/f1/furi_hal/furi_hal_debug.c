@@ -1,4 +1,6 @@
 #include <furi_hal_debug.h>
+#include <furi_hal_interrupt.h>
+#include <furi_hal_log.h>
 #include <furi_hal_resources.h>
 #include <furi.h>
 #include <FreeRTOS.h>
@@ -25,23 +27,68 @@ bool furi_hal_debug_is_gdb_session_active(void) {
     return furi_hal_debug_gdb_session_active;
 }
 
-
-__attribute__((naked)) void isr_hardfault(void) {
-    __asm volatile(
-        /* IMPORTANT: Read the fault stack pointer BEFORE push, otherwise
-         * mrseq r0, msp would return the post-push (offset) value. */
-        "tst lr, #4                \n" /* EXC_RETURN bit[2]: 0=MSP, 1=PSP */
-        "ite eq                    \n"
-        "mrseq r0, msp             \n" /* r0 = hardware exception frame (MSP) */
-        "mrsne r0, psp             \n" /* r0 = hardware exception frame (PSP) */
-        "mov r1, lr                \n" /* r1 = EXC_RETURN */
-        "stmdb sp!, {r4-r11}       \n" /* NOW save r4-r11 (uses MSP as sp) */
-        "mov r2, sp                \n" /* r2 = pointer to saved r4-r11 */
-        "b hardfault_handler_c     \n"
-    );
+bool furi_crash_handler(bool debug) {
+    UNUSED(debug);
+    // Halt, do not reboot: the dump is only in the log
+    furi_hal_log_flush();
+    return false;
 }
 
-void hardfault_handler_c(uint32_t *stack_frame, uint32_t lr_value, uint32_t *saved_regs) {
+// All four stay in flash: a fault raised during a flash write cannot be reported from it.
+#define FURI_HAL_FAULT_ENTRY(handler)                                                        \
+    __attribute__((naked)) void handler(void) {                                              \
+        __asm volatile(/* before the push: mrseq would see the pushed sp */                  \
+                       "tst lr, #4                \n" /* bit2 of EXC_RETURN: 0=MSP, 1=PSP */ \
+                       "ite eq                    \n" /* if-then-else on Z from the tst */   \
+                       "mrseq r0, msp             \n" /* r0 = hardware frame, on MSP */      \
+                       "mrsne r0, psp             \n" /* r0 = hardware frame, on PSP */      \
+                       "mov r1, lr                \n" /* r1 = EXC_RETURN */                  \
+                       "stmdb sp!, {r4-r11}       \n" /* save what the hardware does not */  \
+                       "mov r2, sp                \n" /* r2 = pointer to the saved r4-r11 */ \
+                       "b furi_hal_fault_handler_c\n");                                      \
+    }
+
+FURI_HAL_FAULT_ENTRY(isr_hardfault)
+FURI_HAL_FAULT_ENTRY(isr_memmanage)
+FURI_HAL_FAULT_ENTRY(isr_busfault)
+FURI_HAL_FAULT_ENTRY(isr_usagefault)
+
+static void furi_hal_fault_print_cfsr(uint32_t cfsr) {
+#define FURI_HAL_FAULT_BIT(mask, text)   \
+    do {                                 \
+        if(cfsr & (mask)) {              \
+            FURI_LOG_E(TAG, " - " text); \
+        }                                \
+    } while(false)
+    FURI_HAL_FAULT_BIT(SCB_CFSR_IACCVIOL_Msk, "instruction access violation");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_DACCVIOL_Msk, "data access violation");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_MUNSTKERR_Msk, "mem: unstacking for exception return");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_MSTKERR_Msk, "mem: stacking for exception entry");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_MLSPERR_Msk, "mem: lazy stacking for exception entry");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_MMARVALID_Msk, "mem: MMFAR holds the faulting address");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_IBUSERR_Msk, "bus: instruction");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_PRECISERR_Msk, "bus: precise data access");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_IMPRECISERR_Msk, "bus: imprecise data access");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_UNSTKERR_Msk, "bus: unstacking for exception return");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_STKERR_Msk, "bus: stacking for exception entry");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_LSPERR_Msk, "bus: lazy stacking for exception entry");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_BFARVALID_Msk, "bus: BFAR holds the faulting address");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_UNDEFINSTR_Msk, "usage: undefined instruction");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_INVSTATE_Msk, "usage: invalid state");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_INVPC_Msk, "usage: invalid pc");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_NOCP_Msk, "usage: no coprocessor");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_STKOF_Msk, "usage: stack overflow");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_UNALIGNED_Msk, "usage: unaligned access");
+    FURI_HAL_FAULT_BIT(SCB_CFSR_DIVBYZERO_Msk, "usage: division by zero");
+#undef FURI_HAL_FAULT_BIT
+}
+
+void furi_hal_fault_handler_c(uint32_t* stack_frame, uint32_t exc_return, uint32_t* saved_regs) {
+    const char* name = furi_hal_interrupt_get_name(__get_IPSR());
+    if(name == NULL) {
+        name = "Fault";
+    }
+
     /* Hardware-saved frame: r0, r1, r2, r3, r12, lr, pc, xpsr */
     uint32_t r0    = stack_frame[0];
     uint32_t r1    = stack_frame[1];
@@ -71,8 +118,7 @@ void hardfault_handler_c(uint32_t *stack_frame, uint32_t lr_value, uint32_t *sav
     uint32_t psp_val;
     __asm volatile("mrs %0, psp" : "=r"(psp_val));
 
-    FURI_LOG_E(TAG, "HardFault! lr=0x%08lX lr_st=0x%08lX pc=0x%08lX psr=0x%08lX",
-               lr_value, lr_st, pc, psr);
+    FURI_LOG_E(TAG, "%s: pc=0x%08lX lr=0x%08lX psr=0x%08lX exc_return=0x%08lX", name, pc, lr_st, psr, exc_return);
     FURI_LOG_E(TAG, "R0=0x%08lX R1=0x%08lX R2=0x%08lX R3=0x%08lX",
                r0, r1, r2, r3);
     FURI_LOG_E(TAG, "R4=0x%08lX R5=0x%08lX R6=0x%08lX R7=0x%08lX",
@@ -80,19 +126,26 @@ void hardfault_handler_c(uint32_t *stack_frame, uint32_t lr_value, uint32_t *sav
     FURI_LOG_E(TAG, "R8=0x%08lX R9=0x%08lX R10=0x%08lX R11=0x%08lX R12=0x%08lX",
                r8, r9, r10, r11, r12);
 
-    volatile uint32_t cfsr  = *(volatile uint32_t*)0xE000ED28;
-    volatile uint32_t hfsr  = *(volatile uint32_t*)0xE000ED2C;
-    volatile uint32_t dfsr  = *(volatile uint32_t*)0xE000ED30;
-    volatile uint32_t mmfar = *(volatile uint32_t*)0xE000ED34;
-    volatile uint32_t bfar  = *(volatile uint32_t*)0xE000ED38;
+    volatile uint32_t cfsr = SCB->CFSR;
+    volatile uint32_t hfsr = SCB->HFSR;
+    volatile uint32_t dfsr = SCB->DFSR;
+    volatile uint32_t mmfar = SCB->MMFAR;
+    volatile uint32_t bfar = SCB->BFAR;
 
     FURI_LOG_E(TAG, "CFSR=0x%08lX HFSR=0x%08lX DFSR=0x%08lX MMFAR=0x%08lX BFAR=0x%08lX",
                cfsr, hfsr, dfsr, mmfar, bfar);
+    furi_hal_fault_print_cfsr(cfsr);
+    if(cfsr & SCB_CFSR_MMARVALID_Msk) {
+        FURI_LOG_E(TAG, " - mem: at 0x%08lX%s", mmfar, mmfar < (1024 * 1024) ? " (NULL pointer)" : "");
+    }
+    if(cfsr & SCB_CFSR_BFARVALID_Msk) {
+        FURI_LOG_E(TAG, " - bus: at 0x%08lX%s", bfar, bfar == (uint32_t)NULL ? " (NULL pointer)" : "");
+    }
     FURI_LOG_E(TAG, "MSPLIM=0x%08lX PSPLIM=0x%08lX PSP=0x%08lX",
                msplim, psplim, psp_val);
 
     /* If fault is from handler mode (bit2=0), PSP still has the task frame */
-    if((lr_value & 0x4) == 0 && psp_val > 0x20000000u && psp_val < 0x20080000u) {
+    if((exc_return & 0x4) == 0 && psp_val > 0x20000000u && psp_val < 0x20080000u) {
         uint32_t *task_frame = (uint32_t*)psp_val;
         FURI_LOG_E(TAG, "Task frame (PSP): PC=0x%08lX LR=0x%08lX PSR=0x%08lX",
                    task_frame[6], task_frame[5], task_frame[7]);
@@ -124,6 +177,6 @@ void hardfault_handler_c(uint32_t *stack_frame, uint32_t lr_value, uint32_t *sav
     }
     FURI_LOG_E(TAG, "--- end ---");
 
-    furi_crash("HardFault");
+    furi_crash(name);
     while(1) __asm volatile("bkpt #0");
 }

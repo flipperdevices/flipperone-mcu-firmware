@@ -1,15 +1,8 @@
-# Check the tools this configure uses against toolchain.json, the pinned
-# flipperone-mcu-toolchain release. Include after project() and pico_sdk_init().
-#
-# - With the toolchain bundle (scripts/toolchain/fbtenv.sh, or the bundle's
-#   cmake/initial-cache.cmake), the bundle's tag must be the pinned one, and the
-#   compiler must come from it.
-# - Without it, e.g. with the Raspberry Pi Pico VS Code extension, the Pico SDK and
-#   GCC versions must match the pinned components. GCC 14.2.1 from Arm and from xPack
-#   both pass. The two builds' C libraries are not byte-identical, so only the bundle
-#   reproduces the binaries CI builds.
-#
-# -DFW_TOOLCHAIN_CHECK=WARN turns the errors into warnings, OFF skips the check.
+# Check the tools this configure found against toolchain.json (the pinned
+# flipperone-mcu-toolchain release). Include after project() and pico_sdk_init().
+# Without the bundle, e.g. with the Pico VS Code extension, only the SDK and GCC
+# versions are checked: other builds' C libraries are not byte-identical, so only
+# the bundle reproduces what CI builds. -DFW_TOOLCHAIN_CHECK=WARN|OFF relaxes it.
 
 set(FW_TOOLCHAIN_CHECK "ERROR" CACHE STRING "On a toolchain mismatch: ERROR, WARN or OFF")
 set_property(CACHE FW_TOOLCHAIN_CHECK PROPERTY STRINGS ERROR WARN OFF)
@@ -31,11 +24,10 @@ function(_fw_toolchain_check)
     string(JSON gcc_version GET "${pin}" components arm-none-eabi-gcc version)
     # xPack versions carry a build suffix: 14.2.1-1.1 is GCC 14.2.1
     string(REGEX REPLACE "-.*" "" gcc_version "${gcc_version}")
-
     set(problems "")
     set(hint "")
 
-    # The Pico VS Code extension reads its versions from the top of CMakeLists.txt
+    # The Pico VS Code extension reads its versions from the top of CMakeLists.txt.
     string(JSON picotool_version GET "${pin}" components picotool version)
     string(REGEX MATCH "^[0-9]+\\.[0-9]+" gcc_major_minor "${gcc_version}")
     string(REPLACE "_" "." vscode_gcc "${toolchainVersion}")
@@ -63,7 +55,7 @@ function(_fw_toolchain_check)
             list(APPEND problems
                 "The toolchain bundle in ${sdk_parent} is ${bundle_tag}, this tree pins ${tag}.\n")
         endif()
-        # Real paths: either side may have been reached through a symlink
+        # Real paths: either side may have been reached through a symlink.
         file(REAL_PATH "${sdk_parent}" bundle_real)
         file(REAL_PATH "${CMAKE_C_COMPILER}" compiler_real)
         cmake_path(IS_PREFIX bundle_real "${compiler_real}" NORMALIZE compiler_in_bundle)
