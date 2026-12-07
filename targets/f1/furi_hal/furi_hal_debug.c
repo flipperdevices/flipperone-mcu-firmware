@@ -35,17 +35,17 @@ bool furi_crash_handler(bool debug) {
 }
 
 // All four stay in flash: a fault raised during a flash write cannot be reported from it.
-#define FURI_HAL_FAULT_ENTRY(handler)                                          \
-    __attribute__((naked)) void handler(void) {                                \
-        __asm volatile(/* before the push: mrseq would see the pushed sp */    \
-                       "tst lr, #4                \n" /* bit2: 0=MSP, 1=PSP */ \
-                       "ite eq                    \n"                          \
-                       "mrseq r0, msp             \n"                          \
-                       "mrsne r0, psp             \n"                          \
-                       "mov r1, lr                \n"                          \
-                       "stmdb sp!, {r4-r11}       \n"                          \
-                       "mov r2, sp                \n"                          \
-                       "b furi_hal_fault_handler_c\n");                        \
+#define FURI_HAL_FAULT_ENTRY(handler)                                                        \
+    __attribute__((naked)) void handler(void) {                                              \
+        __asm volatile(/* before the push: mrseq would see the pushed sp */                  \
+                       "tst lr, #4                \n" /* bit2 of EXC_RETURN: 0=MSP, 1=PSP */ \
+                       "ite eq                    \n" /* if-then-else on Z from the tst */   \
+                       "mrseq r0, msp             \n" /* r0 = hardware frame, on MSP */      \
+                       "mrsne r0, psp             \n" /* r0 = hardware frame, on PSP */      \
+                       "mov r1, lr                \n" /* r1 = EXC_RETURN */                  \
+                       "stmdb sp!, {r4-r11}       \n" /* save what the hardware does not */  \
+                       "mov r2, sp                \n" /* r2 = pointer to the saved r4-r11 */ \
+                       "b furi_hal_fault_handler_c\n");                                      \
     }
 
 FURI_HAL_FAULT_ENTRY(isr_hardfault)
