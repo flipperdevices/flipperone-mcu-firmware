@@ -36,7 +36,7 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 | `f1-release` | f1 firmware |
 | `f1-debug` | f1 firmware, debug |
 
-`cmake --workflow --preset <name>` configures and builds in one command. CI ships the release presets for a tag and the debug ones for everything else, with the same flags. A pull request and `dev` also build the release presets and throw the output away: a release preset that stops compiling fails on the pull request that broke it, not at the next tag. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
+`cmake --workflow --preset <name>` configures and builds in one command. CI ships the release presets for a tag and the debug ones for everything else, with the same flags. A pull request and `dev` also build the release presets and throw the output away: a release preset that stops compiling fails on the pull request that broke it, not at the next tag. Every non-fork run publishes its build to the update server: under the branch name for a branch, under the tag name for a tag, `-rcN` tags included. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
 
 Every build with the pinned toolchain also produces `recovery.uf2` next to it: the partition table and the same firmware in one UF2, with the try-before-you-buy bit of the image type cleared by `scripts/mcu_recovery_image.py`, so the image boots on a plain reset. It is the same tree compiled once; the bit is the only difference.
 
