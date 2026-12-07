@@ -1,6 +1,6 @@
 # OTP
 
-What the firmware keeps in the RP2350 OTP: three blocks that describe the board and the device and sign both, and the USB white label the bootrom shows in BOOTSEL mode. The firmware side is `targets/f1/furi_hal/furi_hal_otp.{c,h}`; blocks are built off the device by `scripts/otp.py` and written with the `otp` CLI command.
+What the firmware keeps in the RP2350 OTP: three blocks that describe the board and the device and sign both, the USB white label the bootrom shows in BOOTSEL mode, and the LED it lights then. The firmware side is `targets/f1/furi_hal/furi_hal_otp.{c,h}`; blocks are built off the device by `scripts/otp.py` and written with the `otp` CLI command.
 
 OTP is write-once. A written block cannot be changed, only read.
 
@@ -55,7 +55,7 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 | `name` | char[32] | NUL terminated |
 | `model` | char[32] | NUL terminated |
 | `color` | u16 | |
-| `region` | char[2] | Two letters, no NUL |
+| `region` | char[2] | ISO 3166-1 alpha-2 in upper case, `00` for the whole world; no NUL. `otp.py` checks the form, not the list; the firmware checks nothing |
 | `cpu_id` | u8[16] | |
 | `ram_gb` | u32 | |
 | `ufs_gb` | u32 | |
@@ -67,19 +67,19 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 | --- | --- | --- |
 | `key_id` | u16 | Key in `targets/f1/furi_hal/furi_hal_otp_keys.h` |
 | `curve` | u16 | 1: ECDSA P-256 with SHA-256 |
-| `public_key` | u8[64] | X ‖ Y. Must equal the firmware's key `key_id` |
+| `public_key` | u8[64] | X ‖ Y. Equals the firmware's key `key_id` for the blocks to count as valid |
 | `block1_signature` | u8[64] | r ‖ s over `chip_id ‖ "-otp1-" ‖ block 1` |
 | `block2_signature` | u8[64] | r ‖ s over `chip_id ‖ "-otp2-" ‖ block 2` |
 
 The block carries its key so that `otp.py verify` can check a set of files on its own. The firmware trusts the key only as one it carries itself: anyone can write a key and signatures of their own. With the chip id in the signed data, the signatures belong to one chip, so a copy of another device's OTP does not verify.
 
-`rp2350_otp_valid` in `device_info` is true when all three blocks are written and the signatures verify.
+`rp2350_otp_valid` in `device_info` is true when all three blocks are written and the signatures verify with a key the running firmware carries. Nothing else depends on it.
 
 ## Writing
 
-Blocks are written in order: 1, then 2, then 3. The device refuses a block whose earlier blocks are not written, a block 1 for another chip, and a block 3 whose key or signatures it does not accept.
+The device refuses a block that is not valid itself (size, magic, index, version, CRC) and a block 1 made for another chip. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 the firmware does not accept is written all the same, and leaves `rp2350_otp_valid` false: until the firmware carries its key, or for good if a signature is wrong.
 
-Make all three files and check them with `otp.py verify` before writing block 1. Blocks 1 and 2 are locked as they are written, and only block 3 tells whether they are the ones that were signed: a block 2 other than the signed one leaves the device without valid OTP for good.
+Block 3 signs blocks 1 and 2 as the device holds them, so it is made after they are written: what `otp dump OTP1` and `otp dump OTP2` print goes to `otp.py create-otp3` as it is. Blocks 1 and 2 may be written in either order, on different stations.
 
 A block is written in this order:
 
@@ -88,7 +88,7 @@ A block is written in this order:
 3. The magic.
 4. The block's pages are locked, read only for Secure, Non-secure and bootloader access. The lock is permanent from the next reset; until then the firmware's software lock holds it.
 
-Block 1 also writes the USB white label (below), with the board id `F<target>B<body>C<connect>`, and locks its pages.
+Block 1 also writes the USB white label (below), with the board id `F<target>B<body>C<connect>`, and locks its pages, then the BOOTSEL LED on a board that has one.
 
 A write cut short (power lost, a reset) is finished by sending the same block again, byte for byte. Each row is read raw to tell what it holds:
 
@@ -96,7 +96,7 @@ A write cut short (power lost, a reset) is finished by sending the same block ag
 - blank, or a part of the wanted value's bits, as is or inverted: a write cut short, written again;
 - anything else, including a whole ECC row of another value: other data. The block is refused before anything is written.
 
-A block made anew differs from the one cut short, if only by its timestamp, so `otp.py` keeps the files it makes and never overwrites one.
+A block made anew differs from the one cut short, if only by its timestamp, so the writer keeps the hex of every block it sends until the device answers `Done`; `otp.py -o` never overwrites a file. If it is lost anyway: rows are written from the header on, so `otp dump` of the block cut short most likely still holds its timestamp (bytes 8..15). The same values with `otp.py --timestamp <that>` make the same block (block 3's signatures are deterministic), and the device checks every row against it before writing anything.
 
 A page lock row has three copies of the Secure, Non-secure and bootloader locks, each bit taken by two of three. The row is read only to the access its own page's lock denies, so the Non-secure and bootloader bits are written first and the Secure ones last: a lock cut short can always be finished by this Secure firmware.
 
@@ -108,23 +108,39 @@ Block 1 writes it after the block itself. Before writing block 1, every row of t
 
 `rp2350_otp_white_label` in `device_info` is true when the bootrom takes the white label: each flag of `USB_BOOT_FLAGS` by two of its three copies. It is not part of `rp2350_otp_valid`.
 
+## BOOTSEL LED
+
+The bootrom lights an LED in BOOTSEL mode when `BOOTSEL_LED_CFG` holds its pin and `BOOT_FLAGS0.ENABLE_BOOTSEL_LED` is set. Only a board whose `furi_hal_resources.h` defines `FURI_HAL_RESOURCES_BOOTSEL_LED` has one: f2, the blue DFU LED on GPIO 35. On f1 that pin is the CPU interrupt line, and a firmware built for f1 has no code to write it.
+
+Block 1 writes it after the white label, active high (active low is broken in the bootrom). A write cut short is finished the same way as the blocks; a config row that holds another pin fails block 1 with the block and the white label written. Page 1 is not locked: it holds the rest of the boot configuration.
+
+`rp2350_otp_bootsel_led` in `device_info` is true when both are written, false on a board without the LED. It is not part of `rp2350_otp_valid`.
+
 ## Tools
 
 `scripts/otp.py` needs the `cryptography` package, which the toolchain's Python (`fbtenv`) has.
 
 ```sh
-otp.py generate-key -o key.pem --public key.pub
-otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --chip-id <rp2350_hardware_uid> -o otp1.bin
-otp.py create-otp2 --eth0 ... --name ... -o otp2.bin
-otp.py create-otp3 --key key.pem --key-id 0 --otp1 otp1.bin --otp2 otp2.bin -o otp3.bin
-otp.py verify --otp1 otp1.bin --otp2 otp2.bin --otp3 otp3.bin
-otp.py load otp1.bin
+otp.py generate-key --private-key key.pem --public-key key.pub
+otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --chip-id <rp2350_hardware_uid> --hex
+otp.py create-otp2 --eth0 ... --name ... --hex
+otp.py create-otp3 --private-key key.pem --key-id 0 --otp1 <otp dump OTP1> --otp2 <otp dump OTP2> --hex
+otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file> [--public-key key.pub]
+otp.py load <hex or file>
 ```
 
-- `generate-key` makes a P-256 key pair. The private key file is created readable by its owner only. The public half goes into `furi_hal_otp_keys.h` under a new key id.
-- `create-otp3` refuses a key that is not the firmware's key `--key-id`.
-- `verify` checks both signatures with the key in block 3, and that the firmware carries that key.
-- `load` prints a block file and its hex.
+- A block argument is hex as `otp dump` prints it (any case, spaces allowed), or else the path of a file.
+- `create-otp*` print the block's fields and hex; `--hex` prints only the hex, `-o` saves it to a new file. `--timestamp` sets the header's, now by default.
+- `generate-key` makes a P-256 key pair. The private key file is created readable by its owner only. `--public-key` saves the public half, X ‖ Y, as one line of hex.
+- A new public key goes into `furi_hal_otp_keys.h` as a new braced entry at the end of the table: its index is the key id. `xxd` prints its bytes in the table's layout:
+
+  ```sh
+  xxd -r -p key.pub | xxd -i -c 22 | sed 's/^ */        /'
+  ```
+- `create-otp3` signs with any P-256 key; the device writes the block whatever the key.
+- `verify` checks both signatures with the expected public key, and that block 3 carries it. `--public-key` is PEM, 64 raw bytes, hex text of them, or a `furi_hal_otp_keys.h` (the key by block 3's `key_id`); without it, the `furi_hal_otp_keys.h` of this tree.
+- `load` prints a block and its hex.
+- Exit code: 0 only when everything went right; 1 on an error or a block that does not verify; 2 on a bad command line, numbers out of their field's range included.
 
 On the device:
 
