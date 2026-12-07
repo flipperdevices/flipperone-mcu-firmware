@@ -40,7 +40,7 @@ COMPONENTS = {
 # What the hardware stand needs to flash a build.
 SYSTEM_COMPONENTS = ('firmware_uf2', 'partition_table')
 
-# What a GitHub release publishes: pack records it, the release job reads it.
+# What a GitHub release publishes, for every target.
 RELEASE_ROLES = ('firmware_uf2', 'firmware_elf', 'partition_table', 'recovery_uf2')
 
 
@@ -76,7 +76,6 @@ def pack(args):
         'variant': args.variant,
         'suffix': args.suffix,
         'build': read_identity(args.build_dir),
-        'release': [role for role in COMPONENTS[args.variant] if role in RELEASE_ROLES],
         'components': {},
     }
     args.out.mkdir(parents=True, exist_ok=True)
@@ -166,10 +165,11 @@ def describe(args):
 def release(args):
     """Report the files a release publishes, as the packed manifests record them."""
     targets = read_manifests(args.artifacts_dir)
-    packed = {role for components in targets.values() for role in components}
-    missing = sorted(set(RELEASE_ROLES) - packed)
-    if missing:
-        raise SystemExit(f'the artifacts carry no {", ".join(missing)}')
+    # Every target has to carry the whole set: a union over targets would let one drop out.
+    for target, components in sorted(targets.items()):
+        missing = sorted(set(RELEASE_ROLES) - set(components))
+        if missing:
+            raise SystemExit(f'{target} carries no {", ".join(missing)}')
     # One file per published name: every target packs the same partition table.
     files = {file.name: file for components in targets.values()
              for role, file in components.items() if role in RELEASE_ROLES}
@@ -222,7 +222,8 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
 
     pack_parser = commands.add_parser('pack', help="move one matrix job's build outputs into its artifact")
-    pack_parser.add_argument('--variant', required=True)
+    pack_parser.add_argument('--variant', required=True,
+                             help='kind of artifact to pack; names the artifact and the manifest entry')
     pack_parser.add_argument('--target', required=True)
     pack_parser.add_argument('--suffix', required=True)
     pack_parser.add_argument('--build-dir', type=Path, required=True)

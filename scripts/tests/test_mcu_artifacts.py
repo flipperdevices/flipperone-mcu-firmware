@@ -86,7 +86,6 @@ def test_pack_records_the_manifest(tmp_path):
     assert manifest['variant'] == 'firmware'
     assert manifest['suffix'] == SUFFIX
     assert manifest['build'] == IDENTITY
-    assert manifest['release'] == ['firmware_uf2', 'firmware_elf', 'partition_table', 'recovery_uf2']
     assert manifest['components']['partition_table'] == f'flipper-one-mcu-partition-table-{SUFFIX}.uf2'
     assert manifest['components']['firmware_uf2'] == f'flipper-one-mcu-f2-firmware-{SUFFIX}.uf2'
     assert manifest['components']['recovery_uf2'] == f'flipper-one-mcu-f2-recovery-{SUFFIX}.uf2'
@@ -216,13 +215,15 @@ def test_release_lists_every_release_file_once(tmp_path):
 
 
 def test_release_refuses_an_incomplete_set(tmp_path):
-    out = packed(tmp_path, 'f2')
+    packed(tmp_path, 'f2')
+    out = packed(tmp_path, 'f1')
     manifest_path = out / 'manifest.json'
     manifest = json.loads(manifest_path.read_text())
     del manifest['components']['recovery_uf2']
     manifest_path.write_text(json.dumps(manifest))
 
-    with pytest.raises(SystemExit, match='carry no recovery_uf2'):
+    # f2 still carries the role: only a per-target check sees that f1 lost it.
+    with pytest.raises(SystemExit, match='f1 carries no recovery_uf2'):
         mcu_artifacts.release(release_arguments(tmp_path / 'artifacts'))
 
 

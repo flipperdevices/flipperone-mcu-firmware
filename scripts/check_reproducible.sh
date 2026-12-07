@@ -35,6 +35,14 @@ done
 
 [[ $status -ne 0 ]] || python3 "$root/scripts/mcu_artifacts.py" compare --left "$work/a" --right "$work/b" || status=1
 
+# Both builds here share one install path, so a toolchain left unmapped still gives equal
+# bytes: only the path inside the ELF shows it.
+toolchain=${PICO_TOOLCHAIN_PATH:-${FLIPPERONE_TOOLCHAIN_ROOT:-}}
+if [[ $status -eq 0 && -n $toolchain ]] && grep -qaF "$toolchain" "$work/a/flipperone-mcu-firmware.elf"; then
+    echo "check_reproducible: the ELF still names the toolchain at $toolchain" >&2
+    status=1
+fi
+
 if [[ $status -eq 0 ]]; then
     rm -rf "$work"
 else

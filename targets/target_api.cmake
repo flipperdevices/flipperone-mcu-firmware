@@ -155,7 +155,6 @@ function(fw_find_file _rel _out)
         "'${_rel}' not found in any of the target directories: ${FW_OVERLAY_DIRS}")
 endfunction()
 
-
 function(_fw_available_targets _out)
     file(GLOB _descriptors "${FW_TARGETS_DIR}/*/target.cmake")
     set(_names "")
