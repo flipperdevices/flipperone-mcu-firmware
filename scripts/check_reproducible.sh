@@ -25,11 +25,15 @@ fi
 work=$(mktemp -d)
 status=0
 for directory in a b; do
-    cmake --preset "$preset" -B "$work/$directory" >"$work/$directory.log" 2>&1
-    cmake --build "$work/$directory" -j >>"$work/$directory.log" 2>&1
+    if ! cmake --preset "$preset" -B "$work/$directory" >"$work/$directory.log" 2>&1 \
+            || ! cmake --build "$work/$directory" -j >>"$work/$directory.log" 2>&1; then
+        cat "$work/$directory.log" >&2
+        status=1
+        break
+    fi
 done
 
-python3 "$root/scripts/mcu_artifacts.py" compare --left "$work/a" --right "$work/b" || status=1
+[[ $status -ne 0 ]] || python3 "$root/scripts/mcu_artifacts.py" compare --left "$work/a" --right "$work/b" || status=1
 
 if [[ $status -eq 0 ]]; then
     rm -rf "$work"
