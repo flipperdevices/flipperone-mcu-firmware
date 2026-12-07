@@ -27,6 +27,7 @@ static void cli_commands_init(CliRegistry* registry) {
     cli_registry_add_command(registry, "device_info", CliCommandFlagParallelSafe, cli_command_device_info, NULL);
     
     cli_registry_add_command(registry, "otp", CliCommandFlagParallelSafe, cli_command_otp, NULL);
+    cli_registry_add_command(registry, "crash", CliCommandFlagParallelSafe, cli_command_crash, NULL);
 
     for(size_t i = 0; i < FLIPPER_CLI_COMMANDS_COUNT; i++) {
         const FlipperInternalCommandApplication* command = &FLIPPER_CLI_COMMANDS[i];
