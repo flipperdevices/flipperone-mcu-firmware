@@ -10,8 +10,7 @@ void furi_hal_cortex_init_early(void) {
     DWT->CYCCNT = 0U;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
-    // Report a memory, bus or usage fault on its own handler instead of escalating
-    // every one of them to a hard fault, which hides what happened.
+    // Report the configurable faults instead of escalating them all to a hard fault
     SCB->SHCSR |= SCB_SHCSR_MEMFAULTENA_Msk | SCB_SHCSR_BUSFAULTENA_Msk |
                   SCB_SHCSR_USGFAULTENA_Msk;
 }

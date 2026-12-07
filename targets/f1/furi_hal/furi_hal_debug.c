@@ -29,20 +29,15 @@ bool furi_hal_debug_is_gdb_session_active(void) {
 
 bool furi_crash_handler(bool debug) {
     UNUSED(debug);
-    // No reboot at this stage of development: keep the core where the dump can be read
+    // Halt, do not reboot: the dump is only in the log
     furi_hal_log_flush();
     return false;
 }
 
-// Every fault vector enters here: read the hardware frame from the stack the fault
-// used, save the callee-saved registers the hardware does not save, and hand over to
-// one C handler, so the report describes the context that faulted and not the handler
-// itself. All four stay in flash on purpose: a fault raised while the flash is being
-// written cannot be reported by code that lives in it, and neither can the dump path.
+// All four stay in flash: a fault raised during a flash write cannot be reported from it.
 #define FURI_HAL_FAULT_ENTRY(handler)                                                           \
     __attribute__((naked)) void handler(void) {                                                 \
-        __asm volatile(/* IMPORTANT: Read the fault stack pointer BEFORE push, otherwise
-             * mrseq r0, msp would return the post-push (offset) value. */        \
+        __asm volatile(/* Before the push: mrseq would see the pushed sp */ \
                        "tst lr, #4                \n" /* EXC_RETURN bit[2]: 0=MSP, 1=PSP */     \
                        "ite eq                    \n"                                           \
                        "mrseq r0, msp             \n" /* r0 = hardware exception frame (MSP) */ \
@@ -86,7 +81,6 @@ static void furi_hal_fault_print_cfsr(uint32_t cfsr) {
 }
 
 void furi_hal_fault_handler_c(uint32_t* stack_frame, uint32_t exc_return, uint32_t* saved_regs) {
-    // The exception that fired is the one being handled: same name as the crash header
     const char* name = furi_hal_interrupt_get_name(__get_IPSR());
     if(name == NULL) {
         name = "Fault";
