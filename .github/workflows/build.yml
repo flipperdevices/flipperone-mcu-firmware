@@ -18,8 +18,7 @@ permissions:
   pull-requests: write
 
 env:
-  # The one build type whose output is packed and shipped: a tag ships release, everything
-  # else ships debug. The other type is still built on a branch and thrown away.
+  # Which artifacts to pack and ship: release builds for tags, debug builds for branches.
   SHIPPED_BUILD_TYPE: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}
 
 jobs:
@@ -41,14 +40,12 @@ jobs:
       env:
         TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
       run: |
-        # A tag only builds the release presets. A branch builds both, so a release preset
-        # that no longer compiles fails on the pull request that broke it rather than at
-        # the next tag; the output of the type it does not ship is thrown away.
-        if [ "$TAGGED" = true ]; then
-          matrix=$(python3 scripts/ci_presets.py --build-type release)
-        else
-          matrix=$(python3 scripts/ci_presets.py --build-type debug release)
+        BUILD_TYPE="release "
+        if [ "$TAGGED" != true ]; then
+          BUILD_TYPE="$BUILD_TYPE debug"
         fi
+
+        matrix=$(python3 scripts/ci_presets.py --build-type $BUILD_TYPE)
         echo "presets: $matrix"
         echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -90,18 +87,7 @@ jobs:
 
     - name: 'Get commit details'
       id: names
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        if [[ ${{ github.event_name }} == 'pull_request' ]]; then
-          TYPE="pull"
-        elif [[ "${{ github.ref }}" == "refs/tags/"* ]]; then
-          TYPE="tag"
-        else
-          TYPE="other"
-        fi
-        python3 firmware/scripts/get_env.py "--event_file=${{ github.event_path }}" "--type=$TYPE"
-        echo "event_type=$TYPE" >> $GITHUB_OUTPUT
+      run: python3 firmware/scripts/get_env.py "--event_file=${{ github.event_path }}"
 
     # The toolchain release pinned in toolchain.json, as developers get it
     - name: Set up toolchain
@@ -137,10 +123,10 @@ jobs:
           exit 1
         fi
 
-    # MemBrowse needs the linker script tree flattened into one directory; see
-    # scripts/membrowse_ldscripts.sh for why and for what goes in.
+    # Only the shipped build type reports, one report per board. MemBrowse needs the
+    # linker script tree flattened into one directory: scripts/membrowse_ldscripts.sh.
     - name: Collect linker script for MemBrowse
-
+      if: ${{ matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       run: >
         ${{github.workspace}}/firmware/scripts/membrowse_ldscripts.sh
         ${{github.workspace}}/firmware
@@ -148,7 +134,6 @@ jobs:
         "$PICO_SDK_PATH"
 
     - name: Run MemBrowse analysis
-      # One report per board: the shipped build type writes it, the other one does not.
       if: ${{ matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       uses: membrowse/membrowse-action@v1
       env:
@@ -157,12 +142,11 @@ jobs:
       with:
         # f2 continues the history recorded before targets had their own names
         target_name: ${{ matrix.target == 'f2' && 'rp2350-flipperone' || format('flipper-one-mcu-{0}', matrix.target) }}
-        elf: firmware/build/${{ matrix.preset }}/flipperone-mcu-firmware.elf
-        ld: firmware/build/${{ matrix.preset }}/ldscripts/memmap_default.ld
-        map_file: firmware/build/${{ matrix.preset }}/flipperone-mcu-firmware.elf.map
-        # RAM/SCRATCH/XIP_RAM come from default_locations.ld (a separate --script)
-        # via `X = DEFINED(X) ? X : X_DEFAULT` in set_memory_locations.incl, which
-        # MemBrowse's parser can't evaluate. Feed the RP2350 values directly.
+        elf: ${{ env.BUILD_DIR }}/flipperone-mcu-firmware.elf
+        ld: ${{ env.BUILD_DIR }}/ldscripts/memmap_default.ld
+        map_file: ${{ env.BUILD_DIR }}/flipperone-mcu-firmware.elf.map
+        # MemBrowse can't evaluate the DEFINED() fallbacks in set_memory_locations.incl,
+        # so the RP2350 locations from default_locations.ld go in directly.
         linker_vars: >-
           RAM_ORIGIN=0x20000000 RAM_LENGTH=512k
           SCRATCH_X_ORIGIN=0x20080000 SCRATCH_X_LENGTH=4k
