@@ -41,7 +41,7 @@ python3 scripts/flash.py --slot b --build-dir build/f1-release --no-partition-ta
 If the MCU no longer boots, flash the recovery image. It holds the partition table and the firmware in one UF2, without TBYB:
 
 - from CI: `flipper-one-mcu-<target>-recovery-<suffix>.uf2`
-- locally: `build/<preset>/recovery.uf2` — every build makes one, see [Building.md](Building.md#presets-and-targets)
+- locally: `build/<preset>/recovery.uf2` — every build with the pinned toolchain makes one, see [Building.md](Building.md#presets-and-targets)
 
 1. Put the MCU into BOOTSEL mode as the [firmware update guide](https://docs.flipper.net/one/mcu-firmware/firmware-update) describes.
 2. Copy the recovery file onto the drive that appears.
