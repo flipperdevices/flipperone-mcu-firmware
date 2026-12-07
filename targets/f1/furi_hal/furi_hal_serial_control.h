@@ -60,6 +60,12 @@ bool furi_hal_serial_control_is_busy(FuriHalSerialId serial_id);
  */
 void furi_hal_serial_control_set_logging_config(FuriHalSerialId serial_id, uint32_t baud_rate);
 
+/** Wait until every byte handed to the log has left the wire
+ *
+ * Does nothing when no interface carries the log. Safe with interrupts off.
+ */
+void furi_hal_serial_control_log_flush(void);
+
 #ifdef __cplusplus
 }
 #endif
