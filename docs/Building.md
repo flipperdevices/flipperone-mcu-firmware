@@ -48,9 +48,9 @@ One commit, one identity and one toolchain release give byte-identical `.bin`, `
 
 The same commit does **not** build to the same bytes on macOS and Linux: the toolchain releases ship `arm-none-eabi` libraries that were built on different machines, with their build paths and a slightly different layout inside them, and no source-side flag can rewrite a library that is already compiled. Reproducibility is per platform and toolchain release.
 
-`scripts/check_reproducible.sh <preset>` builds the preset twice in temporary directories and compares the results; it refuses a dirty tree. Tag builds do the same in CI before anything is released.
+`scripts/check_reproducible.sh <preset>` builds the preset twice in temporary directories and compares the results; it refuses a dirty tree, and an ELF that still names the toolchain's install directory — both of its builds share that path, so equal bytes alone would not prove the paths are gone. Tag builds do the same in CI before anything is released.
 
-Sources are recorded as `/src`, build outputs as `/build` and the toolchain's SDK as `/sdk`, so a debugger needs the reverse mapping: see [Debugging.md](Debugging.md#source-paths).
+Sources are recorded as `/src`, build outputs as `/build`, the toolchain's SDK as `/sdk` and the compiler as `/toolchain`, so a debugger needs the reverse mapping: see [Debugging.md](Debugging.md#source-paths).
 
 ## Toolchain check
 
