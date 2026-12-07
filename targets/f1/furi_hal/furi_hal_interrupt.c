@@ -336,146 +336,121 @@ void furi_hal_interrupt_set_isr_ex(FuriHalInterruptId index, FuriHalInterruptPri
     }
 }
 
-// void NMI_Handler() {
-//     if(LL_RCC_IsActiveFlag_HSECSS()) {
-//         LL_RCC_ClearFlag_HSECSS();
-//         FURI_LOG_E(TAG, "HSE CSS fired: resetting system");
-//         NVIC_SystemReset();
-//     }
-// }
+// Firmware's own HardFault_Handler is in furi_hal_debug.c: it dumps the faulting
+// stack frame. The rest of the configurable faults are enabled in
+// furi_hal_cortex_init_early, and each one reports what it caught before crashing.
 
-// void HardFault_Handler() {
-//     furi_crash("HardFault");
-// }
+void isr_memmanage(void) {
+    furi_log_puts("\r\n" _FURI_LOG_CLR_E "Mem fault:\r\n");
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_MLSPERR_Pos)) {
+        furi_log_puts(" - lazy stacking for exception entry\r\n");
+    }
 
-// void MemManage_Handler() {
-//     furi_log_puts("\r\n" _FURI_LOG_CLR_E "Mem fault:\r\n");
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_MLSPERR_Pos)) {
-//         furi_log_puts(" - lazy stacking for exception entry\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_MSTKERR_Pos)) {
+        furi_log_puts(" - stacking for exception entry\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_MSTKERR_Pos)) {
-//         furi_log_puts(" - stacking for exception entry\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_MUNSTKERR_Pos)) {
+        furi_log_puts(" - unstacking for exception return\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_MUNSTKERR_Pos)) {
-//         furi_log_puts(" - unstacking for exception return\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_DACCVIOL_Pos)) {
+        furi_log_puts(" - data access violation\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_DACCVIOL_Pos)) {
-//         furi_log_puts(" - data access violation\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_IACCVIOL_Pos)) {
+        furi_log_puts(" - instruction access violation\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_IACCVIOL_Pos)) {
-//         furi_log_puts(" - instruction access violation\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_MMARVALID_Pos)) {
+        furi_log_puts(" -- at ");
+        furi_log_puthex32(SCB->MMFAR);
+        furi_log_puts("\r\n");
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_MMARVALID_Pos)) {
-//         uint32_t memfault_address = SCB->MMFAR;
-//         furi_log_puts(" -- at 0x");
-//         furi_log_puthex32(memfault_address);
-//         furi_log_puts("\r\n");
+        if(SCB->MMFAR < (1024 * 1024)) {
+            furi_log_puts(" -- NULL pointer dereference");
+        } else {
+            furi_log_puts(" -- wrong address, possibly stack overflow");
+        }
+    }
+    furi_log_puts(_FURI_LOG_CLR_RESET "\r\n");
 
-//         if(memfault_address < (1024 * 1024)) {
-//             furi_log_puts(" -- NULL pointer dereference");
-//         } else {
-//             // write or read of MPU region 1 (FuriHalMpuRegionStack)
-//             furi_log_puts(" -- MPU fault, possibly stack overflow");
-//         }
-//     }
-//     furi_log_puts(_FURI_LOG_CLR_RESET "\r\n");
+    furi_crash("MemManage");
+}
 
-//     furi_crash("MemManage");
-// }
+void isr_busfault(void) {
+    furi_log_puts("\r\n" _FURI_LOG_CLR_E "Bus fault:\r\n");
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_LSPERR_Pos)) {
+        furi_log_puts(" - lazy stacking for exception entry\r\n");
+    }
 
-// void BusFault_Handler() {
-//     furi_log_puts("\r\n" _FURI_LOG_CLR_E "Bus fault:\r\n");
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_LSPERR_Pos)) {
-//         furi_log_puts(" - lazy stacking for exception entry\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_STKERR_Pos)) {
+        furi_log_puts(" - stacking for exception entry\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_STKERR_Pos)) {
-//         furi_log_puts(" - stacking for exception entry\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_UNSTKERR_Pos)) {
+        furi_log_puts(" - unstacking for exception return\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_UNSTKERR_Pos)) {
-//         furi_log_puts(" - unstacking for exception return\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_IMPRECISERR_Pos)) {
+        furi_log_puts(" - imprecise data access\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_IMPRECISERR_Pos)) {
-//         furi_log_puts(" - imprecise data access\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_PRECISERR_Pos)) {
+        furi_log_puts(" - precise data access\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_PRECISERR_Pos)) {
-//         furi_log_puts(" - precise data access\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_IBUSERR_Pos)) {
+        furi_log_puts(" - instruction\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_IBUSERR_Pos)) {
-//         furi_log_puts(" - instruction\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_BFARVALID_Pos)) {
+        furi_log_puts(" -- at ");
+        furi_log_puthex32(SCB->BFAR);
+        furi_log_puts("\r\n");
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_BFARVALID_Pos)) {
-//         uint32_t busfault_address = SCB->BFAR;
-//         furi_log_puts(" -- at 0x");
-//         furi_log_puthex32(busfault_address);
-//         furi_log_puts("\r\n");
+        if(SCB->BFAR == (uint32_t)NULL) {
+            furi_log_puts(" -- NULL pointer dereference");
+        }
+    }
+    furi_log_puts(_FURI_LOG_CLR_RESET "\r\n");
 
-//         if(busfault_address == (uint32_t)NULL) {
-//             furi_log_puts(" -- NULL pointer dereference");
-//         }
-//     }
-//     furi_log_puts(_FURI_LOG_CLR_RESET "\r\n");
+    furi_crash("BusFault");
+}
 
-//     furi_crash("BusFault");
-// }
+void isr_usagefault(void) {
+    furi_log_puts("\r\n" _FURI_LOG_CLR_E "Usage fault\r\n");
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_DIVBYZERO_Pos)) {
+        furi_log_puts(" - division by zero\r\n");
+    }
 
-// void UsageFault_Handler() {
-//     furi_log_puts("\r\n" _FURI_LOG_CLR_E "Usage fault\r\n");
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_DIVBYZERO_Pos)) {
-//         furi_log_puts(" - division by zero\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_UNALIGNED_Pos)) {
+        furi_log_puts(" - unaligned access\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_UNALIGNED_Pos)) {
-//         furi_log_puts(" - unaligned access\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_STKOF_Pos)) {
+        furi_log_puts(" - stack overflow\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_STKOF_Pos)) {
-//         furi_log_puts(" - stack overflow\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_NOCP_Pos)) {
+        furi_log_puts(" - no coprocessor\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_NOCP_Pos)) {
-//         furi_log_puts(" - no coprocessor\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_INVPC_Pos)) {
+        furi_log_puts(" - invalid PC\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_INVPC_Pos)) {
-//         furi_log_puts(" - invalid PC\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_INVSTATE_Pos)) {
+        furi_log_puts(" - invalid state\r\n");
+    }
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_INVSTATE_Pos)) {
-//         furi_log_puts(" - invalid state\r\n");
-//     }
+    if(FURI_BIT(SCB->CFSR, SCB_CFSR_UNDEFINSTR_Pos)) {
+        furi_log_puts(" - undefined instruction\r\n");
+    }
+    furi_log_puts(_FURI_LOG_CLR_RESET);
 
-//     if(FURI_BIT(SCB->CFSR, SCB_CFSR_UNDEFINSTR_Pos)) {
-//         furi_log_puts(" - undefined instruction\r\n");
-//     }
-//     furi_log_puts(_FURI_LOG_CLR_RESET);
-
-//     furi_crash("UsageFault");
-// }
-
-// void DebugMon_Handler() {
-// }
-
-// void FPU_IRQHandler() {
-//     furi_crash("FpuFault");
-// }
-
-// void FuriSysTick_Handler(void) {
-//     // FURI_HAL_INTERRUPT_ACCOUNT_START();
-//     furi_hal_os_tick();
-//     // FURI_HAL_INTERRUPT_ACCOUNT_END();
-// }
-
+    furi_crash("UsageFault");
+}
 void furi_hal_interrupt_set_pending(FuriHalInterruptId index) {
     furi_check(index < FuriHalInterruptIdMax);
     irq_set_pending(furi_hal_interrupt_irqn[index]);

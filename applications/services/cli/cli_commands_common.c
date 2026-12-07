@@ -577,12 +577,16 @@ void cli_command_crash(PipeSide* pipe, FuriString* args, void* context) {
         } else if(strcmp(name, "halt") == 0) {
             furi_halt("crash command");
         } else if(strcmp(name, "fault") == 0) {
-            *(volatile uint32_t*)0 = 1;
+            // Unmapped private peripheral bus: a bus fault
+            *(volatile uint32_t*)0xE0100000u = 1;
+        } else if(strcmp(name, "usage") == 0) {
+            // Undefined instruction: a usage fault
+            __asm volatile("udf #0");
         } else {
-            printf("Usage: crash check|message|assert|halt|fault\r\n");
+            printf("Usage: crash check|message|assert|halt|fault|usage\r\n");
         }
     } else {
-        printf("Usage: crash check|message|assert|halt|fault\r\n");
+        printf("Usage: crash check|message|assert|halt|fault|usage\r\n");
     }
     furi_string_free(kind);
 }
