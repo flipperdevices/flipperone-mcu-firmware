@@ -342,10 +342,6 @@ void desktop_send_scene_event(Desktop* desktop, uint32_t event, void* data) {
     furi_check(furi_message_queue_put(desktop->scene_event_message_queue, &message, 0) == FuriStatusOk);
 }
 
-bool furi_crash_handler(bool debug) {
-    return false; // Always false for this development stage
-}
-
 static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
     furi_assert(appid);
     furi_assert(desktop);

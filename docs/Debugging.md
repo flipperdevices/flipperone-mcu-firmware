@@ -67,4 +67,10 @@ The VSCode configurations ([`vscode_template/launch.json`](../vscode_template/la
 
 ## Crashes
 
-The firmware does not reboot after a crash: it prints a `[CRASH]` report to the log and halts. Nothing of it survives a reset, so keep a log running while testing something that may crash. [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#when-the-firmware-crashes-or-hangs) describes the reports and how to turn their addresses into source lines.
+The firmware does not reboot after a crash: it prints a report to the log and halts. Nothing of it survives a reset, so keep a log running while testing something that may crash. [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#when-the-firmware-crashes-or-hangs) describes the reports and how to turn their addresses into source lines.
+
+`furi_check`, `furi_assert` and `furi_crash` report as `[CRASH][<thread>] <message>`, `furi_halt` as `[HALT][<thread>] <message>`, and a memory, bus, usage or hard fault prints a fault section and then `[CRASH][ISR <exception>]`.
+
+The fault section names the exception and the frame that faulted: `pc` is the instruction that faulted, `lr` its return address, and `r4`-`r11` the registers the hardware does not save. It prints `CFSR`, `HFSR`, `MMFAR`/`BFAR`, the CFSR bits that fired and the free stack of every task. The three configurable faults are enabled at boot, so a bad pointer and a stack overflow no longer collapse into one anonymous hard fault.
+
+A crash report ends with `System halted. Connect debugger for more info`, a `furi_halt` with `System halted. Bye-bye!`; both leave the core halted. `crash check|message|assert|halt|fault|usage` in the MCU console provokes them on purpose: `fault` writes an unmapped address and `usage` executes an undefined instruction.
