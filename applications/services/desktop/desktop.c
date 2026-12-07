@@ -6,7 +6,6 @@
 #include <gui/gui.h>
 #include <assets.h>
 #include <api_lock.h>
-#include <furi_hal_log.h>
 #include "scenes/scenes.h"
 
 #define DESKTOP_APP_MESSAGE_QUEUE_SIZE         4
@@ -341,13 +340,6 @@ void desktop_send_scene_event(Desktop* desktop, uint32_t event, void* data) {
     message.data = data;
 
     furi_check(furi_message_queue_put(desktop->scene_event_message_queue, &message, 0) == FuriStatusOk);
-}
-
-bool furi_crash_handler(bool debug) {
-    UNUSED(debug);
-    // The crash dump is written to the log as this runs: let it out before the core halts.
-    furi_hal_log_flush();
-    return false; // Always false for this development stage
 }
 
 static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
