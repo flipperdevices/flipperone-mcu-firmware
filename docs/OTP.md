@@ -71,13 +71,13 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 | `block1_signature` | u8[64] | r ‖ s over `chip_id ‖ "-otp1-" ‖ block 1` |
 | `block2_signature` | u8[64] | r ‖ s over `chip_id ‖ "-otp2-" ‖ block 2` |
 
-The block carries its key so that `otp.py verify` can check a set of files on its own. The firmware trusts the key only as one it carries itself: anyone can write a key and signatures of their own. With the chip id in the signed data, the signatures belong to one chip, so a copy of another device's OTP does not verify.
+The block names the key that made its signatures, but no key is trusted for being there: anyone can write a key and signatures of their own. The firmware and `otp.py verify` each check the block's key against the one they expect: the firmware's key `key_id`, or for `verify` the key given with `--public-key`. With the chip id in the signed data, the signatures belong to one chip, so a copy of another device's OTP does not verify.
 
 `rp2350_otp_valid` in `device_info` is true when all three blocks are written and the signatures verify with a key the running firmware carries. Nothing else depends on it.
 
 ## Writing
 
-The device refuses a block that is not valid itself (size, magic, index, version, CRC) and a block 1 made for another chip. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 the firmware does not accept is written all the same, and leaves `rp2350_otp_valid` false: until the firmware carries its key, or for good if a signature is wrong.
+The device refuses a block that is not valid itself (size, magic, index, version, CRC) and a block 1 made for another chip. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 whose key the firmware does not carry, or whose signatures are wrong, is written all the same, and leaves `rp2350_otp_valid` false: until the firmware carries its key, or for good if a signature is wrong.
 
 Block 3 signs blocks 1 and 2 as the device holds them, so it is made after they are written: what `otp dump OTP1` and `otp dump OTP2` print goes to `otp.py create-otp3` as it is. Blocks 1 and 2 may be written in either order, on different stations.
 

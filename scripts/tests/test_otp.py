@@ -12,8 +12,8 @@ CHIP_ID = bytes(range(1, 9))
 MACS = [bytes([0x02, 0, 0, 0, 0, i]) for i in range(1, 9)]
 
 
-def make_otp1(timestamp=1):
-    return otp.Otp1(timestamp, 1, 2, 1, 1, CHIP_ID)
+def make_otp1():
+    return otp.Otp1(1, 1, 2, 1, 1, CHIP_ID)
 
 
 def make_otp2(timestamp=2):
@@ -167,6 +167,5 @@ def test_generate_key_writes_nothing_if_a_file_exists(tmp_path):
 
 def test_output_file_is_never_overwritten(tmp_path):
     path = tmp_path / "otp1.bin"
-    args = ("create-otp1", "--hw-version", 1, "--target", 2, "--body", 1, "--connect", 1, "--chip-id", CHIP_ID.hex(), "-o", path)
-    assert run(*args) == 0
-    assert run(*args) != 0
+    assert run(*OTP1_ARGS, "-o", path) == 0
+    assert run(*OTP1_ARGS, "-o", path) == 1

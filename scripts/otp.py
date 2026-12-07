@@ -253,8 +253,9 @@ def keys_header_table(text: str) -> list:
     return [bytes(int(b, 16) for b in re.findall(r"0x([0-9a-fA-F]{2})", entry)) for entry in re.findall(r"\{([^{}]*)\}", table)]
 
 
-def public_bytes(key) -> bytes:
-    numbers = key.public_numbers() if hasattr(key, "public_numbers") else key.public_key().public_numbers()
+def public_bytes(public_key) -> bytes:
+    """X || Y of a public key"""
+    numbers = public_key.public_numbers()
     return numbers.x.to_bytes(32, "big") + numbers.y.to_bytes(32, "big")
 
 
@@ -329,12 +330,13 @@ def cmd_generate_key(args):
             raise SystemExit(f"{path} exists: remove it to make a new one")
     key = ec.generate_private_key(ec.SECP256R1())
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    public_hex = public_bytes(key.public_key()).hex()
     write_new(args.private_key, pem, 0o600)
     print(f"Private key saved to: {args.private_key}")
     if args.public_key:
-        write_new(args.public_key, f"{public_bytes(key).hex()}\n".encode(), 0o644)
+        write_new(args.public_key, f"{public_hex}\n".encode(), 0o644)
         print(f"Public key (hex) saved to: {args.public_key}")
-    print(f"Public key hex: {public_bytes(key).hex()}")
+    print(f"Public key hex: {public_hex}")
 
 
 def cmd_create_otp1(args):
@@ -360,7 +362,7 @@ def cmd_create_otp3(args):
         ecdsa = ec.ECDSA(hashes.SHA256(), deterministic_signing=True)
         r, s = decode_dss_signature(key.sign(signed_data(otp1.chip_id, block), ecdsa))
         signatures.append(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
-    show(Otp3(args.timestamp, args.key_id, CURVE_SECP256R1, public_bytes(key), *signatures), args.output, args.hex)
+    show(Otp3(args.timestamp, args.key_id, CURVE_SECP256R1, public_bytes(key.public_key()), *signatures), args.output, args.hex)
 
 
 def cmd_verify(args):
