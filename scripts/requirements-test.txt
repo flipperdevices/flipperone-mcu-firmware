@@ -1,4 +1,6 @@
-# The Python tests under scripts/: the build's pinned packages plus pytest.
+# The Python tests under scripts/: the build's pinned packages plus pytest, and
+# cryptography for otp.py at the toolchain's version.
 # .github/workflows/agent-tools-tests.yml installs this file.
 -r ../assets/python/requirements.txt
 pytest==9.2.0
+cryptography==50.0.2

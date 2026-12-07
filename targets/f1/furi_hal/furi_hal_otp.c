@@ -1,6 +1,7 @@
 #include <furi.h>
 #include <furi_hal_otp.h>
 #include <furi_hal_otp_keys.h>
+#include <furi_hal_resources.h>
 #include <pico/bootrom.h>
 #include <hardware/structs/otp.h>
 #include <hardware/regs/otp_data.h>
@@ -46,8 +47,6 @@ static FuriMutex* furi_hal_otp_mutex;
 #define OTP_BOARD_ID_FORMAT  "F%luB%luC%lu"
 // The longest board id: 10 digits each
 #define OTP_BOARD_ID_SIZE    34
-
-#define OTP_BOOTSEL_LED_PIN  35
 
 #define WL_OFF_MANUFACTURER  0x10
 #define WL_OFF_PRODUCT       (WL_OFF_MANUFACTURER + STR_ROWS(OTP_USB_MANUFACTURER))
@@ -113,7 +112,7 @@ void furi_hal_otp_init(void) {
         FURI_LOG_E(TAG, "USB white label is not valid");
     }
 
-    if(!furi_hal_otp_bootsel_led_valid()) {
+    if(furi_hal_otp_bootsel_led_supported() && !furi_hal_otp_bootsel_led_valid()) {
         FURI_LOG_E(TAG, "BOOTSEL LED is not valid");
     }
 }
@@ -469,19 +468,53 @@ static bool furi_hal_otp_wl_write(const char* board_id) {
     return furi_hal_otp_wl_lock();
 }
 
-// BOOTSEL LED
+// BOOTSEL LED: only a board whose resources name one has it, its pin means
+// something else on the others
+
+bool furi_hal_otp_bootsel_led_supported(void) {
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+    return true;
+#else
+    return false;
+#endif
+}
+
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+static uint16_t furi_hal_otp_bootsel_led_cfg(void) {
+    // Active high: ACTIVELOW is broken (https://forums.raspberrypi.com/viewtopic.php?t=397828)
+    return (FURI_HAL_RESOURCES_BOOTSEL_LED.pin << OTP_DATA_BOOTSEL_LED_CFG_PIN_LSB) & OTP_DATA_BOOTSEL_LED_CFG_PIN_BITS;
+}
+#endif
 
 bool furi_hal_otp_bootsel_led_valid(void) {
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+    const uint16_t led_cfg = furi_hal_otp_bootsel_led_cfg();
     uint32_t flags = 0;
-    return furi_hal_otp_read_vote(OTP_DATA_BOOT_FLAGS0_ROW, &flags) && (flags & OTP_DATA_BOOT_FLAGS0_ENABLE_BOOTSEL_LED_BITS);
+    return furi_hal_otp_rows_done(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1) && furi_hal_otp_read_vote(OTP_DATA_BOOT_FLAGS0_ROW, &flags) &&
+           (flags & OTP_DATA_BOOT_FLAGS0_ENABLE_BOOTSEL_LED_BITS);
+#else
+    return false;
+#endif
 }
 
-bool furi_hal_otp_write_bootsel_led(void) {
-    // Active high: ACTIVELOW is broken (https://forums.raspberrypi.com/viewtopic.php?t=397828)
-    const uint16_t led_cfg = (OTP_BOOTSEL_LED_PIN << OTP_DATA_BOOTSEL_LED_CFG_PIN_LSB) & OTP_DATA_BOOTSEL_LED_CFG_PIN_BITS;
-    return furi_hal_otp_write_ecc(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1) &&
-           furi_hal_otp_write_raw_copies(OTP_DATA_BOOT_FLAGS0_ROW, OTP_DATA_BOOT_FLAGS0_ENABLE_BOOTSEL_LED_BITS);
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+// Written, or finished if cut short. Not locked: page 1 holds the rest of the
+// boot configuration. False if the config row holds another pin.
+static bool furi_hal_otp_bootsel_led_write(void) {
+    const uint16_t led_cfg = furi_hal_otp_bootsel_led_cfg();
+    if(!furi_hal_otp_rows_done(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1)) {
+        bool other = false;
+        if(!furi_hal_otp_rows_other(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1, &other) || other) {
+            FURI_LOG_E(TAG, "BOOTSEL LED: config row holds other data");
+            return false;
+        }
+        furi_hal_otp_write_ecc(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1);
+    }
+    furi_hal_otp_rows_finish(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1);
+    // The bootrom does not check what it wrote
+    return furi_hal_otp_write_raw_copies(OTP_DATA_BOOT_FLAGS0_ROW, OTP_DATA_BOOT_FLAGS0_ENABLE_BOOTSEL_LED_BITS) && furi_hal_otp_bootsel_led_valid();
 }
+#endif
 
 // Blocks 1..3
 
@@ -577,11 +610,6 @@ bool furi_hal_otp_block_read(FuriHalOtpBlock block, void* data, size_t size) {
         return false;
     }
     return true;
-}
-
-static bool furi_hal_otp_block_valid(FuriHalOtpBlock block) {
-    uint8_t data[FURI_HAL_OTP_BLOCK_MAX_SIZE];
-    return furi_hal_otp_block_read(block, data, furi_hal_otp_block_layout(block)->size);
 }
 
 // Rows 2.. first, read back, then the magic (rows 0..1), then the locks. The
@@ -704,12 +732,6 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
         return FuriHalOtpErrorInvalidBlock;
     }
 
-    for(FuriHalOtpBlock before = FuriHalOtpBlock1; before < block; before++) {
-        if(!furi_hal_otp_block_valid(before)) {
-            return FuriHalOtpErrorOrder;
-        }
-    }
-
     char board_id[OTP_BOARD_ID_SIZE];
     if(block == FuriHalOtpBlock1) {
         FuriHalOtpBlock1Data b1;
@@ -729,15 +751,6 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
         if(differs) {
             return FuriHalOtpErrorWhiteLabelMismatch;
         }
-    } else if(block == FuriHalOtpBlock3) {
-        FuriHalOtpBlock1Data b1;
-        FuriHalOtpBlock2Data b2;
-        FuriHalOtpBlock3Data b3;
-        memcpy(&b3, want, sizeof(b3));
-        if(!furi_hal_otp_block_read(FuriHalOtpBlock1, &b1, sizeof(b1)) || !furi_hal_otp_block_read(FuriHalOtpBlock2, &b2, sizeof(b2)) ||
-           !furi_hal_otp_signatures_ok(&b1, &b2, &b3)) {
-            return FuriHalOtpErrorSignature;
-        }
     }
 
     FuriHalOtpError error = furi_hal_otp_block_write(layout->base_row, want, size / 2);
@@ -750,6 +763,11 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
     if(!furi_hal_otp_wl_write(board_id)) {
         return FuriHalOtpErrorWhiteLabelFailed;
     }
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+    if(!furi_hal_otp_bootsel_led_write()) {
+        return FuriHalOtpErrorBootselLedFailed;
+    }
+#endif
     return error;
 }
 
@@ -769,12 +787,8 @@ const char* furi_hal_otp_error_to_string(FuriHalOtpError error) {
         return "None";
     case FuriHalOtpErrorInvalidBlock:
         return "Not a valid block: size, magic, index, version or CRC";
-    case FuriHalOtpErrorOrder:
-        return "An earlier block is not written";
     case FuriHalOtpErrorChipId:
         return "Block 1 is made for another chip";
-    case FuriHalOtpErrorSignature:
-        return "Unknown key or curve, or a signature that does not verify";
     case FuriHalOtpErrorAlreadyWritten:
         return "Already written with other data";
     case FuriHalOtpErrorNotBlank:
@@ -787,6 +801,8 @@ const char* furi_hal_otp_error_to_string(FuriHalOtpError error) {
         return "Block 1 written, USB white label failed";
     case FuriHalOtpErrorWhiteLabelMismatch:
         return "The USB white label holds other data";
+    case FuriHalOtpErrorBootselLedFailed:
+        return "Block 1 and USB white label written, BOOTSEL LED failed";
     }
     return "Unknown error";
 }
