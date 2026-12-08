@@ -1,4 +1,5 @@
 #include "power.h"
+#include "power_i.h"
 
 #include <furi_power_config.h>
 #include <furi_bsp_expander.h>
@@ -91,37 +92,36 @@ static const char* const power_battery_type_names[PowerBatteryTypeCount] = {
     [PowerBatteryTypeThanksunA2] = "Thanksun-A2",
 };
 
-static bool power_parse_battery_info(const Bq28z620MacSubcmdManufacturerInfoRegBits* manufacturer_info, PowerBatteryInfo* info) {
-    furi_assert(manufacturer_info);
-    furi_assert(info);
+bool power_battery_info_parse(const uint8_t* payload_bytes, PowerBatteryInfo* info) {
+    furi_check(payload_bytes);
+    furi_check(info);
+
+    PowerBatteryInfoPayload payload;
+    memcpy(&payload, payload_bytes, sizeof(payload));
 
     bool parse_success = true;
-
-    memcpy(info, manufacturer_info->data, sizeof(PowerBatteryInfo));
     do {
-        if(info->magic != POWER_BATTERY_INFO_MAGIC) {
-            FURI_LOG_W(TAG, "Gauge manufacturer data incorrect magic");
+        if(payload.magic != POWER_BATTERY_INFO_MAGIC) {
+            FURI_LOG_W(TAG, "Battery info: magic 0x%02X", payload.magic);
             parse_success = false;
             break;
         }
 
-        if(info->version != POWER_BATTERY_INFO_VERSION) {
-            FURI_LOG_W(TAG, "Gauge manufacturer data incorrect version: %u != ", info->version);
-            parse_success = false;
-            break;
-        }
-        if(info->version >= PowerBatteryTypeCount) {
-            FURI_LOG_W(TAG, "Gauge manufacturer data incorrect: %u", info->version);
+        if(payload.version != POWER_BATTERY_INFO_VERSION) {
+            FURI_LOG_W(TAG, "Battery info: structure version %u", payload.version);
             parse_success = false;
             break;
         }
 
-        FURI_LOG_I(
-            TAG,
-            "Gauge manufacturer info: Battery type: %s, golden image version: %u.%u",
-            power_battery_type_names[info->version],
-            info->golden_image_version_major,
-            info->golden_image_version_minor);
+        if(payload.battery_type >= PowerBatteryTypeCount) {
+            FURI_LOG_W(TAG, "Battery info: unknown battery type 0x%02X", payload.battery_type);
+            parse_success = false;
+            break;
+        }
+
+        info->battery_type = (PowerBatteryType)payload.battery_type;
+        info->calibration_major = payload.calibration_major;
+        info->calibration_minor = payload.calibration_minor;
     } while(false);
 
     return parse_success;
@@ -652,6 +652,35 @@ static void power_send_message(Power* instance, const PowerMessage* message) {
     }
 }
 
+// The gauge is read once, while the host is off: its own transactions share the bus
+static void power_gauge_snapshot_read(Power* instance) {
+    furi_assert(instance);
+
+    if(!instance->bq28z620_header || furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu) {
+        return;
+    }
+
+    uint8_t charge = 0;
+    if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
+        instance->battery_charge = MIN(charge, 100);
+        instance->battery_charge_known = true;
+    }
+
+    Bq28z620MacSubcmdManufacturerInfoRegBits manufacturer_info = {0};
+    PowerBatteryInfo battery_info;
+    if(bq28z620_get_manufacturer_info(instance->bq28z620_header, &manufacturer_info) == Bq28z620StatusOk &&
+       power_battery_info_parse(manufacturer_info.data, &battery_info)) {
+        instance->battery_info = battery_info;
+        instance->battery_info_known = true;
+        FURI_LOG_I(
+            TAG,
+            "Battery info: %s, calibration %u.%u",
+            power_battery_type_name(battery_info.battery_type),
+            battery_info.calibration_major,
+            battery_info.calibration_minor);
+    }
+}
+
 static Power* power_alloc(void) {
     Power* instance = (Power*)malloc(sizeof(Power));
     instance->event_loop = furi_event_loop_alloc();
@@ -709,17 +738,7 @@ static Power* power_alloc(void) {
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
 
     // Only while the host is off: its own transactions share the bus
-    if(instance->bq28z620_header && furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu) {
-        uint8_t charge = 0;
-        if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
-            instance->battery_charge = MIN(charge, 100);
-            instance->battery_charge_known = true;
-        }
-        Bq28z620MacSubcmdManufacturerInfoRegBits manufacturer_info = {0};
-        if(bq28z620_get_manufacturer_info(instance->bq28z620_header, &manufacturer_info) == Bq28z620StatusOk) {
-            instance->battery_info_known = power_parse_battery_info(&manufacturer_info, &instance->battery_info);
-        }
-    }
+    power_gauge_snapshot_read(instance);
 
     instance->outputs_check_timer = furi_event_loop_timer_alloc(instance->event_loop, power_outputs_check_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->auto_off_timer = furi_event_loop_timer_alloc(instance->event_loop, power_auto_off_timer_callback, FuriEventLoopTimerTypeOnce, instance);
@@ -1247,7 +1266,7 @@ bool power_get_battery_info(Power* instance, PowerBatteryInfo* info) {
     return instance->battery_info_known;
 }
 
-const char* power_battery_type_name(uint8_t battery_type) {
+const char* power_battery_type_name(PowerBatteryType battery_type) {
     return battery_type < PowerBatteryTypeCount ? power_battery_type_names[battery_type] : NULL;
 }
 
