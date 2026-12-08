@@ -7,6 +7,7 @@
 #include <hardware/regs/uart.h>
 #include <hardware/structs/uart.h>
 #include <hardware/uart.h>
+#include <hardware/timer.h>
 
 #include <uart_pio.h>
 
@@ -438,6 +439,55 @@ bool furi_hal_serial_tx_wait_complete(FuriHalSerialHandle* handle, uint32_t time
     //Todo: implement timeout
     UNUSED(timeout);
     uart_tx_wait_blocking(furi_hal_serial_resources[handle->id].periph);
+
+    return true;
+}
+
+size_t furi_hal_serial_tx_bounded(FuriHalSerialHandle* handle, const uint8_t* buffer, size_t buffer_size, uint32_t stall_timeout_us) {
+    furi_check(handle);
+    furi_check(buffer);
+    furi_check(handle);
+    furi_check(buffer);
+
+    if(handle->id == FuriHalSerialIdUartPio) {
+        return uart_pio_tx(buffer, buffer_size, stall_timeout_us);
+    }
+
+    uart_inst_t* periph = furi_hal_serial_resources[handle->id].periph;
+    size_t accepted = 0;
+    uint32_t last_progress = time_us_32();
+    while(accepted < buffer_size) {
+        if(uart_is_writable(periph)) {
+            uart_putc_raw(periph, buffer[accepted++]);
+            last_progress = time_us_32();
+        } else if(time_us_32() - last_progress >= stall_timeout_us) {
+            break;
+        }
+    }
+
+    return accepted;
+}
+
+bool furi_hal_serial_tx_wait_complete_bounded(FuriHalSerialHandle* handle, uint32_t stall_timeout_us) {
+    furi_check(handle);
+
+    if(handle->id == FuriHalSerialIdUartPio) {
+        return uart_pio_tx_wait_idle_timeout(stall_timeout_us);
+    }
+
+    uart_inst_t* periph = furi_hal_serial_resources[handle->id].periph;
+    const uint32_t started = time_us_32();
+    while(!(uart_get_hw(periph)->fr & UART_UARTFR_TXFE_BITS)) {
+        if(time_us_32() - started >= stall_timeout_us) {
+            return false;
+        }
+    }
+
+    // One character in flight: 8n1 is ten bit times.
+    const uint32_t baud_rate = furi_hal_serial_get_baud_rate(handle);
+    if(baud_rate) {
+        furi_delay_us(10 * 1000000UL / baud_rate + 1);
+    }
 
     return true;
 }

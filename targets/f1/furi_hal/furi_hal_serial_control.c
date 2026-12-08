@@ -9,6 +9,9 @@
 
 #define TX_TIMEOUT_MS (1000)
 
+// A stalled sink must not hang the writer: a healthy one accepts a byte every char time
+#define LOG_TX_STALL_TIMEOUT_US (20 * 1000)
+
 typedef enum {
     FuriHalSerialControlMessageTypeStop,
     FuriHalSerialControlMessageTypeAcquire,
@@ -45,7 +48,7 @@ FuriHalSerialControl* furi_hal_serial_control = NULL;
 
 static void furi_hal_serial_control_log_callback(const uint8_t* data, size_t size, void* context) {
     FuriHalSerialHandle* handle = context;
-    furi_hal_serial_tx(handle, data, size, FuriWaitForever);
+    furi_hal_serial_tx_bounded(handle, data, size, LOG_TX_STALL_TIMEOUT_US);
 }
 
 static void furi_hal_serial_control_log_set_handle(FuriHalSerialHandle* handle) {
@@ -285,5 +288,6 @@ void furi_hal_serial_control_log_flush(void) {
     if(!furi_hal_serial_control || !furi_hal_serial_control->log_serial) {
         return;
     }
-    furi_hal_serial_tx_wait_complete(furi_hal_serial_control->log_serial, FuriWaitForever);
+    furi_hal_serial_tx_wait_complete_bounded(
+        furi_hal_serial_control->log_serial, LOG_TX_STALL_TIMEOUT_US);
 }
