@@ -27,18 +27,18 @@ python3 scripts/flash.py --slot b --build-dir build/f1-release --no-partition-ta
 ```
 
 - It writes the partition table and the slot, verifies both and starts the firmware. The VSCode **Flash** task runs it ([VSCode.md](VSCode.md#build-flash-and-debug)).
-- If the other slot holds an image the bootrom would boot instead (a higher version, or slot A with the same version), it erases that slot's header first.
-- It boots the new try-before-you-buy image once as an update and waits until the image is accepted, then checks that the slot is the active one.
+- It boots the new try-before-you-buy image once as an update and waits until the image is accepted, then checks that the slot is the active one. The other slot stays bootable until then, so a build that never accepts itself falls back to it.
 - picotool's `-x` does the same over USB. The agent tools flash too, with more checks: [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#firmware-slots-and-swd).
 
 ## Slots
 
 - Flash holds a partition table and two firmware slots, A and B ([`targets/partition_table.json`](../targets/partition_table.json)). The bootrom boots the valid image with the higher version; with equal versions, A.
 - Builds are try-before-you-buy (TBYB) images: the bootrom runs a newly written image once, through a flash-update boot, and keeps it only after the firmware accepts it. A normal reset skips an image that was never accepted.
+- A flash-update boot runs the new image whatever the other slot holds. When the image is accepted, the bootrom erases the other slot's header if that slot would otherwise boot instead: an image written to A erases B if B's version is higher; an image written to B erases A if B's version is the same or lower. Otherwise the other slot stays as a fallback.
 
 ## Recovery
 
-If the MCU no longer boots, flash the recovery image. It holds the partition table and the firmware in one UF2, without TBYB:
+If the MCU no longer boots, flash the recovery image. It holds the partition table and the firmware for slot A in one UF2, without TBYB, and erases the header of slot B, so A boots whatever B held:
 
 - from CI: `flipper-one-mcu-<target>-recovery-<suffix>.uf2`
 - locally: `build/<preset>/recovery.uf2` — every build with the pinned toolchain makes one, see [Building.md](Building.md#presets-and-targets)

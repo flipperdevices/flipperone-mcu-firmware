@@ -281,9 +281,10 @@ if(picotool_FOUND)
     )
     add_dependencies(${PROJECT_NAME} partition_table)
 
-    # Plain-reset bootable: same image with the TBYB bit cleared, plus the table.
+    # Plain-reset bootable: same image with the TBYB bit cleared, plus the table;
+    # slot B's header is erased so that B cannot outrank the recovered slot A.
     add_custom_target(recovery ALL
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/scripts/mcu_recovery_image.py
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/scripts/mcu_recovery_image.py buy
             ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.uf2
             ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-recovery.uf2
         COMMAND picotool uf2 combine
@@ -291,6 +292,9 @@ if(picotool_FOUND)
             ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-recovery.uf2
             ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
             --partition 0
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/scripts/mcu_recovery_image.py erase-slot-b
+            ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
+            ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2
         BYPRODUCTS
             ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-recovery.uf2
             ${CMAKE_CURRENT_BINARY_DIR}/recovery.uf2

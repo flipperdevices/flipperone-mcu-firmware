@@ -85,7 +85,7 @@ def test_main_writes_the_recovery_variant(tmp_path):
     source.write_bytes(uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB)))
     target = tmp_path / 'recovery.uf2'
 
-    assert mcu_recovery_image.main([str(source), str(target)]) == 0
+    assert mcu_recovery_image.main(['buy', str(source), str(target)]) == 0
     assert image_type_of(target.read_bytes()) == IMAGE_TYPE_EXE_RP2350
 
 
@@ -93,12 +93,122 @@ def test_main_reports_a_bad_input(tmp_path, capsys):
     source = tmp_path / 'firmware.uf2'
     source.write_bytes(uf2(start_block(IMAGE_TYPE_EXE_RP2350)))
 
-    assert mcu_recovery_image.main([str(source), str(tmp_path / 'recovery.uf2')]) == 1
+    assert mcu_recovery_image.main(['buy', str(source), str(tmp_path / 'recovery.uf2')]) == 1
     assert 'not try-before-you-buy' in capsys.readouterr().err
 
 
 def test_main_needs_two_paths():
     with pytest.raises(SystemExit) as error:
-        mcu_recovery_image.main(['only-one.uf2'])
+        mcu_recovery_image.main(['buy', 'only-one.uf2'])
 
     assert error.value.code == 2
+
+
+ABSOLUTE = 0xE48BFF57
+XIP_BASE = 0x10000000
+SLOT_B = XIP_BASE + 0x782000
+
+
+def partition(first_sector, last_sector, flags, words=()):
+    return struct.pack('<II', 0xFC000000 | last_sector << 13 | first_sector, 0xFC000000 | flags) + b''.join(
+        struct.pack('<I', word) for word in words)
+
+
+def partition_table(*partitions):
+    """picotool's layout: the block marker, the table item, a version item, the last item, the end."""
+    body = struct.pack('<I', 0xFC008000) + b''.join(partitions)
+    words = 1 + len(body) // 4
+    return (struct.pack('<I', 0xFFFFDED3)
+            + struct.pack('<I', len(partitions) << 24 | words << 8 | 0x0A) + body
+            + struct.pack('<II', 0x00000248, 0x00010000)
+            + struct.pack('<II', (words + 2) << 8 | 0xFF, 0)
+            + struct.pack('<I', 0xAB123579))
+
+
+# Slot A, slot B linked to A, a data partition: ids, names, as the repo's table.
+NAMED_TABLE = partition_table(
+    partition(0x002, 0x781, 0x21001, (0, 0, 0x20574604, 0x41)),
+    partition(0x782, 0xF01, 0x21003, (1, 0, 0x20574604, 0x42)),
+    partition(0xF02, 0xFFF, 0x11601, (2, 0, 0x74614404, 0x61)))
+
+
+def combined(table=NAMED_TABLE, *, family=ABSOLUTE, extension=True, image_blocks=3):
+    """picotool uf2 combine output: the E10 block, then the table and slot A in one sequence."""
+    count = 1 + image_blocks
+    data = uf2(bytes([0xEF]) * 256, flags=0xA000, count=2, address=0x10FFFF00, family=ABSOLUTE) if extension else b''
+    data += uf2(table, family=family, count=count, address=XIP_BASE)
+    for number in range(1, count):
+        data += uf2(bytes([number]) * 256, family=family, number=number, count=count,
+                    address=XIP_BASE + 0x2000 + (number - 1) * 256)
+    return data
+
+
+def blocks(data):
+    return [struct.unpack_from('<8I', data, offset) + (data[offset + 32:offset + 288],)
+            for offset in range(0, len(data), 512)]
+
+
+def test_erases_the_first_sector_of_the_partition_linked_to_a():
+    source = combined()
+
+    patched = mcu_recovery_image.RecoveryImage(source).with_slot_b_erased()
+
+    result = blocks(patched)
+    assert patched[:512] == source[:512]  # the E10 block and its own sequence stay as they were
+    main = result[1:]
+    assert [block[5] for block in main] == list(range(4 + 16))
+    assert {block[6] for block in main} == {4 + 16}
+    added = main[4:]
+    assert [block[3] for block in added] == [SLOT_B + page * 256 for page in range(16)]
+    assert {(block[2], block[4], block[7], block[8]) for block in added} == {(0x2000, 256, ABSOLUTE, b'\xff' * 256)}
+    assert [block[8] for block in main[:4]] == [block[8] for block in blocks(source)[1:]]
+
+
+def test_reads_a_table_without_ids_or_names():
+    table = partition_table(
+        partition(0x002, 0x0FF, 0x0),
+        partition(0x100, 0x1FD, 0x1 << 1 | 0 << 3 | 0x80, (0x12345678,)))  # one extra family
+
+    image = mcu_recovery_image.RecoveryImage(combined(table))
+
+    assert image.slot_b == XIP_BASE + 0x100000
+
+
+def test_rejects_a_table_without_a_partition_linked_to_a():
+    table = partition_table(partition(0x002, 0x781, 0x21001, (0, 0, 0x20574604, 0x41)))
+
+    with pytest.raises(mcu_recovery_image.ImageError, match='no partition is linked'):
+        mcu_recovery_image.RecoveryImage(combined(table))
+
+
+def test_rejects_a_uf2_without_a_partition_table():
+    with pytest.raises(mcu_recovery_image.ImageError, match='no partition table'):
+        mcu_recovery_image.RecoveryImage(combined(bytes(256)))
+
+
+def test_rejects_a_table_whose_size_does_not_match_its_partitions():
+    table = bytearray(NAMED_TABLE)
+    table[7] = 2  # claims two partitions, holds three
+
+    with pytest.raises(mcu_recovery_image.ImageError, match='does not match'):
+        mcu_recovery_image.RecoveryImage(combined(bytes(table)))
+
+
+def test_rejects_a_uf2_that_is_not_one_absolute_sequence():
+    with pytest.raises(mcu_recovery_image.ImageError, match='absolute family'):
+        mcu_recovery_image.RecoveryImage(combined(family=0xE48BFF59, extension=False))
+
+
+def test_rejects_a_uf2_that_already_erases_slot_b():
+    once = mcu_recovery_image.RecoveryImage(combined()).with_slot_b_erased()
+
+    with pytest.raises(mcu_recovery_image.ImageError, match='already writes slot B'):
+        mcu_recovery_image.RecoveryImage(once).with_slot_b_erased()
+
+
+def test_main_erases_slot_b_in_place(tmp_path):
+    recovery = tmp_path / 'recovery.uf2'
+    recovery.write_bytes(combined())
+
+    assert mcu_recovery_image.main(['erase-slot-b', str(recovery), str(recovery)]) == 0
+    assert len(recovery.read_bytes()) == len(combined()) + 16 * 512
