@@ -66,81 +66,106 @@ static Bq28z620Status bq28z620_std_cmd(Bq28z620* instance, Bq28z620StdCmd std_cm
     return bq28z620_check_status(ret);
 }
 
-static Bq28z620Status bq28z620_mac_read(Bq28z620* instance, Bq28z620SubCmd subcmd, uint8_t* data, size_t size) {
+// Writes the subcommand. The gauge NACKs the first write while it wakes up, so it is
+// retried, with the bus free in between: the host drives it too.
+static Bq28z620Status bq28z620_mac_write(Bq28z620* instance, Bq28z620SubCmd subcmd) {
     furi_assert(instance);
-    furi_assert(data);
-    furi_assert(size <= BQ28Z620_MAC_DATA_MAX);
 
     const uint8_t tx[] = {Bq28z620StdCmdMACSubcmd, (uint8_t)(subcmd & 0xFF), (uint8_t)(subcmd >> 8)};
-    const uint8_t rx_cmd = Bq28z620StdCmdMACSubcmd;
-    uint8_t rx[BQ28Z620_MAC_RESPONSE_SIZE] = {0};
+    int ret = PICO_ERROR_GENERIC;
 
-    // The gauge NACKs the write while it wakes up; the bus stays free between attempts
-    int write_status = PICO_ERROR_GENERIC;
     for(size_t attempt = 0; attempt < BQ28Z620_MAC_WRITE_ATTEMPTS; attempt++) {
         if(attempt) {
             furi_delay_ms(BQ28Z620_MAC_DELAY_MS);
         }
         furi_hal_i2c_acquire(instance->i2c_handle);
-        write_status = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, tx, sizeof(tx), FURI_HAL_I2C_TIMEOUT_US);
+        ret = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, tx, sizeof(tx), FURI_HAL_I2C_TIMEOUT_US);
         furi_hal_i2c_release(instance->i2c_handle);
-        if(write_status >= PICO_OK) {
-            break;
+        if(ret >= PICO_OK) {
+            return Bq28z620StatusOk;
         }
     }
-    if(write_status < PICO_OK) {
-        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: write failed, %d", subcmd, write_status);
-        return bq28z620_check_status(write_status);
-    }
 
-    // The gauge fills MACData after the write returns, and the bus is shared with the host
+    FURI_LOG_E(TAG, "MAC subcmd 0x%04X: %u write attempts failed, %d", subcmd, BQ28Z620_MAC_WRITE_ATTEMPTS, ret);
+    return bq28z620_check_status(ret);
+}
+
+// Reads the whole response block: the gauge fills MACData after the write returns.
+static Bq28z620Status bq28z620_mac_response(Bq28z620* instance, Bq28z620SubCmd subcmd, uint8_t* rx) {
+    furi_assert(instance);
+    furi_assert(rx);
+
+    const uint8_t rx_cmd = Bq28z620StdCmdMACSubcmd;
+
     furi_delay_ms(BQ28Z620_MAC_DELAY_MS);
     furi_hal_i2c_acquire(instance->i2c_handle);
-    int read_status = furi_hal_i2c_master_trx_blocking(instance->i2c_handle, instance->address, &rx_cmd, 1, rx, sizeof(rx), FURI_HAL_I2C_TIMEOUT_US);
+    int ret = furi_hal_i2c_master_trx_blocking(instance->i2c_handle, instance->address, &rx_cmd, 1, rx, BQ28Z620_MAC_RESPONSE_SIZE, FURI_HAL_I2C_TIMEOUT_US);
     furi_hal_i2c_release(instance->i2c_handle);
-    if(read_status < PICO_OK) {
-        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: read failed, %d", subcmd, read_status);
-        return bq28z620_check_status(read_status);
+
+    if(ret < PICO_OK) {
+        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: read failed, %d", subcmd, ret);
+        return bq28z620_check_status(ret);
     }
 
-    Bq28z620Status status = Bq28z620StatusOk;
-    do {
-        const uint16_t echo = rx[0] | (rx[1] << 8);
-        const uint8_t sum = rx[BQ28Z620_MAC_RESPONSE_SIZE - BQ28Z620_MAC_TRAILER_SIZE];
-        const uint8_t len = rx[BQ28Z620_MAC_RESPONSE_SIZE - 1];
-        if(echo != subcmd) {
-            FURI_LOG_E(TAG, "MAC subcmd 0x%04X: echo 0x%04X", subcmd, echo);
-            status = Bq28z620StatusError;
-            break;
-        }
-        if(len < BQ28Z620_MAC_LEN_OVERHEAD || len - BQ28Z620_MAC_LEN_OVERHEAD > BQ28Z620_MAC_DATA_MAX) {
-            FURI_LOG_E(TAG, "MAC subcmd 0x%04X: len %u", subcmd, len);
-            status = Bq28z620StatusError;
-            break;
-        }
-        if((size_t)(len - BQ28Z620_MAC_LEN_OVERHEAD) < size) {
-            FURI_LOG_E(TAG, "MAC subcmd 0x%04X: %u bytes, %u wanted", subcmd, len - BQ28Z620_MAC_LEN_OVERHEAD, size);
-            status = Bq28z620StatusError;
-            break;
-        }
+    return Bq28z620StatusOk;
+}
 
-        // Checksum covers the subcommand echo and the data the gauge reports
-        uint8_t calc = 0;
-        for(size_t i = 0; i < (size_t)(len - BQ28Z620_MAC_TRAILER_SIZE); i++) {
-            calc += rx[i];
-        }
-        calc = ~calc;
-        if(calc != sum) {
-            FURI_LOG_E(TAG, "MAC subcmd 0x%04X: checksum 0x%02X, expected 0x%02X", subcmd, sum, calc);
-            status = Bq28z620StatusError;
-            break;
-        }
+// Checks the response against the subcommand and the size the caller asked for.
+static Bq28z620Status bq28z620_mac_verify(Bq28z620SubCmd subcmd, const uint8_t* rx, size_t size) {
+    const uint16_t echo = rx[0] | (rx[1] << 8);
+    const uint8_t sum = rx[BQ28Z620_MAC_RESPONSE_SIZE - BQ28Z620_MAC_TRAILER_SIZE];
+    const uint8_t len = rx[BQ28Z620_MAC_RESPONSE_SIZE - 1];
 
-        memcpy(data, &rx[BQ28Z620_MAC_ECHO_SIZE], size);
-        BQ28Z620_DEBUG(TAG, "MAC subcmd 0x%04X: read %u bytes", subcmd, size);
-    } while(false);
+    if(echo != subcmd) {
+        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: echo 0x%04X", subcmd, echo);
+        return Bq28z620StatusError;
+    }
 
-    return status;
+    if(len < BQ28Z620_MAC_LEN_OVERHEAD || len - BQ28Z620_MAC_LEN_OVERHEAD > BQ28Z620_MAC_DATA_MAX) {
+        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: len %u", subcmd, len);
+        return Bq28z620StatusError;
+    }
+
+    const size_t payload_len = len - BQ28Z620_MAC_LEN_OVERHEAD;
+    if(payload_len < size) {
+        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: %u bytes, %u wanted", subcmd, payload_len, size);
+        return Bq28z620StatusError;
+    }
+
+    // The checksum covers the subcommand echo and the data the gauge reports
+    uint8_t calc = 0;
+    for(size_t i = 0; i < (size_t)(len - BQ28Z620_MAC_TRAILER_SIZE); i++) {
+        calc += rx[i];
+    }
+    if((~calc & 0xFF) != sum) {
+        FURI_LOG_E(TAG, "MAC subcmd 0x%04X: checksum 0x%02X, expected 0x%02X", subcmd, sum, (uint8_t)~calc);
+        return Bq28z620StatusError;
+    }
+
+    return Bq28z620StatusOk;
+}
+
+static Bq28z620Status bq28z620_mac_read(Bq28z620* instance, Bq28z620SubCmd subcmd, uint8_t* data, size_t size) {
+    furi_assert(instance);
+    furi_assert(data);
+    furi_assert(size <= BQ28Z620_MAC_DATA_MAX);
+
+    uint8_t rx[BQ28Z620_MAC_RESPONSE_SIZE] = {0};
+
+    Bq28z620Status status = bq28z620_mac_write(instance, subcmd);
+    if(status == Bq28z620StatusOk) {
+        status = bq28z620_mac_response(instance, subcmd, rx);
+    }
+    if(status == Bq28z620StatusOk) {
+        status = bq28z620_mac_verify(subcmd, rx, size);
+    }
+    if(status != Bq28z620StatusOk) {
+        return status;
+    }
+
+    memcpy(data, &rx[BQ28Z620_MAC_ECHO_SIZE], size);
+    BQ28Z620_DEBUG(TAG, "MAC subcmd 0x%04X: read %u bytes", subcmd, size);
+    return Bq28z620StatusOk;
 }
 
 Bq28z620* bq28z620_init(const FuriHalI2cBusHandle* i2c_handle, uint8_t address) {
