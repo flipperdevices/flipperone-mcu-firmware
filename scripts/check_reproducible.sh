@@ -10,7 +10,7 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 
 # The tree's own identity, not whatever CI variables the shell still carries.
-unset COMMIT_SHA BRANCH_NAME DIST_SUFFIX
+unset COMMIT_SHA BRANCH_NAME
 
 if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
     echo "check_reproducible: the tree is dirty, commit or stash the changes first" >&2

@@ -24,7 +24,7 @@ add_custom_target(version_inc
         "-DFIRMWARE_ORIGIN=${FIRMWARE_ORIGIN}"
         -P "${CMAKE_CURRENT_LIST_DIR}/version_inc.cmake"
     BYPRODUCTS "${VERSION_INC_H}" "${VERSION_IMAGE_H}" "${VERSION_INC_JSON}"
-    COMMENT "Updating version.inc.h"
+    COMMENT "Updating the version headers"
     VERBATIM
 )
 add_dependencies(${PROJECT_NAME} version_inc)

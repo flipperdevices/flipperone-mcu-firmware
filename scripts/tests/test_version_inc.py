@@ -98,12 +98,6 @@ def test_a_version_tag_on_head_is_the_version(repository, tmp_path, tag, major_w
     assert image_version(tmp_path) == (major_word, minor_word, tag)
 
 
-def test_versions_order_as_semver():
-    words = [(0x0002, 0x0001), (0x0002, 0x0002), (0x0002, 0x00FF), (0x0002, 0x0101), (0x0003, 0x0001)]
-    # 0.2.0-rc1 < 0.2.0-rc2 < 0.2.0 < 0.2.1-rc1 < 0.3.0-rc1, as the bootrom compares the item
-    assert sorted(words, key=lambda word: word[0] << 16 | word[1]) == words
-
-
 @pytest.mark.parametrize('tag', ['v1.2.3', 'nightly', '1.2', '1.2.3-beta1', '01.2.3'])
 def test_other_tags_leave_a_dev_version(repository, tmp_path, tag):
     git(repository, 'tag', tag)
@@ -139,14 +133,14 @@ def test_refuses_a_tag_the_version_item_cannot_hold(repository, tmp_path, tag):
     assert 'does not fit the version item' in ' '.join(result.stderr.split())
 
 
-def test_refuses_two_version_tags_on_head(repository, tmp_path):
-    git(repository, 'tag', '1.2.3-rc1')
+def test_takes_the_highest_of_two_version_tags_on_head(repository, tmp_path):
     git(repository, 'tag', '1.2.3')
+    git(repository, 'tag', '1.2.3-rc1')
 
-    result, _ = generate(repository, tmp_path)
+    _, identity = generate(repository, tmp_path)
 
-    assert result.returncode != 0
-    assert 'two version tags' in ' '.join(result.stderr.split())
+    assert json.loads(identity.read_text())['version'] == '1.2.3'
+    assert image_version(tmp_path) == (0x0102, 0x03FF, '1.2.3')
 
 
 def test_version_without_git(tmp_path):

@@ -255,8 +255,9 @@
  *                2 revert, the old image after a switch: the new image did not get as
  *                far as buying itself, and the bootrom's watchdog went back to the old one
  * 0xF000 + 0x08: Updater last written version register (read), version of the last accepted update, 0 until the first update
- * 0xF000 + 0x0A: Updater firmware patch register (read), patch of the current firmware, 0 on silicon B3 (see cmake/fw_version.cmake)
- * 0xF000 + 0x0C: Updater last written patch register (read), patch of the last accepted update, 0 until the first update, 0 on B3
+ * 0xF000 + 0x0A: Updater firmware patch register (read), patch << 8 | stage of the current firmware: stage N for -rcN,
+ *                0xFF for a release; 0 for a dev build (docs/Building.md, Versions)
+ * 0xF000 + 0x0C: Updater last written patch register (read), patch << 8 | stage of the last accepted update, 0 until the first update
  * 0xF000 + 0x20: Updater new firmware CRC register (write), 2 bytes, CRC16 of the new firmware
  * 0xF000 + 0x22: Updater new firmware blocks register (write), 2 bytes, number of blocks of the new firmware
  * 0xF000 + 0x40: Updater data register (write), 256 bytes of data, followed by 2 bytes of block index and 2 bytes of CRC16.

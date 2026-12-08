@@ -46,9 +46,9 @@ Every build with the pinned toolchain also produces `recovery.uf2` next to it: t
 
 The firmware's version comes from git, at build time:
 
-- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version. Major, minor and patch are 0–255, N is 1–254, and `0.0.x` is not a version; a tag outside that fails the build.
-- Anything else is `dev-<commit count>-g<commit>`, with `-dirty` for uncommitted changes.
-- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Dev builds hold 0 in both, below every release.
+- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version; with several, the highest. Major, minor and patch are 0–255 and N is 1–254, or the build fails. `0.0.x` is refused too, so a zero `major << 8 | minor` always means a dev build.
+- Anything else, other tags included, is `dev-<commit count>-g<commit>`, with `-dirty` for uncommitted changes. A shallow clone counts only the commits it has.
+- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Dev builds hold 0 in both, below every release: installing a dev build over a release erases the release from the other slot once the dev build accepts itself ([Flashing.md](Flashing.md#slots)).
 
 CI's artifact suffix only names the published files.
 

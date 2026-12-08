@@ -130,7 +130,7 @@ def render_swd(state):
     for name, slot in state["slots"].items():
         line = f"slot {name}   {slot['offset']:#08x} {slot['state']}"
         if slot["state"] == "valid":
-            line += f", version words {slot.get('version_major_word', 0):#06x}/{slot.get('version_minor_word', 0)}"
+            line += f", version words {slot.get('version_major_word', 0):#06x}/{slot.get('version_minor_word', 0):#06x}"
             if slot.get("tbyb_pending"):
                 line += ", try-before-you-buy not bought (ignored on a normal boot)"
         print(line)
