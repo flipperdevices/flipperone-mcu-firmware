@@ -10,7 +10,7 @@ import release_tag_check
 
 pytestmark = pytest.mark.skipif(not shutil.which('git'), reason='needs git')
 
-ENVIRONMENT = {**os.environ, 'GIT_AUTHOR_NAME': 'test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
+ENVIRONMENT = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
                'GIT_COMMITTER_NAME': 'test', 'GIT_COMMITTER_EMAIL': 'test@example.com'}
 
 
@@ -134,6 +134,23 @@ def test_refuses_a_version_that_is_not_higher(released):
 
     with pytest.raises(release_tag_check.PolicyError, match='not higher than 0.2.0-rc1'):
         released.check('0.1.9-rc1')
+
+
+def test_refuses_a_release_of_a_candidate_outside_release_candidate(repo):
+    repo.commit('two')
+    repo.tag('0.2.0-rc1')  # on dev
+    repo.merge('dev', 'release')
+    repo.tag('0.2.0')
+
+    with pytest.raises(release_tag_check.PolicyError, match='0.2.0-rc1 is not on the first-parent history of release-candidate'):
+        repo.check('0.2.0')
+
+
+def test_refuses_a_later_candidate_on_a_released_commit(released):
+    released.tag('0.2.0-rc2', '0.2.0-rc1')
+
+    with pytest.raises(release_tag_check.PolicyError, match='0.2.0 is released already'):
+        released.check('0.2.0-rc2')
 
 
 def test_refuses_a_release_candidate_of_a_released_version(released):

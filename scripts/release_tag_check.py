@@ -6,8 +6,8 @@
 Release candidates are tagged `X.Y.Z-rcN` on merge commits of `release-candidate`,
 releases `X.Y.Z` on merge commits of `release`, and a release merges in the commit
 tagged as one of its release candidates without changing its tree. Each tag is higher
-than every version tag in its history, and a release candidate's version is not released
-without it. Reads the branches as `origin/<name>`, so it needs a full clone. docs/Releasing.md
+than every version tag in its history, and no release candidate follows the one its
+version was released from. Reads the branches as `origin/<name>`, so it needs a full clone. docs/Releasing.md
 has the flow.
 """
 
@@ -75,7 +75,17 @@ class Repository:
         return tags
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
-        return subprocess.run(('git', '-C', self.path, 'merge-base', '--is-ancestor', ancestor, descendant)).returncode == 0
+        result = subprocess.run(('git', '-C', self.path, 'merge-base', '--is-ancestor', ancestor, descendant),
+                                capture_output=True, text=True)
+        if result.returncode not in (0, 1):
+            raise PolicyError(f'git merge-base --is-ancestor {ancestor} {descendant}: {result.stderr.strip()}')
+        return result.returncode == 0
+
+    def release_candidates(self, release_commit: str, version: tuple[int, int, int, int]) -> list[str]:
+        """The release candidate tags of `version` on the commits a release merge brings in."""
+        tags = self.version_tags()
+        return [tag for parent in self.parents(release_commit)[1:] for tag in self.tags_at(parent)
+                if tag in tags and tags[tag][:3] == version[:3] and tags[tag][3] != STAGE_RELEASE]
 
     def tags_at(self, commit: str) -> list[str]:
         return self.git('tag', '--points-at', commit).splitlines()
@@ -101,16 +111,19 @@ def check(repository: Repository, tag: str) -> None:
 
     release = '.'.join(str(part) for part in version[:3])
     if is_rc:
-        if release in repository.version_tags() and not repository.is_ancestor(commit, release):
-            raise PolicyError(f'{release} is released already: tag a later version')
+        # Only the candidates the release shipped, or earlier ones, once it exists: CI re-runs them.
+        if release in repository.version_tags():
+            released = repository.release_candidates(repository.commit(release), version)
+            if not released or version[3] > min(parse(other)[3] for other in released):
+                raise PolicyError(f'{release} is released already: tag a later version')
         return
 
-    candidates = repository.version_tags()
-    candidate_tags = [other for parent in parents[1:] for other in repository.tags_at(parent)
-                      if other in candidates and candidates[other][:3] == version[:3] and other != tag]
+    candidate_tags = repository.release_candidates(commit, version)
     if not candidate_tags:
         raise PolicyError(f'{tag} does not merge a commit tagged {release}-rcN')
     candidate = repository.commit(candidate_tags[0])
+    if candidate not in repository.first_parent_history(RC_BRANCH):
+        raise PolicyError(f'{candidate_tags[0]} is not on the first-parent history of {RC_BRANCH}')
     if repository.tree(candidate) != repository.tree(commit):
         raise PolicyError(f'{tag} changes the tree of {candidate_tags[0]}')
 

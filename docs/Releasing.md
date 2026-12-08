@@ -35,11 +35,9 @@ gh pr create --base release-candidate
 - The tag is `X.Y.Z` or `X.Y.Z-rcN` and fits the image's version item: major, minor and patch 0–255, N 1–254, not `0.0.x`.
 - The tagged commit is a merge commit on the first-parent history of `release-candidate` (for `-rcN`) or `release` (for a release).
 - It is higher than every version tag in its history.
-- A release candidate's version is not released yet without it.
-- A release merges in a commit tagged as one of its release candidates and keeps that commit's tree.
+- No release candidate follows the one its version was released from.
+- A release merges in a commit of `release-candidate` tagged as one of its release candidates, and keeps that commit's tree.
 
 The build itself then takes the tag as the version, and fails on a tag outside the version item's range.
 
-## Slots after an update
-
-Untagged builds have image version 0, below every release. Installing one over a release erases the release from the other slot when it accepts itself; installing a release over an untagged build keeps that build as the fallback. The erase rules: [Flashing.md](Flashing.md#slots).
+Untagged builds rank below every release, which decides what the other slot keeps after an update: [Building.md](Building.md#versions), [Flashing.md](Flashing.md#slots).
