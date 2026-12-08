@@ -5,9 +5,9 @@
 
 Release candidates are tagged `X.Y.Z-rcN` on merge commits of `release-candidate`,
 releases `X.Y.Z` on merge commits of `release`, and a release merges in the commit
-tagged as one of its release candidates without changing its tree. Each tag is higher
-than every version tag in its history, and no release candidate follows the one its
-version was released from. Reads the branches as `origin/<name>`, so it needs a full clone. docs/Releasing.md
+tagged as one of its release candidates without changing its tree. Each tag is the only
+version tag on its commit and higher than every version tag in its history, a release
+merges the latest release candidate of its version, and no release candidate follows it. Reads the branches as `origin/<name>`, so it needs a full clone. docs/Releasing.md
 has the flow.
 """
 
@@ -104,6 +104,10 @@ def check(repository: Repository, tag: str) -> None:
         raise PolicyError(f'{tag} is on {commit[:8]}, which is not a merge commit')
     if commit not in repository.first_parent_history(branch):
         raise PolicyError(f'{tag} is not on the first-parent history of {branch}')
+    tags = repository.version_tags()
+    aliases = [other for other in repository.tags_at(commit) if other in tags and other != tag]
+    if aliases:
+        raise PolicyError(f'{commit[:8]} also carries {", ".join(aliases)}: one version tag per commit')
 
     for other, other_version in repository.version_tags(merged_into=commit).items():
         if other != tag and other_version >= version:
@@ -111,16 +115,23 @@ def check(repository: Repository, tag: str) -> None:
 
     release = '.'.join(str(part) for part in version[:3])
     if is_rc:
-        # Only the candidates the release shipped, or earlier ones, once it exists: CI re-runs them.
-        if release in repository.version_tags():
+        # Once released, only the candidate it shipped and earlier ones pass: CI re-runs them.
+        if release in tags:
             released = repository.release_candidates(repository.commit(release), version)
-            if not released or version[3] > min(parse(other)[3] for other in released):
+            if not released or version[3] > max(tags[other][3] for other in released):
                 raise PolicyError(f'{release} is released already: tag a later version')
         return
 
     candidate_tags = repository.release_candidates(commit, version)
     if not candidate_tags:
         raise PolicyError(f'{tag} does not merge a commit tagged {release}-rcN')
+    if len(candidate_tags) > 1:
+        raise PolicyError(f'{tag} merges a commit with several version tags: {", ".join(candidate_tags)}')
+    latest = max((other for other, other_version in tags.items()
+                  if other_version[:3] == version[:3] and other_version[3] != STAGE_RELEASE),
+                 key=lambda other: tags[other])
+    if latest not in candidate_tags:
+        raise PolicyError(f'{tag} merges {candidate_tags[0]}, not the latest release candidate {latest}')
     candidate = repository.commit(candidate_tags[0])
     if candidate not in repository.first_parent_history(RC_BRANCH):
         raise PolicyError(f'{candidate_tags[0]} is not on the first-parent history of {RC_BRANCH}')

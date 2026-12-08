@@ -146,11 +146,51 @@ def test_refuses_a_release_of_a_candidate_outside_release_candidate(repo):
         repo.check('0.2.0')
 
 
-def test_refuses_a_later_candidate_on_a_released_commit(released):
+def test_refuses_a_second_version_tag_on_a_commit(released):
     released.tag('0.2.0-rc2', '0.2.0-rc1')
 
-    with pytest.raises(release_tag_check.PolicyError, match='0.2.0 is released already'):
+    with pytest.raises(release_tag_check.PolicyError, match='also carries 0.2.0-rc1: one version tag per commit'):
         released.check('0.2.0-rc2')
+
+
+def test_refuses_a_release_of_a_commit_with_two_candidates(repo):
+    repo.commit('two')
+    repo.merge('dev', 'release-candidate')
+    repo.tag('0.2.0-rc1')
+    repo.tag('0.2.0-rc2')
+    repo.merge('release-candidate', 'release')
+    repo.tag('0.2.0')
+
+    with pytest.raises(release_tag_check.PolicyError, match='several version tags'):
+        repo.check('0.2.0')
+
+
+def test_refuses_a_release_of_an_earlier_candidate(repo):
+    repo.commit('two')
+    repo.merge('dev', 'release-candidate')
+    repo.tag('0.2.0-rc1')
+    repo.commit('three')
+    repo.merge('dev', 'release-candidate')
+    repo.tag('0.2.0-rc2')
+    repo.merge('0.2.0-rc1', 'release')
+    repo.tag('0.2.0')
+
+    with pytest.raises(release_tag_check.PolicyError, match='merges 0.2.0-rc1, not the latest release candidate 0.2.0-rc2'):
+        repo.check('0.2.0')
+
+
+def test_accepts_reruns_of_every_candidate_after_the_release(repo):
+    repo.commit('two')
+    repo.merge('dev', 'release-candidate')
+    repo.tag('0.2.0-rc1')
+    repo.commit('three')
+    repo.merge('dev', 'release-candidate')
+    repo.tag('0.2.0-rc2')
+    repo.merge('0.2.0-rc2', 'release')
+    repo.tag('0.2.0')
+
+    for tag in ('0.2.0-rc1', '0.2.0-rc2', '0.2.0'):
+        repo.check(tag)
 
 
 def test_refuses_a_release_candidate_of_a_released_version(released):

@@ -40,13 +40,13 @@ git push origin release 0.2.0
 
 ## What CI checks on a tag
 
-`scripts/release_tag_check.py` runs before anything is built; a tag that fails it builds nothing.
+`scripts/release_tag_check.py` runs before anything is built; a tag that fails it builds nothing. Delete a refused tag (`git push origin :refs/tags/<tag>`): left in place, it can fail the checks of later tags.
 
 - The tag is `X.Y.Z` or `X.Y.Z-rcN` and fits the image's version item: major, minor and patch 0–255, N 1–254, not `0.0.x`.
 - The tagged commit is a merge commit on the first-parent history of `release-candidate` (for `-rcN`) or `release` (for a release).
-- It is higher than every version tag in its history.
-- No release candidate follows the one its version was released from.
-- A release merges in a commit of `release-candidate` tagged as one of its release candidates, and keeps that commit's tree.
+- It is the only version tag on its commit, and higher than every version tag in its history.
+- No release candidate of a version follows its release.
+- A release merges in the latest release candidate of its version, a commit of `release-candidate`, and keeps that commit's tree.
 
 The build itself then takes the tag as the version, and fails on a tag outside the version item's range.
 
