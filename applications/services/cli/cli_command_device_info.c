@@ -29,7 +29,7 @@ static void cli_command_device_info_print_battery() {
     if(power_get_battery_info(power, &info)) {
         const char* name = power_battery_type_name(info.battery_type);
         snprintf(type, sizeof(type), "%s", name ? name : "n/a");
-        snprintf(code, sizeof(code), "0x%02X", (unsigned)info.battery_type);
+        snprintf(code, sizeof(code), "%u", (unsigned)info.battery_type);
         snprintf(calibration_major, sizeof(calibration_major), "%u", (unsigned)info.calibration_major);
         snprintf(calibration_minor, sizeof(calibration_minor), "%u", (unsigned)info.calibration_minor);
     }

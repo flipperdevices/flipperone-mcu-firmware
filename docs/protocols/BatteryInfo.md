@@ -41,7 +41,7 @@ The calibration bytes are the pack's own calibration data revision, printed as t
 
 A pack without this info, or with one the firmware refuses, is not an error: the power service logs nothing at `E` level and the console prints `n/a`.
 
-`device_info` prints the four keys `battery_type` (the name), `battery_type_code` (the code in hex), `battery_calibration_major` and `battery_calibration_minor`. The boot log carries one line from the power service when the info is accepted, `[I][Power] Battery info: <type>, calibration <major>.<minor>`. [Console](Console.md) owns the output format of the console itself.
+`device_info` prints the four keys `battery_type` (the name), `battery_type_code` (the code above, as a decimal number), `battery_calibration_major` and `battery_calibration_minor`. The boot log carries one line from the power service when the info is accepted, `[I][Power] Battery info: <type>, calibration <major>.<minor>`. [Console](Console.md) owns the output format of the console itself.
 
 ## Changing it
 
