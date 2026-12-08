@@ -211,4 +211,21 @@ def test_main_erases_slot_b_in_place(tmp_path):
     recovery.write_bytes(combined())
 
     assert mcu_recovery_image.main(['erase-slot-b', str(recovery), str(recovery)]) == 0
-    assert len(recovery.read_bytes()) == len(combined()) + 16 * 512
+    written = recovery.read_bytes()
+    assert written == mcu_recovery_image.RecoveryImage(combined()).with_slot_b_erased()
+    assert [block[3] for block in blocks(written)[-16:]] == [SLOT_B + page * 256 for page in range(16)]
+
+
+def test_main_needs_a_command():
+    with pytest.raises(SystemExit) as error:
+        mcu_recovery_image.main([])
+
+    assert error.value.code == 2
+
+
+def test_skips_items_with_a_two_byte_size():
+    ignored = struct.pack('<I', 2 << 8 | 0xFE) + bytes(4)  # IGNORED, two words
+    table = bytearray(NAMED_TABLE)
+    table[4:4] = ignored
+
+    assert mcu_recovery_image.RecoveryImage(combined(bytes(table))).slot_b == SLOT_B

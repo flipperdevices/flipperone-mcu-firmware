@@ -106,6 +106,7 @@ class PicobinItem:
     TYPE_IMAGE_TYPE = 0x42
     TYPE_PARTITION_TABLE = 0x0A
     TYPE_LAST = 0xFF
+    TYPE_TWO_BYTE_SIZE = 0x80
     WORDS_SHIFT = 8
     WORDS_MASK = 0xFF
     MAX_WORDS = 0x7F
@@ -121,6 +122,13 @@ class PicobinItem:
     def words(self) -> int:
         """Size in 4-byte words, the header included."""
         return (self.header >> self.WORDS_SHIFT) & self.WORDS_MASK
+
+    @property
+    def any_words(self) -> int:
+        """Size in words for an item of either size field width."""
+        if self.type & self.TYPE_TWO_BYTE_SIZE:
+            return (self.header >> self.WORDS_SHIFT) & 0xFFFF
+        return self.words
 
     @property
     def byte_size(self) -> int:
@@ -239,11 +247,12 @@ class PartitionTable:
                 item = PicobinItem(sector, at)
                 if item.type == PicobinItem.TYPE_LAST:
                     break
-                if not 1 <= item.words <= PicobinItem.MAX_WORDS or at + item.byte_size > len(sector):
+                size = item.any_words * self.WORD.size
+                if not size or at + size > len(sector):
                     raise ImageError('unexpected picobin item size')
                 if item.type == PicobinItem.TYPE_PARTITION_TABLE:
                     return self._partitions(sector, at, item)
-                at += item.byte_size
+                at += size
         raise ImageError('no partition table in the first flash sector')
 
     def _partitions(self, sector: bytes, at: int, item: PicobinItem) -> list[dict]:
