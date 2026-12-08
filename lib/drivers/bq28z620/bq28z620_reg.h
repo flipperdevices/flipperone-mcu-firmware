@@ -739,8 +739,7 @@ typedef struct {
 } Bq28z620MacSubcmdManufacturerInfoRegBits;
 _Static_assert(
     sizeof(Bq28z620MacSubcmdManufacturerInfoRegBits) == 32,
-    "Size check for 'Bq28z620MacSubcmdManufacturerInfoRegBits' failed."
-);
+    "Size check for 'Bq28z620MacSubcmdManufacturerInfoRegBits' failed.");
 
 /*14.2.42 MACSubcmd() 0x0071 DAStatus1*/
 typedef struct {
