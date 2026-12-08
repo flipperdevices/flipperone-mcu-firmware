@@ -232,14 +232,14 @@ A console left in a bad state (a command still running, a crashed RPC session) i
 - `build/<preset>/flipperone-mcu-firmware.bin` runs from either slot; `swd flash` writes it at the slot's address. A `.uf2` is accepted only if its payload lies inside that slot, i.e. a slot-relocated `.uf2` from the release flow, not a plain picotool `.uf2` linked for A. Anything outside is refused before flash is touched, except picotool's boot-info block at `0x10FFFF00`, which the bootrom ignores.
 - **Flash your builds with `--activate`.** It boots the new image whatever the other slot holds; without it, a try-before-you-buy build is written but never started.
 - With Linux running, add `--quiesce`: the probe holds the host CPU in reset during the write. That resets a running host (it loses its state), but the write cannot race the host reading flash.
-- `status` shows each slot as `erased`, `no image header`, or `valid` with two version words. The first is `major << 8 | minor`, the second `patch << 8 | stage`; a dev build is `0x0000/0` ([versions](../../docs/Building.md#versions)).
+- `status` shows each slot as `erased`, `no image header`, or `valid` with two version words. The first is `major << 8 | minor`, the second `patch << 8 | stage`; an untagged build is `0x0000/0x0000` ([versions](../../docs/Building.md#versions)). `DIST_SUFFIX` changes only the string `device_info` prints.
 - `active none`: the core is in the bootrom, because no slot is bootable (flash slot A over SWD) or `power boot` sent it to BOOTSEL (reset it).
 - Useful `swd read` addresses: `0x400d0034` active slot (low 12 bits = slot offset / `0x1000`: `0x002` A, `0x782` B, 0 if nothing booted); `0x400b0028` µs since MCU boot; `0xE000EDF0` debug status (bit 17 = halted); `0x1c000000 + offset` raw flash.
 
 ### Build, flash, check
 
 ```shell
-cmake --preset f2-release && cmake --build --preset f2-release   # version dev-<count>-g<commit>[-dirty]
+DIST_SUFFIX=my-test-1 cmake --preset f2-release && cmake --build --preset f2-release   # own version string
 python3 scripts/agent_tools/f1.py swd flash a build/f2-release/flipperone-mcu-firmware.bin --activate --yes
 python3 scripts/agent_tools/f1.py status              # slot A is active
 python3 scripts/agent_tools/f1.py cli device_info     # the running build is yours

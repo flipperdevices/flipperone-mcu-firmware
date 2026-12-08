@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Report the commit identity of a GitHub event to the workflow that runs it.
 
-Writes COMMIT_SHA and BRANCH_NAME to $GITHUB_ENV, which
+Writes COMMIT_SHA, BRANCH_NAME and DIST_SUFFIX to $GITHUB_ENV, which
 scripts/cmake/version_inc.cmake reads back, and the artifact suffix,
 branch_name and commit_sha to $GITHUB_OUTPUT, which the build job passes on.
-The suffix only names the published files; the firmware's version comes from git.
 The event file is the payload of the triggering event; --type only has to be
 given when the payload does not identify itself.
 """
@@ -113,7 +112,8 @@ def main(argv: list[str] | None = None, today: datetime.date | None = None) -> i
     with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env_file, \
             open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out_file:
         for name, value in (('COMMIT_SHA', details.sha),
-                            ('BRANCH_NAME', details.branch)):
+                            ('BRANCH_NAME', details.branch),
+                            ('DIST_SUFFIX', details.suffix)):
             write_env(env_file, name, value)
         for name, value in (('branch_name', details.branch),
                             ('commit_sha', details.sha),

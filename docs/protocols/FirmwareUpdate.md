@@ -20,7 +20,7 @@ The updater registers of the [host I²C interface](HostI2C.md), at `0xF000`, plu
 
 The intercom version register covers this protocol too ([HostI2C.md](HostI2C.md#versioning)).
 
-Firmware versions are reported as two registers, the two halves of the image's version item: `major << 8 | minor`, and `patch << 8 | stage`. The stage is N for `X.Y.Z-rcN`, `0xFF` for a release; a dev build reads 0 in both ([Building.md](../Building.md#versions)). As 32-bit numbers, versions order as the bootrom orders them.
+Firmware versions are reported as two registers, the two halves of the image's version item: `major << 8 | minor`, and `patch << 8 | stage`. The stage is N for `X.Y.Z-rcN`, `0xFF` for a release; an untagged build reads 0 in both ([Building.md](../Building.md#versions)). As 32-bit numbers, versions order as the bootrom orders them.
 
 ## The image
 

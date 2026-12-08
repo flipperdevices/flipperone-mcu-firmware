@@ -46,15 +46,15 @@ Every build with the pinned toolchain also produces `recovery.uf2` next to it: t
 
 The firmware's version comes from git, at build time:
 
-- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version; with several, the highest. Major, minor and patch are 0–255 and N is 1–254, or the build fails. `0.0.x` is refused too, so a zero `major << 8 | minor` always means a dev build.
-- Anything else, other tags included, is `dev-<commit count>-g<commit>`, with `-dirty` for uncommitted changes. A shallow clone counts only the commits it has.
-- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Dev builds hold 0 in both, below every release: installing a dev build over a release erases the release from the other slot once the dev build accepts itself ([Flashing.md](Flashing.md#slots)).
+- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version; with several, the highest. Major, minor and patch are 0–255 and N is 1–254, or the build fails. `0.0.x` is refused too, so a zero `major << 8 | minor` always means an untagged build.
+- Anything else, other tags included, is `<branch>-<commit count>-g<commit>`, with `-dirty` for uncommitted changes. The branch is `unknown` on a detached HEAD, and the whole version without git. A shallow clone counts only the commits it has.
+- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Untagged builds hold 0 in both, below every release: installing one over a release erases the release from the other slot once it accepts itself ([Flashing.md](Flashing.md#slots)).
 
-CI's artifact suffix only names the published files.
+`DIST_SUFFIX`, when set, replaces the version string: CI sets it to its artifact suffix, `<branch>-<DDMMYYYY>-<commit>` for a branch and the tag name for a tag.
 
 ## Reproducible builds
 
-One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, `VERSION`, the dirty flag and the `origin` URL: two builds of one commit checked out as different branches, in a tree with uncommitted changes, or with different `COMMIT_SHA`/`BRANCH_NAME` overrides, differ by design. The `origin` URL loses its `.git` suffix but keeps its transport, so an SSH clone and CI's HTTPS clone still differ — rebuild a release from an HTTPS clone to match it.
+One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, `VERSION`, the dirty flag and the `origin` URL: two builds of one commit checked out as different branches, in a tree with uncommitted changes, or with different `COMMIT_SHA`/`BRANCH_NAME`/`DIST_SUFFIX` overrides, differ by design. The `origin` URL loses its `.git` suffix but keeps its transport, so an SSH clone and CI's HTTPS clone still differ — rebuild a release from an HTTPS clone to match it.
 
 The same commit does **not** build to the same bytes on macOS and Linux: the toolchain releases ship `arm-none-eabi` libraries that were built on different machines, with their build paths and a slightly different layout inside them, and no source-side flag can rewrite a library that is already compiled. Reproducibility is per platform and toolchain release.
 

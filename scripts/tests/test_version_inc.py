@@ -66,7 +66,7 @@ def test_identity_restates_the_tree_the_build_compiled(repository, tmp_path):
     written = json.loads(identity.read_text())
     assert written['commit'] == head(repository)[:8]
     assert written['branch'] == 'work'
-    assert written['version'] == f'dev-1-g{head(repository)[:8]}'
+    assert written['version'] == f'work-1-g{head(repository)[:8]}'
     assert written['config'] == 'Release'
     assert written['dirty'] is False
     # The commit's date, not the day of the build: the same bytes on any day.
@@ -74,13 +74,13 @@ def test_identity_restates_the_tree_the_build_compiled(repository, tmp_path):
     assert image_version(tmp_path) == (0, 0, written['version'])
 
 
-def test_dev_version_counts_the_commits(repository, tmp_path):
+def test_untagged_version_counts_the_commits(repository, tmp_path):
     (repository / 'tracked.txt').write_text('two\n')
     git(repository, 'commit', '-q', '-am', 'two')
 
     _, identity = generate(repository, tmp_path)
 
-    assert json.loads(identity.read_text())['version'] == f'dev-2-g{head(repository)[:8]}'
+    assert json.loads(identity.read_text())['version'] == f'work-2-g{head(repository)[:8]}'
 
 
 @pytest.mark.parametrize('tag, major_word, minor_word', [
@@ -99,18 +99,18 @@ def test_a_version_tag_on_head_is_the_version(repository, tmp_path, tag, major_w
 
 
 @pytest.mark.parametrize('tag', ['v1.2.3', 'nightly', '1.2', '1.2.3-beta1', '01.2.3'])
-def test_other_tags_leave_a_dev_version(repository, tmp_path, tag):
+def test_other_tags_leave_an_untagged_version(repository, tmp_path, tag):
     git(repository, 'tag', tag)
 
     _, identity = generate(repository, tmp_path)
 
     written = json.loads(identity.read_text())
-    assert written['version'].startswith('dev-1-g')
+    assert written['version'].startswith('work-1-g')
     assert written['branch'] == 'work'
     assert image_version(tmp_path)[:2] == (0, 0)
 
 
-def test_a_modified_tree_at_a_tag_is_a_dev_version(repository, tmp_path):
+def test_a_modified_tree_at_a_tag_is_an_untagged_version(repository, tmp_path):
     git(repository, 'tag', '1.2.3')
     (repository / 'tracked.txt').write_text('two\n')
 
@@ -118,7 +118,7 @@ def test_a_modified_tree_at_a_tag_is_a_dev_version(repository, tmp_path):
 
     written = json.loads(identity.read_text())
     assert written['dirty'] is True
-    assert written['version'] == f'dev-1-g{head(repository)[:8]}-dirty'
+    assert written['version'] == f'work-1-g{head(repository)[:8]}-dirty'
     assert written['branch'] == 'work'
     assert image_version(tmp_path)[:2] == (0, 0)
 
@@ -150,7 +150,7 @@ def test_version_without_git(tmp_path):
     result, identity = generate(source, tmp_path)
 
     assert result.returncode == 0, result.stderr
-    assert json.loads(identity.read_text())['version'] == 'dev-unknown'
+    assert json.loads(identity.read_text())['version'] == 'unknown'
 
 
 def test_identity_reports_a_modified_tracked_file(repository, tmp_path):
@@ -168,8 +168,24 @@ def test_identity_takes_the_ci_overrides(repository, tmp_path):
                            DIST_SUFFIX='ci-04122026-' + short)
 
     written = json.loads(identity.read_text())
-    # DIST_SUFFIX only names the published files.
-    assert (written['commit'], written['branch'], written['version']) == (short, 'ci/branch', f'dev-1-g{short}')
+    assert (written['commit'], written['branch'], written['version']) == (short, 'ci/branch', 'ci-04122026-' + short)
+
+
+def test_a_detached_head_is_an_unknown_branch(repository, tmp_path):
+    git(repository, 'switch', '-q', '--detach')
+
+    _, identity = generate(repository, tmp_path)
+
+    written = json.loads(identity.read_text())
+    assert (written['branch'], written['version']) == ('unknown', f'unknown-1-g{head(repository)[:8]}')
+
+
+def test_dist_suffix_leaves_the_image_version_alone(repository, tmp_path):
+    git(repository, 'tag', '1.2.3')
+
+    generate(repository, tmp_path, DIST_SUFFIX='1.2.3')
+
+    assert image_version(tmp_path) == (0x0102, 0x03FF, '1.2.3')
 
 
 def test_identity_stays_valid_json_for_a_branch_with_a_quote(repository, tmp_path):

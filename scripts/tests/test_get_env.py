@@ -92,7 +92,7 @@ def test_main_writes_the_environment_and_the_outputs(tmp_path, monkeypatch):
     environment = (tmp_path / 'env').read_text(encoding='utf-8')
     assert 'COMMIT_SHA<<' in environment and SHA[:8] in environment
     assert 'BRANCH_NAME<<' in environment and 'hedger/reproducible-builds' in environment
-    assert 'DIST_SUFFIX' not in environment  # it only names the published files
+    assert 'DIST_SUFFIX<<' in environment
     outputs = (tmp_path / 'out').read_text(encoding='utf-8').splitlines()
     assert outputs == ['branch_name=hedger/reproducible-builds', f'commit_sha={SHA[:8]}',
                        'suffix=hedger_reproducible-builds-07122026-01234567']

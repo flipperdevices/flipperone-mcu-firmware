@@ -236,7 +236,7 @@ static bool fw_version_less(const FuriHalFwVersion* a, const FuriHalFwVersion* b
 
 static void fw_version_format(const FuriHalFwVersion* version, char* out, size_t size) {
     if(version->stage == 0) {
-        snprintf(out, size, "dev");
+        snprintf(out, size, "untagged");
     } else if(version->stage == FURI_HAL_FW_VERSION_STAGE_RELEASE) {
         snprintf(out, size, "%u.%u.%u", version->major, version->minor, version->patch);
     } else {

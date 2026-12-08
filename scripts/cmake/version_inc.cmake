@@ -4,12 +4,12 @@
 # Runs from the version_inc target on every build, so it describes the tree that was
 # compiled; the headers are rewritten only on a change. -D inputs: SOURCE_DIR, OUTPUT,
 # IMAGE_OUTPUT, IDENTITY, CONFIG, FIRMWARE_TARGET, FIRMWARE_ORIGIN. CI overrides
-# COMMIT_SHA and BRANCH_NAME from the environment (scripts/get_env.py).
+# COMMIT_SHA, BRANCH_NAME and DIST_SUFFIX from the environment (scripts/get_env.py).
 #
 # Version: a clean tree with a tag X.Y.Z or X.Y.Z-rcN on HEAD is that tag; anything
-# else is dev-<commit count>-g<commit>[-dirty]. The version item packs MAJOR<<8|MINOR
-# and PATCH<<8|STAGE, STAGE being N for -rcN and 0xFF for a release, so the bootrom
-# orders them as semver does; dev builds are 0/0.
+# else is <branch>-<commit count>-g<commit>[-dirty]. DIST_SUFFIX replaces the string.
+# The version item packs MAJOR<<8|MINOR and PATCH<<8|STAGE, STAGE being N for -rcN and
+# 0xFF for a release, so the bootrom orders them as semver does; untagged builds are 0/0.
 
 foreach(_var SOURCE_DIR OUTPUT IMAGE_OUTPUT IDENTITY CONFIG FIRMWARE_TARGET FIRMWARE_ORIGIN)
     if(NOT DEFINED ${_var})
@@ -97,30 +97,34 @@ if(NOT "${_release_tag}" STREQUAL "" AND NOT BUILD_DIRTY)
         message(FATAL_ERROR "version_inc.cmake: tag ${_release_tag} does not fit the version item "
             "(major, minor, patch 0-255, rc 1-254, not 0.0.x)")
     endif()
-    set(VERSION "${_release_tag}")
+    set(_version "${_release_tag}")
     math(EXPR IMAGE_VERSION_MAJOR "(${_major} << 8) | ${_minor}" OUTPUT_FORMAT HEXADECIMAL)
     math(EXPR IMAGE_VERSION_MINOR "(${_patch} << 8) | ${_stage}" OUTPUT_FORMAT HEXADECIMAL)
-else()
-    _git(_count rev-list --count HEAD)
-    if("${_count}" STREQUAL "" OR "${GIT_COMMIT}" STREQUAL "unknown")
-        set(VERSION "dev-unknown")
-    else()
-        set(VERSION "dev-${_count}-g${GIT_COMMIT}")
-    endif()
-    if(BUILD_DIRTY)
-        string(APPEND VERSION "-dirty")
-    endif()
-    set(IMAGE_VERSION_MAJOR 0)
-    set(IMAGE_VERSION_MINOR 0)
-endif()
-
-# A release build is known by its tag, not by the detached HEAD a tag build checks out.
-if("${VERSION}" STREQUAL "${_release_tag}")
+    # A release build is known by its tag, not by the detached HEAD a tag build checks out.
     set(_branch "${_release_tag}")
 else()
+    set(_version "")
+    set(IMAGE_VERSION_MAJOR 0)
+    set(IMAGE_VERSION_MINOR 0)
     _git(_branch rev-parse --abbrev-ref HEAD)
+    if("${_branch}" STREQUAL "HEAD")
+        set(_branch "")  # detached
+    endif()
 endif()
 _pick(GIT_BRANCH BRANCH_NAME "${_branch}" "unknown")
+
+if("${_version}" STREQUAL "")
+    _git(_count rev-list --count HEAD)
+    if("${_count}" STREQUAL "" OR "${GIT_COMMIT}" STREQUAL "unknown")
+        set(_version "${GIT_BRANCH}")
+    else()
+        set(_version "${GIT_BRANCH}-${_count}-g${GIT_COMMIT}")
+    endif()
+    if(BUILD_DIRTY)
+        string(APPEND _version "-dirty")
+    endif()
+endif()
+_pick(VERSION DIST_SUFFIX "${_version}" "unknown")
 
 _git(_origin remote get-url origin)
 # The URL as cloned, with or without the .git suffix.

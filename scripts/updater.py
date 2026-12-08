@@ -82,10 +82,10 @@ def crc16_xmodem(data):
 
 
 def format_version(version: int, patch_stage: int) -> str:
-    """X.Y.Z, X.Y.Z-rcN or dev, from the version and patch registers."""
+    """X.Y.Z, X.Y.Z-rcN or untagged, from the version and patch registers."""
     stage = patch_stage & 0xFF
     if stage == 0:
-        return "dev"
+        return "untagged"
     text = f"{version >> 8}.{version & 0xFF}.{patch_stage >> 8}"
     return text if stage == 0xFF else f"{text}-rc{stage}"
 
