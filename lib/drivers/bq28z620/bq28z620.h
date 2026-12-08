@@ -220,6 +220,14 @@ Bq28z620Status bq28z620_get_charging_current(Bq28z620* instance, int16_t* chargi
     */
 Bq28z620Status bq28z620_get_design_capacity(Bq28z620* instance, uint16_t* design_capacity);
 
+/**
+    * @brief Get the 32 bytes of ManufacturerInfo.
+    * @param instance Pointer to the Bq28z620 instance.
+    * @param manufacturer_info Pointer to a Bq28z620MacSubcmdManufacturerInfoRegBits structure to store the data.
+    * @return Bq28z620Status indicating the result of the operation.
+    */
+Bq28z620Status bq28z620_get_manufacturer_info(Bq28z620* instance, Bq28z620MacSubcmdManufacturerInfoRegBits* manufacturer_info);
+
 #ifdef __cplusplus
 }
 #endif

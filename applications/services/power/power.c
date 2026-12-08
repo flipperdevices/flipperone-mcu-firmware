@@ -1,4 +1,5 @@
 #include "power.h"
+#include "power_i.h"
 
 #include <furi_power_config.h>
 #include <furi_bsp_expander.h>
@@ -55,6 +56,9 @@ struct Power {
     bool up_ports_power_held; // Power thread only
     bool outputs_handed_over;
     FuriEventLoopTimer* outputs_check_timer;
+
+    bool battery_info_known;
+    PowerBatteryInfo battery_info;
 };
 
 // A margin over the switches' soft start, not measured
@@ -83,6 +87,45 @@ static const struct {
             "USB-A 5V switch: power not good",
         },
 };
+
+static const char* const power_battery_type_names[PowerBatteryTypeCount] = {
+    [PowerBatteryTypeThanksunA2] = "Thanksun-A2",
+};
+
+bool power_battery_info_parse(const uint8_t* payload_bytes, PowerBatteryInfo* info) {
+    furi_check(payload_bytes);
+    furi_check(info);
+
+    PowerBatteryInfoPayload payload;
+    memcpy(&payload, payload_bytes, sizeof(payload));
+
+    bool parse_success = true;
+    do {
+        if(payload.magic != POWER_BATTERY_INFO_MAGIC) {
+            FURI_LOG_W(TAG, "Battery info: magic 0x%02X", payload.magic);
+            parse_success = false;
+            break;
+        }
+
+        if(payload.version != POWER_BATTERY_INFO_VERSION) {
+            FURI_LOG_W(TAG, "Battery info: structure version %u", payload.version);
+            parse_success = false;
+            break;
+        }
+
+        if(payload.battery_type >= PowerBatteryTypeCount) {
+            FURI_LOG_W(TAG, "Battery info: unknown battery type 0x%02X", payload.battery_type);
+            parse_success = false;
+            break;
+        }
+
+        info->battery_type = (PowerBatteryType)payload.battery_type;
+        info->calibration_major = payload.calibration_major;
+        info->calibration_minor = payload.calibration_minor;
+    } while(false);
+
+    return parse_success;
+}
 
 static Bq2579xStatus power_bq2579x_reset_and_load_config(Power* instance) {
     furi_assert(instance);
@@ -609,6 +652,35 @@ static void power_send_message(Power* instance, const PowerMessage* message) {
     }
 }
 
+// The gauge is read once, while the host is off: its own transactions share the bus
+static void power_gauge_snapshot_read(Power* instance) {
+    furi_assert(instance);
+
+    if(!instance->bq28z620_header || furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu) {
+        return;
+    }
+
+    uint8_t charge = 0;
+    if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
+        instance->battery_charge = MIN(charge, 100);
+        instance->battery_charge_known = true;
+    }
+
+    Bq28z620MacSubcmdManufacturerInfoRegBits manufacturer_info = {0};
+    PowerBatteryInfo battery_info;
+    if(bq28z620_get_manufacturer_info(instance->bq28z620_header, &manufacturer_info) == Bq28z620StatusOk &&
+       power_battery_info_parse(manufacturer_info.data, &battery_info)) {
+        instance->battery_info = battery_info;
+        instance->battery_info_known = true;
+        FURI_LOG_I(
+            TAG,
+            "Battery info: %s, calibration %u.%u",
+            power_battery_type_name(battery_info.battery_type),
+            battery_info.calibration_major,
+            battery_info.calibration_minor);
+    }
+}
+
 static Power* power_alloc(void) {
     Power* instance = (Power*)malloc(sizeof(Power));
     instance->event_loop = furi_event_loop_alloc();
@@ -666,13 +738,7 @@ static Power* power_alloc(void) {
     furi_event_loop_set_custom_event_callback(instance->event_loop, power_custom_event_callback, instance);
 
     // Only while the host is off: its own transactions share the bus
-    if(instance->bq28z620_header && furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu) {
-        uint8_t charge = 0;
-        if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
-            instance->battery_charge = MIN(charge, 100);
-            instance->battery_charge_known = true;
-        }
-    }
+    power_gauge_snapshot_read(instance);
 
     instance->outputs_check_timer = furi_event_loop_timer_alloc(instance->event_loop, power_outputs_check_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->auto_off_timer = furi_event_loop_timer_alloc(instance->event_loop, power_auto_off_timer_callback, FuriEventLoopTimerTypeOnce, instance);
@@ -1188,6 +1254,20 @@ bool power_get_battery_charge(Power* instance, uint8_t* percent) {
         *percent = instance->battery_charge;
     }
     return instance->battery_charge_known;
+}
+
+bool power_get_battery_info(Power* instance, PowerBatteryInfo* info) {
+    furi_check(instance);
+    furi_check(info);
+    // Both written before the record exists, never after
+    if(instance->battery_info_known) {
+        *info = instance->battery_info;
+    }
+    return instance->battery_info_known;
+}
+
+const char* power_battery_type_name(PowerBatteryType battery_type) {
+    return battery_type < PowerBatteryTypeCount ? power_battery_type_names[battery_type] : NULL;
 }
 
 bool power_off(Power* instance) {

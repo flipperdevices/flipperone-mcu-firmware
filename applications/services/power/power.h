@@ -27,6 +27,18 @@ typedef enum {
 } PowerChargeState;
 
 typedef enum {
+    PowerBatteryTypeThanksunA2 = 0x00,
+    PowerBatteryTypeCount,
+} PowerBatteryType;
+
+/** The battery pack the gauge reports, and the calibration data the pack carries */
+typedef struct {
+    PowerBatteryType battery_type;
+    uint8_t calibration_major;
+    uint8_t calibration_minor;
+} PowerBatteryInfo;
+
+typedef enum {
     PowerDeviceIna219 = (1 << 0),
     PowerDeviceBq2579x = (1 << 1),
     PowerDeviceBq28z620 = (1 << 2),
@@ -106,6 +118,13 @@ bool power_off(Power* instance);
 /** The battery charge in percent, read once when the service started with
  * the host off; false when it is not known. */
 bool power_get_battery_charge(Power* instance, uint8_t* percent);
+
+/** The battery info from the gauge, read once when the service started with
+ * the host off; false when it is not known or not valid. */
+bool power_get_battery_info(Power* instance, PowerBatteryInfo* info);
+
+/** Name of a battery type code, NULL for an unknown one */
+const char* power_battery_type_name(PowerBatteryType battery_type);
 
 /** Power off after time_s without a key press or a touch: 0 never, at most
  * an hour. Kept in NVM. */
