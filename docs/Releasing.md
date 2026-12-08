@@ -6,27 +6,37 @@ Work lands on `dev`. Release candidates are cut on `release-candidate`, releases
 
 - `release-candidate` takes merges from `dev`, and in urgent cases a cherry-pick of a `dev` commit.
 - `release` takes merges from `release-candidate` only.
-- Both take changes only through pull requests merged with a merge commit; no direct or force pushes. A repository ruleset on the two branches enforces this.
-- CI builds pull requests into either branch like any other, and builds and publishes their tags. Pushes to the branches themselves build nothing.
+- Only maintainers and admins can push to `release*` branches, and nobody can force-push them: two repository rulesets enforce this. Maintainers merge in a local checkout and push.
+- CI builds and publishes the tags. Pushes to the branches themselves build nothing.
 
 ## Release candidate
 
-1. Open a pull request from `dev` into `release-candidate` and merge it with **Create a merge commit**.
-2. Tag the merge commit `X.Y.Z-rcN` and push the tag: `git tag 0.2.0-rc1 <merge commit> && git push origin 0.2.0-rc1`.
+```shell
+git fetch origin
+git switch release-candidate && git merge --ff-only origin/release-candidate
+git merge --no-ff origin/dev
+git tag 0.2.0-rc1
+git push origin release-candidate 0.2.0-rc1
+```
 
-An urgent fix goes through a pull request too, so the tag still lands on a merge commit:
+Always `--no-ff`: the tag must land on a merge commit. An urgent fix is cherry-picked onto a side branch and merged the same way:
 
 ```shell
-git switch -c fix/rc-<topic> origin/release-candidate
+git switch -c fix/rc-<topic> release-candidate
 git cherry-pick -x <dev commit>
-git push -u origin fix/rc-<topic>
-gh pr create --base release-candidate
+git switch release-candidate && git merge --no-ff fix/rc-<topic>
 ```
 
 ## Release
 
-1. Open a pull request from `release-candidate` into `release` while its tip is the tested `X.Y.Z-rcN`, and merge it with **Create a merge commit**.
-2. Tag the merge commit `X.Y.Z` and push the tag.
+Merge the tag of the tested release candidate, whatever has landed on `release-candidate` since:
+
+```shell
+git switch release && git merge --ff-only origin/release
+git merge --no-ff 0.2.0-rc1
+git tag 0.2.0
+git push origin release 0.2.0
+```
 
 ## What CI checks on a tag
 
