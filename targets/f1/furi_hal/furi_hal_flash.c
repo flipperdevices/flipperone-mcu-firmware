@@ -189,11 +189,13 @@ bool furi_hal_flash_get_image_version(const uint8_t* start, FuriHalFwVersion* ve
     uint8_t* version_item_ptr = find_picobin_item(picobin_ptr, PICOBIN_MAX_BLOCK_SIZE, PICOBIN_BLOCK_ITEM_1BS_VERSION, &version_size);
 
     if(version_item_ptr && version_size == 2) {
-        // Major slot: MAJOR<<8|MINOR, minor slot: PATCH
+        // Major slot: MAJOR<<8|MINOR, minor slot: PATCH<<8|STAGE
         uint16_t version_word = *(uint16_t*)&version_item_ptr[6];
+        uint16_t patch_word = *(uint16_t*)&version_item_ptr[4];
         version->major = version_word >> 8;
         version->minor = version_word & 0xFF;
-        version->patch = *(uint16_t*)&version_item_ptr[4];
+        version->patch = patch_word >> 8;
+        version->stage = patch_word & 0xFF;
         return true;
     }
 

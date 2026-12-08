@@ -42,9 +42,19 @@ Every build with the pinned toolchain also produces `recovery.uf2` next to it: t
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
 
+## Versions
+
+The firmware's version comes from git, at build time:
+
+- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version. Major, minor and patch are 0–255, N is 1–254, and `0.0.x` is not a version; a tag outside that fails the build.
+- Anything else is `dev-<commit count>-g<commit>`, with `-dirty` for uncommitted changes.
+- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Dev builds hold 0 in both, below every release.
+
+CI's artifact suffix only names the published files.
+
 ## Reproducible builds
 
-One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, `VERSION`, the dirty flag and the `origin` URL: two builds of one commit checked out as different branches, in a tree with uncommitted changes, or with different `COMMIT_SHA`/`BRANCH_NAME`/`DIST_SUFFIX` overrides, differ by design. The `origin` URL loses its `.git` suffix but keeps its transport, so an SSH clone and CI's HTTPS clone still differ — rebuild a release from an HTTPS clone to match it.
+One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, `VERSION`, the dirty flag and the `origin` URL: two builds of one commit checked out as different branches, in a tree with uncommitted changes, or with different `COMMIT_SHA`/`BRANCH_NAME` overrides, differ by design. The `origin` URL loses its `.git` suffix but keeps its transport, so an SSH clone and CI's HTTPS clone still differ — rebuild a release from an HTTPS clone to match it.
 
 The same commit does **not** build to the same bytes on macOS and Linux: the toolchain releases ship `arm-none-eabi` libraries that were built on different machines, with their build paths and a slightly different layout inside them, and no source-side flag can rewrite a library that is already compiled. Reproducibility is per platform and toolchain release.
 
