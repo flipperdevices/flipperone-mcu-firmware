@@ -83,16 +83,20 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char* pcTaskName) {
         (unsigned)xTask,
         (unsigned)status.pxStackBase,
         (unsigned)(status.usStackHighWaterMark * sizeof(StackType_t)));
+    __disable_irq();
+    furi_log_enter_crash_mode();
     furi_log_puts(buf);
     furi_crash("Stack overflow");
 }
 
 __attribute__((__noreturn__)) void vFreeRTOSAssertFailed(const char* expr, const char* file, int line) {
-    /* Called from within vTaskSwitchContext (PendSV context).
-     * uxTaskGetSystemState() is unsafe here – just log the expression and crash.
-     * The standard HardFault handler will print registers/stack. */
+    /* configASSERT fires from task context as well as from PendSV: uxTaskGetSystemState()
+     * is unsafe in either, so just log the expression and crash. */
     char buf[256];
     snprintf(buf, sizeof(buf), "\r\n[E][" TAG "] FreeRTOS assert FAILED: (%s) at %s:%d\r\n", expr, file, line);
+    // Crash mode needs interrupts off, and this hook runs in a task, not only in PendSV
+    __disable_irq();
+    furi_log_enter_crash_mode();
     furi_log_puts(buf);
     furi_crash("FreeRTOS Assert");
 }
