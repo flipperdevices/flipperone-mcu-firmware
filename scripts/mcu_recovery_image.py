@@ -15,6 +15,7 @@ partition linked to A, which invalidates B.
 import argparse
 import struct
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -99,6 +100,9 @@ class Uf2File:
 class PicobinItem:
     """An item of a picobin block, read from its one-word header."""
 
+    # boot/picobin.h: a block is delimited by these and holds 4-byte items.
+    BLOCK_START = 0xFFFFDED3
+    BLOCK_END = 0xAB123579
     # The header packs the item type, then its size in words (header included).
     HEADER = struct.Struct('<I')
     VALUE = struct.Struct('<H')
@@ -109,10 +113,30 @@ class PicobinItem:
     TYPE_TWO_BYTE_SIZE = 0x80
     WORDS_SHIFT = 8
     WORDS_MASK = 0xFF
-    MAX_WORDS = 0x7F
+    TWO_BYTE_WORDS_MASK = 0xFFFF
 
     def __init__(self, data, at: int):
+        self.at = at
         self.header = self.HEADER.unpack_from(data, at)[0]
+
+    @classmethod
+    def walk(cls, data) -> Iterator['PicobinItem']:
+        """Each item of each picobin block in data, up to the block's LAST item or end."""
+        step = cls.HEADER.size
+        for start in range(0, len(data) - step + 1, step):
+            if cls.HEADER.unpack_from(data, start)[0] != cls.BLOCK_START:
+                continue
+            at = start + step
+            while at + step <= len(data):
+                if cls.HEADER.unpack_from(data, at)[0] == cls.BLOCK_END:
+                    break
+                item = cls(data, at)
+                if item.type == cls.TYPE_LAST:
+                    break
+                if not item.words or at + item.byte_size > len(data):
+                    raise ImageError('unexpected picobin item size')
+                yield item
+                at += item.byte_size
 
     @property
     def type(self) -> int:
@@ -121,14 +145,8 @@ class PicobinItem:
     @property
     def words(self) -> int:
         """Size in 4-byte words, the header included."""
-        return (self.header >> self.WORDS_SHIFT) & self.WORDS_MASK
-
-    @property
-    def any_words(self) -> int:
-        """Size in words for an item of either size field width."""
-        if self.type & self.TYPE_TWO_BYTE_SIZE:
-            return (self.header >> self.WORDS_SHIFT) & 0xFFFF
-        return self.words
+        mask = self.TWO_BYTE_WORDS_MASK if self.type & self.TYPE_TWO_BYTE_SIZE else self.WORDS_MASK
+        return (self.header >> self.WORDS_SHIFT) & mask
 
     @property
     def byte_size(self) -> int:
@@ -138,41 +156,17 @@ class PicobinItem:
 class ImageDefinition:
     """Locates the image type value of the start block's IMAGE_DEF item."""
 
-    # boot/picobin.h: a block is delimited by these and holds 4-byte items.
-    BLOCK_START = 0xFFFFDED3
-    BLOCK_END = 0xAB123579
-
     def __init__(self, uf2: Uf2File):
         self.file_offset = self._locate(uf2)
 
     def _locate(self, uf2: Uf2File) -> int:
         for block in uf2.image_blocks:
-            for at in self._block_starts(block):
-                value = self._image_type_value(block, at + PicobinItem.HEADER.size)
-                if value is not None:
-                    return block.payload_at + value
+            for item in PicobinItem.walk(block.payload):
+                if item.type == PicobinItem.TYPE_IMAGE_TYPE:
+                    if item.words != 1:
+                        raise ImageError('unexpected image type item size')
+                    return block.payload_at + item.at + PicobinItem.VALUE.size
         raise ImageError('no image definition in the start block')
-
-    def _block_starts(self, block: Uf2Block):
-        step = PicobinItem.HEADER.size
-        for at in range(0, len(block.payload) - step + 1, step):
-            if PicobinItem.HEADER.unpack_from(block.payload, at)[0] == self.BLOCK_START:
-                yield at
-
-    def _image_type_value(self, block: Uf2Block, at: int) -> int | None:
-        """Offset of the image type value within the block payload, or None."""
-        while at + PicobinItem.HEADER.size <= len(block.payload):
-            if PicobinItem.HEADER.unpack_from(block.payload, at)[0] == self.BLOCK_END:
-                return None
-            item = PicobinItem(block.payload, at)
-            if item.type == PicobinItem.TYPE_IMAGE_TYPE:
-                if item.words != 1:
-                    raise ImageError('unexpected image type item size')
-                return at + PicobinItem.VALUE.size
-            if not 1 <= item.words <= PicobinItem.MAX_WORDS:
-                raise ImageError('unexpected picobin item size')
-            at += item.byte_size
-        return None
 
 
 class FirmwareImage:
@@ -237,28 +231,14 @@ class PartitionTable:
         return bytes(sector)
 
     def _parse(self, sector: bytes) -> list[dict]:
-        for start in range(0, len(sector) - self.WORD.size + 1, self.WORD.size):
-            if self.WORD.unpack_from(sector, start)[0] != ImageDefinition.BLOCK_START:
-                continue
-            at = start + self.WORD.size
-            while at + self.WORD.size <= len(sector):
-                if self.WORD.unpack_from(sector, at)[0] == ImageDefinition.BLOCK_END:
-                    break
-                item = PicobinItem(sector, at)
-                if item.type == PicobinItem.TYPE_LAST:
-                    break
-                size = item.any_words * self.WORD.size
-                if not size or at + size > len(sector):
-                    raise ImageError('unexpected picobin item size')
-                if item.type == PicobinItem.TYPE_PARTITION_TABLE:
-                    return self._partitions(sector, at, item)
-                at += size
+        for item in PicobinItem.walk(sector):
+            if item.type == PicobinItem.TYPE_PARTITION_TABLE:
+                return self._partitions(sector, item)
         raise ImageError('no partition table in the first flash sector')
 
-    def _partitions(self, sector: bytes, at: int, item: PicobinItem) -> list[dict]:
-        end = at + item.byte_size
+    def _partitions(self, sector: bytes, item: PicobinItem) -> list[dict]:
         words = [self.WORD.unpack_from(sector, offset)[0]
-                 for offset in range(at, end, self.WORD.size)]
+                 for offset in range(item.at, item.at + item.byte_size, self.WORD.size)]
         # Header, then the permissions of unpartitioned space, then the partitions.
         position, partitions = 2, []
         for _ in range(item.header >> self.COUNT_SHIFT):

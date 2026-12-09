@@ -26,7 +26,7 @@ IDENTITY_FIELDS = ('commit', 'branch', 'version', 'config', 'dirty', 'date')
 
 # Role -> (output the build produces, name it is published under). Every build produces
 # all of them: the recovery image is the same firmware with the image type's TBYB bit
-# cleared, so it needs no second build of the tree.
+# cleared, plus an erase of slot B's first sector, so it needs no second build of the tree.
 COMPONENTS = {
     'firmware': {
         'firmware_bin': ('flipperone-mcu-firmware.bin', 'flipper-one-mcu-{target}-firmware-{suffix}.bin'),
