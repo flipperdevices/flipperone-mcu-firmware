@@ -1,6 +1,6 @@
 # Generates version.inc.h (identity for lib/corelibs' version.c), IMAGE_OUTPUT (the
-# picobin version item and the picotool program version, force-included into the SDK's
-# crt0 and binary info) and IDENTITY, the same values as JSON for the artifact manifest.
+# picobin version item, the picotool program version and build date, force-included into
+# the SDK's crt0 and binary info) and IDENTITY, the same values as JSON for the artifact manifest.
 # Runs from the version_inc target on every build, so it describes the tree that was
 # compiled; the headers are rewritten only on a change. -D inputs: SOURCE_DIR, OUTPUT,
 # IMAGE_OUTPUT, IDENTITY, CONFIG, FIRMWARE_TARGET, FIRMWARE_ORIGIN. CI overrides
@@ -196,6 +196,7 @@ _write_if_changed("${IMAGE_OUTPUT}" "\
 #define PICO_CRT0_VERSION_MAJOR     ${IMAGE_VERSION_MAJOR}
 #define PICO_CRT0_VERSION_MINOR     ${IMAGE_VERSION_MINOR}
 #define PICO_PROGRAM_VERSION_STRING \"${VERSION}\"
+#define PICO_PROGRAM_BUILD_DATE     \"${BUILD_DATE}\"
 ")
 
 # The same values for the artifact manifest; the escaping above is valid JSON too.
