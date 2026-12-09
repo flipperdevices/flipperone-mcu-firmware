@@ -17,10 +17,11 @@ pytestmark = pytest.mark.skipif(not (CMAKE and shutil.which('git')), reason='nee
 IDENTITY_VARIABLES = ('COMMIT_SHA', 'BRANCH_NAME', 'DIST_SUFFIX')
 
 
-def git(repository, *arguments):
+def git(repository, *arguments, **environment):
     return subprocess.run(('git', *arguments), cwd=repository, check=True, capture_output=True, text=True,
                           env={**os.environ, 'GIT_AUTHOR_NAME': 'test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
-                               'GIT_COMMITTER_NAME': 'test', 'GIT_COMMITTER_EMAIL': 'test@example.com'})
+                               'GIT_COMMITTER_NAME': 'test', 'GIT_COMMITTER_EMAIL': 'test@example.com',
+                               **environment})
 
 
 @pytest.fixture
@@ -75,11 +76,13 @@ def test_identity_restates_the_tree_the_build_compiled(repository, tmp_path):
 
 
 def test_binary_info_build_date_is_the_commit_date(repository, tmp_path):
-    _, identity = generate(repository, tmp_path)
+    git(repository, 'commit', '-q', '--amend', '--no-edit', GIT_COMMITTER_DATE='2020-01-02T00:00:00Z')
 
+    result, _ = generate(repository, tmp_path)
+
+    assert result.returncode == 0, result.stderr
     text = (tmp_path / 'generated' / 'version.image.h').read_text()
-    date = json.loads(identity.read_text())['date']
-    assert f'#define PICO_PROGRAM_BUILD_DATE     "{date}"' in text
+    assert '#define PICO_PROGRAM_BUILD_DATE     "2020-01-02"' in text
 
 
 def test_untagged_version_counts_the_commits(repository, tmp_path):
