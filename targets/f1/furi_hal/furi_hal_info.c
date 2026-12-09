@@ -88,6 +88,8 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_long(ctx, "otp3", "timestamp", furi_hal_version_get_otp_timestamp(FuriHalOtpBlock3));
 
     property_out_bool(ctx, "otp", "white_label", furi_hal_version_is_usb_white_label_valid());
+    // False on a board without a BOOTSEL LED
+    property_out_bool(ctx, "otp", "bootsel_led", furi_hal_otp_bootsel_led_valid());
 
     // The last property
     ctx->last = true;

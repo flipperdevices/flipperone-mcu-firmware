@@ -77,9 +77,9 @@ typedef struct __attribute__((packed)) {
 /* Block 3, version 1: the signatures */
 typedef struct __attribute__((packed)) {
     FuriHalOtpHeader header;
-    uint16_t key_id; /* must be a key the firmware carries */
+    uint16_t key_id; /* a key the firmware carries, for furi_hal_otp_valid() */
     uint16_t curve; /* FuriHalOtpCurve */
-    uint8_t public_key[FURI_HAL_OTP_PUBLIC_SIZE]; /* must equal the firmware's key_id */
+    uint8_t public_key[FURI_HAL_OTP_PUBLIC_SIZE]; /* equals the firmware's key_id, for furi_hal_otp_valid() */
     uint8_t block1_signature[FURI_HAL_OTP_SIGN_SIZE];
     uint8_t block2_signature[FURI_HAL_OTP_SIGN_SIZE];
     uint16_t crc;
@@ -92,15 +92,14 @@ void furi_hal_otp_init(void);
 typedef enum {
     FuriHalOtpErrorNone,
     FuriHalOtpErrorInvalidBlock, /* Wrong size, magic, index, version or CRC */
-    FuriHalOtpErrorOrder, /* An earlier block is not written */
     FuriHalOtpErrorChipId, /* Block 1 is made for another chip */
-    FuriHalOtpErrorSignature, /* Block 3: unknown key or curve, or a signature that does not verify */
     FuriHalOtpErrorAlreadyWritten, /* The block is written with other data */
     FuriHalOtpErrorNotBlank, /* No magic, and rows hold other data than this write's */
     FuriHalOtpErrorWriteFailed,
     FuriHalOtpErrorLockFailed, /* Written, but its pages are not locked */
     FuriHalOtpErrorWhiteLabelFailed, /* Block 1 written, the USB white label not */
     FuriHalOtpErrorWhiteLabelMismatch, /* The white label holds other data: nothing written */
+    FuriHalOtpErrorBootselLedFailed, /* Block 1 and the white label written, the BOOTSEL LED not */
 } FuriHalOtpError;
 
 const char* furi_hal_otp_error_to_string(FuriHalOtpError error);
@@ -116,10 +115,11 @@ bool furi_hal_otp_block_read(FuriHalOtpBlock block, void* data, size_t size);
 bool furi_hal_otp_block_dump(FuriHalOtpBlock block, void* data, size_t size);
 
 /** Write a block built off the device and lock its pages. Irreversible.
- * Refused unless it is valid itself, the blocks before it are written, block 1
- * carries this chip's id and block 3's signatures verify. Block 1 also writes
- * the USB white label with its board id "F<target>B<body>C<connect>". A call
- * cut short is finished by calling again with the same block. */
+ * Refused unless it is valid itself and block 1 carries this chip's id; the
+ * order of the blocks and block 3's signatures are the writer's to check.
+ * Block 1 also writes the USB white label with its board id
+ * "F<target>B<body>C<connect>", and the BOOTSEL LED on a board that has one.
+ * A call cut short is finished by calling again with the same block. */
 FuriHalOtpError furi_hal_otp_block_program(FuriHalOtpBlock block, const void* data, size_t size);
 
 /** Whether all three blocks are written and block 3's signatures verify with
@@ -130,15 +130,11 @@ bool furi_hal_otp_valid(void);
  * it; it is not part of furi_hal_otp_valid(). */
 bool furi_hal_otp_usb_white_label_valid(void);
 
-/** Check if BOOTSEL LED is enabled in OTP (BOOT_FLAGS0.ENABLE_BOOTSEL_LED)
- *
- * @return true if enabled
- */
-bool furi_hal_otp_bootsel_led_valid(void);
+/** Whether the board has an LED the bootrom lights in BOOTSEL mode
+ * (FURI_HAL_RESOURCES_BOOTSEL_LED) */
+bool furi_hal_otp_bootsel_led_supported(void);
 
-/** Enable BOOTSEL LED: writes BOOTSEL_LED_CFG (GPIO 35, active high)
- * and sets BOOT_FLAGS0.ENABLE_BOOTSEL_LED. OTP write is irreversible.
- *
- * @return true on success
- */
-bool furi_hal_otp_write_bootsel_led(void);
+/** Whether the bootrom lights the board's BOOTSEL LED: BOOTSEL_LED_CFG holds
+ * its pin and BOOT_FLAGS0.ENABLE_BOOTSEL_LED is set. Block 1 writes it; it is
+ * not part of furi_hal_otp_valid(). False on a board without one. */
+bool furi_hal_otp_bootsel_led_valid(void);

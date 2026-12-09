@@ -1,7 +1,7 @@
 name: Agent tools tests
 
 # Unit tests for scripts/flipperone, scripts/agent_tools, the get_port.py shim and the
-# flat CI helpers (scripts/mcu_artifacts.py, scripts/system_smoke.py): no hardware, no
+# flat helpers (scripts/mcu_artifacts.py, scripts/system_smoke.py, scripts/otp.py): no hardware, no
 # firmware build, fake ports.
 # Installs scripts/requirements-test.txt: the build's pinned packages
 # (assets/python/requirements.txt) plus pytest.
@@ -17,6 +17,9 @@ on:
       - 'scripts/mcu_artifacts.py'
       - 'scripts/system_smoke.py'
       - 'scripts/get_port.py'
+      - 'scripts/otp.py'
+      - 'targets/f1/furi_hal/furi_hal_otp.c'
+      - 'targets/f1/furi_hal/furi_hal_otp_keys.h'
   push:
     branches: [dev]
     paths:
@@ -29,6 +32,9 @@ on:
       - 'scripts/mcu_artifacts.py'
       - 'scripts/system_smoke.py'
       - 'scripts/get_port.py'
+      - 'scripts/otp.py'
+      - 'targets/f1/furi_hal/furi_hal_otp.c'
+      - 'targets/f1/furi_hal/furi_hal_otp_keys.h'
   workflow_dispatch:
 
 permissions:
