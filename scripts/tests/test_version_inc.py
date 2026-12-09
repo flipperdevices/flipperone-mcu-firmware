@@ -98,7 +98,7 @@ def test_a_version_tag_on_head_is_the_version(repository, tmp_path, tag, major_w
     assert image_version(tmp_path) == (major_word, minor_word, tag)
 
 
-@pytest.mark.parametrize('tag', ['v1.2.3', 'nightly', '1.2', '1.2.3-beta1', '01.2.3'])
+@pytest.mark.parametrize('tag', ['v1.2.3', 'nightly', '1.2'])
 def test_other_tags_leave_an_untagged_version(repository, tmp_path, tag):
     git(repository, 'tag', tag)
 
@@ -131,6 +131,33 @@ def test_refuses_a_tag_the_version_item_cannot_hold(repository, tmp_path, tag):
 
     assert result.returncode != 0
     assert 'does not fit the version item' in ' '.join(result.stderr.split())
+
+
+@pytest.mark.parametrize('tag', ['1.2.3-beta1', '01.2.3', '0.2.0-rc0', '1.2.3-rc01'])
+def test_refuses_a_tag_that_only_looks_like_a_version(repository, tmp_path, tag):
+    git(repository, 'tag', tag)
+
+    result, _ = generate(repository, tmp_path)
+
+    assert result.returncode != 0
+    assert 'is not X.Y.Z or X.Y.Z-rcN' in ' '.join(result.stderr.split())
+
+
+@pytest.mark.parametrize('modified, tag, suffix', [
+    (True, '1.2.3', '1.2.3'),  # the tag, but not the tree it names
+    (False, None, '1.2.3'),
+    (False, '1.2.3-rc1', '1.2.3'),
+])
+def test_refuses_a_release_dist_suffix_the_build_is_not(repository, tmp_path, modified, tag, suffix):
+    if tag:
+        git(repository, 'tag', tag)
+    if modified:
+        (repository / 'tracked.txt').write_text('two\n')
+
+    result, _ = generate(repository, tmp_path, DIST_SUFFIX=suffix)
+
+    assert result.returncode != 0
+    assert 'names a release' in ' '.join(result.stderr.split())
 
 
 def test_takes_the_highest_of_two_version_tags_on_head(repository, tmp_path):

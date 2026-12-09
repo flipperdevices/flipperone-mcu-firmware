@@ -8,6 +8,8 @@
 #
 # Version: a clean tree with a tag X.Y.Z or X.Y.Z-rcN on HEAD is that tag; anything
 # else is <branch>-<commit count>-g<commit>[-dirty]. DIST_SUFFIX replaces the string.
+# A tag that only looks like a version (N.N.N...) fails the build, and so does a
+# version-like DIST_SUFFIX that is not the version of the tag on HEAD.
 # The version item packs MAJOR<<8|MINOR and PATCH<<8|STAGE, STAGE being N for -rcN and
 # 0xFF for a release, so the bootrom orders them as semver does; untagged builds are 0/0.
 
@@ -66,6 +68,7 @@ else()
 endif()
 
 # The highest version tag on HEAD, should there be more than one.
+set(_version_like "^[0-9]+\\.[0-9]+\\.[0-9]+")
 set(_release_tag "")
 set(_best -1)
 _git(_tags tag --points-at HEAD)
@@ -88,6 +91,8 @@ foreach(_candidate IN LISTS _tags)
             set(_rc "${_candidate_rc}")
             set(_stage ${_candidate_stage})
         endif()
+    elseif(_candidate MATCHES "${_version_like}")
+        message(FATAL_ERROR "version_inc.cmake: tag ${_candidate} on HEAD is not X.Y.Z or X.Y.Z-rcN")
     endif()
 endforeach()
 
@@ -97,12 +102,14 @@ if(NOT "${_release_tag}" STREQUAL "" AND NOT BUILD_DIRTY)
         message(FATAL_ERROR "version_inc.cmake: tag ${_release_tag} does not fit the version item "
             "(major, minor, patch 0-255, rc 1-254, not 0.0.x)")
     endif()
+    set(_tagged_version "${_release_tag}")
     set(_version "${_release_tag}")
     math(EXPR IMAGE_VERSION_MAJOR "(${_major} << 8) | ${_minor}" OUTPUT_FORMAT HEXADECIMAL)
     math(EXPR IMAGE_VERSION_MINOR "(${_patch} << 8) | ${_stage}" OUTPUT_FORMAT HEXADECIMAL)
     # A release build is known by its tag, not by the detached HEAD a tag build checks out.
     set(_branch "${_release_tag}")
 else()
+    set(_tagged_version "")
     set(_version "")
     set(IMAGE_VERSION_MAJOR 0)
     set(IMAGE_VERSION_MINOR 0)
@@ -125,6 +132,11 @@ if("${_version}" STREQUAL "")
     endif()
 endif()
 _pick(VERSION DIST_SUFFIX "${_version}" "unknown")
+# A release name on an untagged image: the bootrom would rank it below that release.
+if("$ENV{DIST_SUFFIX}" MATCHES "${_version_like}" AND NOT "$ENV{DIST_SUFFIX}" STREQUAL "${_tagged_version}")
+    message(FATAL_ERROR "version_inc.cmake: DIST_SUFFIX $ENV{DIST_SUFFIX} names a release, but the build "
+        "is not that tag (no such tag on HEAD, or a modified tree)")
+endif()
 
 _git(_origin remote get-url origin)
 # The URL as cloned, with or without the .git suffix.
