@@ -1,0 +1,57 @@
+name: Agent tools tests
+
+# Unit tests for scripts/flipperone, scripts/agent_tools, the get_port.py shim and the
+# flat CI helpers (scripts/mcu_artifacts.py, scripts/system_smoke.py, scripts/release_tag_check.py, ...): no hardware, no
+# firmware build, fake ports.
+# Installs scripts/requirements-test.txt: the build's pinned packages
+# (assets/python/requirements.txt) plus pytest.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/agent-tools-tests.yml'
+      - 'assets/python/requirements.txt'
+      - 'scripts/requirements-test.txt'
+      - 'scripts/agent_tools/**'
+      - 'scripts/flipperone/**'
+      - 'scripts/tests/**'
+      - 'scripts/mcu_artifacts.py'
+      - 'scripts/system_smoke.py'
+      - 'scripts/get_port.py'
+      - 'scripts/release_tag_check.py'
+      - 'scripts/mcu_recovery_image.py'
+      - 'scripts/get_env.py'
+      - 'scripts/cmake/version_inc.cmake'
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/agent-tools-tests.yml'
+      - 'assets/python/requirements.txt'
+      - 'scripts/requirements-test.txt'
+      - 'scripts/agent_tools/**'
+      - 'scripts/flipperone/**'
+      - 'scripts/tests/**'
+      - 'scripts/mcu_artifacts.py'
+      - 'scripts/system_smoke.py'
+      - 'scripts/get_port.py'
+      - 'scripts/release_tag_check.py'
+      - 'scripts/mcu_recovery_image.py'
+      - 'scripts/get_env.py'
+      - 'scripts/cmake/version_inc.cmake'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install the pinned Python environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -r scripts/requirements-test.txt
+
+      - name: Run the tests
+        run: .venv/bin/python -m pytest scripts/flipperone/tests scripts/agent_tools/tests scripts/tests -q

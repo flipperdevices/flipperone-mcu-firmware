@@ -735,17 +735,11 @@ _Static_assert(
 
 /*14.2.41 MACSubcmd() 0x0070 ManufacturerInfo*/
 typedef struct {
-    union {
-        struct {
-            char manufacturer_info[32]; //Outputs 32 bytes of ManufacturerInfo on MACData()
-    } FURI_PACKED;
-        uint8_t data[32];
-    };
-} FURI_PACKED Bq28z620MacSubcmdManufacturerInfoRegBits;
+    uint8_t data[32];
+} Bq28z620MacSubcmdManufacturerInfoRegBits;
 _Static_assert(
     sizeof(Bq28z620MacSubcmdManufacturerInfoRegBits) == 32,
-    "Size check for 'Bq28z620MacSubcmdManufacturerInfoRegBits' failed."
-);
+    "Size check for 'Bq28z620MacSubcmdManufacturerInfoRegBits' failed.");
 
 /*14.2.42 MACSubcmd() 0x0071 DAStatus1*/
 typedef struct {

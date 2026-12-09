@@ -29,11 +29,8 @@ void cli_main_motd(void* context) {
     const Version* firmware_version = version_get();
     if(firmware_version) {
         printf(
-            "Firmware version: %s %s (%s%s built on %s)\r\n",
-            version_get_gitbranch(firmware_version),
+            "Firmware version: %s (built on %s)\r\n",
             version_get_version(firmware_version),
-            version_get_githash(firmware_version),
-            version_get_dirty_flag(firmware_version) ? "-dirty" : "",
             version_get_builddate(firmware_version));
     }
 }

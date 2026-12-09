@@ -27,7 +27,6 @@ When reviewing a pull request:
 
 **Safety**
 - Memory: leaks, use-after-free, buffer overflows, missing `free`/`close` on all exit paths.
-- The system allocator (`malloc`) never returns `NULL` — on allocation failure it crashes the system. Do not flag missing `NULL` checks after `malloc`/`calloc`/`realloc` as issues, and treat code that adds such checks as dead/misleading.
 - Resources: file handles, mutexes, record handles always released on all paths?
 - Input validation: external data (network, files, user input) validated before use?
 - Error handling: all error returns checked? Partial success states handled correctly?
@@ -47,3 +46,21 @@ When reviewing a pull request:
 - Do not invent issues. If unsure, phrase as a question rather than a finding.
 - Be specific: quote or paraphrase the exact code rather than describing it vaguely.
 - Leave a top-level summary comment stating the overall verdict and any cross-cutting observations.
+
+## Review Environment
+
+- The review runtime has the full source tree with submodules populated. Read surrounding code, headers and sibling modules before commenting.
+- There is no compiler toolchain, no SDK, no build and no device attached. The build workflow compiles every target in its matrix; the on-device tests run in `flipperdevices/flipperone-system-testing`, dispatched by `mcu-system-smoke.yml` for the single board named by `vars.FONE_MCU_SYSTEM_TARGET`; the memory report covers a single board. Which board each of them covers changes over time, so do not assert coverage from memory.
+- Never state that a change compiles, links, lints cleanly or passes tests. If that matters for the finding, say which CI check to look at instead.
+- Do not try to install toolchains, fetch the SDK or run builds. Report code-level findings only.
+
+## Repository References
+
+- `docs/Architecture.md` - the source layout; `docs/Building.md` and `docs/Testing.md` - build and test commands. Trust them over any path quoted elsewhere.
+- `AGENTS.md` - orientation and rules for AI agents.
+- `docs/Targets.md` - board descriptor API, inheritance, and the rules for that directory.
+- `docs/README.md` - index of the developer documentation (building, flashing, debugging, testing).
+- `CONTRIBUTING.md` - contribution process and the AI-assisted development policy.
+- `.clang-format` - formatting rules; do not restate them in a review.
+- `.github/instructions/*.instructions.md` - path-scoped rules that refine this file for a given area of the tree.
+

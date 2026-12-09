@@ -1,10 +1,6 @@
 [submodule "lib/freertos/FreeRTOS-Kernel"]
 	path = lib/freertos/FreeRTOS-Kernel
 	url = https://github.com/raspberrypi/FreeRTOS-Kernel.git
-[submodule "lib/mlib/mlib"]
-	path = lib/mlib/mlib
-	url = https://github.com/P-p-H-d/mlib.git
-	branch = master
 [submodule "lib/pico-kvstore"]
 	path = lib/pico-kvstore
 	url = https://github.com/oyama/pico-kvstore.git
@@ -14,3 +10,12 @@
 [submodule "lib/corelibs"]
 	path = lib/corelibs
 	url = https://github.com/flipperdevices/fbtng-corelibs.git
+[submodule "lib/nanopb"]
+	path = lib/nanopb
+	url = https://github.com/nanopb/nanopb.git
+[submodule "assets/proto"]
+	path = assets/proto
+	url = https://github.com/flipperdevices/flipperone-mcu-protobuf.git
+[submodule "lib/micro-ecc"]
+	path = lib/micro-ecc
+	url = https://github.com/kmackay/micro-ecc.git

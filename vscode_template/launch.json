@@ -2,30 +2,29 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Pico Debug",
-            "cwd": "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-            "executable": "${command:raspberry-pi-pico.launchTargetPath}",
+            "name": "Debug",
+            "cwd": "${workspaceFolder}/.toolchain/tools/openocd/scripts",
+            "executable": "${workspaceFolder}/build/current/flipperone-mcu-firmware.elf",
             "request": "launch",
+            "preLaunchTask": "Build",
             "type": "cortex-debug",
             "servertype": "openocd",
-            "serverpath": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
-            "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
-            "device": "${command:raspberry-pi-pico.getChipUppercase}",
+            "serverpath": "${workspaceFolder}/.toolchain/tools/openocd/openocd",
+            "armToolchainPath": "${workspaceFolder}/.toolchain/tools/arm-none-eabi-gcc/bin",
+            "device": "RP2350",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "target/${command:raspberry-pi-pico.getTarget}.cfg"
+                "${workspaceFolder}/debug/flipperone-mcu.cfg"
             ],
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.2.0/src/${command:raspberry-pi-pico.getChip}/hardware_regs/${command:raspberry-pi-pico.getChipUppercase}.svd",
+            "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "runToEntryPoint": "main",
-            // Fix for no_flash binaries, where monitor reset halt doesn't do what is expected
-            // Also works fine for flash binaries
-            "overrideLaunchCommands": [
-                "monitor reset halt",
-                "load \"${command:raspberry-pi-pico.launchTargetPath}\""
+            "preLaunchCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
             ],
-            "openOCDLaunchCommands": [
-                "adapter speed 5000"
-            ],
+            // Slot A, booted once as an update so the try-before-you-buy image accepts itself
+            "overrideLaunchCommands": ["monitor f1_program {${workspaceFolder}/build/current/flipperone-mcu-firmware.elf}"],
             "rttConfig": {
                 "enabled": true,
                 "address": "auto",
@@ -40,25 +39,27 @@
                         "type": "console"
                     }
                 ]
-            },
+            }
         },
         {
-            "name": "Pico Debug Attach",
-            "cwd": "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-            "executable": "${command:raspberry-pi-pico.launchTargetPath}",
+            "name": "Debug Attach",
+            "cwd": "${workspaceFolder}/.toolchain/tools/openocd/scripts",
+            "executable": "${workspaceFolder}/build/current/flipperone-mcu-firmware.elf",
             "request": "attach",
             "type": "cortex-debug",
             "servertype": "openocd",
-            "serverpath": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
-            "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
-            "device": "${command:raspberry-pi-pico.getChipUppercase}",
+            "serverpath": "${workspaceFolder}/.toolchain/tools/openocd/openocd",
+            "armToolchainPath": "${workspaceFolder}/.toolchain/tools/arm-none-eabi-gcc/bin",
+            "device": "RP2350",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "target/${command:raspberry-pi-pico.getTarget}.cfg"
+                "${workspaceFolder}/debug/flipperone-mcu.cfg"
             ],
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.2.0/src/${command:raspberry-pi-pico.getChip}/hardware_regs/${command:raspberry-pi-pico.getChipUppercase}.svd",
-            "openOCDLaunchCommands": [
-                "adapter speed 5000"
+            "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
+            "preAttachCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
             ],
             "rttConfig": {
                 "enabled": true,
@@ -74,34 +75,33 @@
                         "type": "console"
                     }
                 ]
-            },
+            }
         },
         {
-            "name": "Pico Debug (FreeRTOS)",
-            "cwd": "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-            "executable": "${command:raspberry-pi-pico.launchTargetPath}",
+            "name": "Debug (FreeRTOS)",
+            "cwd": "${workspaceFolder}/.toolchain/tools/openocd/scripts",
+            "executable": "${workspaceFolder}/build/current/flipperone-mcu-firmware.elf",
             "request": "launch",
+            "preLaunchTask": "Build",
             "type": "cortex-debug",
             "servertype": "openocd",
-            "serverpath": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
-            "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
-            "device": "${command:raspberry-pi-pico.getChipUppercase}",
+            "serverpath": "${workspaceFolder}/.toolchain/tools/openocd/openocd",
+            "armToolchainPath": "${workspaceFolder}/.toolchain/tools/arm-none-eabi-gcc/bin",
+            "device": "RP2350",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "target/${command:raspberry-pi-pico.getTarget}.cfg"
+                "${workspaceFolder}/debug/flipperone-mcu.cfg"
             ],
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.2.0/src/${command:raspberry-pi-pico.getChip}/hardware_regs/${command:raspberry-pi-pico.getChipUppercase}.svd",
+            "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "rtos": "FreeRTOS",
+            "preLaunchCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
+            ],
             "runToEntryPoint": "main",
-            // Fix for no_flash binaries, where monitor reset halt doesn't do what is expected
-            // Also works fine for flash binaries
-            "overrideLaunchCommands": [
-                "monitor reset halt",
-                "load \"${command:raspberry-pi-pico.launchTargetPath}\""
-            ],
-            "openOCDLaunchCommands": [
-                "adapter speed 5000"
-            ],
+            // Slot A, booted once as an update so the try-before-you-buy image accepts itself
+            "overrideLaunchCommands": ["monitor f1_program {${workspaceFolder}/build/current/flipperone-mcu-firmware.elf}"],
             "rttConfig": {
                 "enabled": true,
                 "address": "auto",
@@ -116,26 +116,28 @@
                         "type": "console"
                     }
                 ]
-            },
+            }
         },
         {
-            "name": "Pico Debug Attach (FreeRTOS)",
-            "cwd": "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-            "executable": "${command:raspberry-pi-pico.launchTargetPath}",
+            "name": "Debug Attach (FreeRTOS)",
+            "cwd": "${workspaceFolder}/.toolchain/tools/openocd/scripts",
+            "executable": "${workspaceFolder}/build/current/flipperone-mcu-firmware.elf",
             "request": "attach",
             "type": "cortex-debug",
             "servertype": "openocd",
-            "serverpath": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
-            "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
-            "device": "${command:raspberry-pi-pico.getChipUppercase}",
+            "serverpath": "${workspaceFolder}/.toolchain/tools/openocd/openocd",
+            "armToolchainPath": "${workspaceFolder}/.toolchain/tools/arm-none-eabi-gcc/bin",
+            "device": "RP2350",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "target/${command:raspberry-pi-pico.getTarget}.cfg"
+                "${workspaceFolder}/debug/flipperone-mcu.cfg"
             ],
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.2.0/src/${command:raspberry-pi-pico.getChip}/hardware_regs/${command:raspberry-pi-pico.getChipUppercase}.svd",
+            "svdFile": "${workspaceFolder}/.toolchain/pico-sdk/src/rp2350/hardware_regs/RP2350.svd",
             "rtos": "FreeRTOS",
-            "openOCDLaunchCommands": [
-                "adapter speed 5000"
+            "preAttachCommands": [
+                "set substitute-path /src ${workspaceFolder}",
+                "set substitute-path /build ${workspaceFolder}/build/current",
+                "set substitute-path /sdk ${workspaceFolder}/.toolchain/pico-sdk"
             ],
             "rttConfig": {
                 "enabled": true,
@@ -151,7 +153,7 @@
                         "type": "console"
                     }
                 ]
-            },
-        },
+            }
+        }
     ]
 }

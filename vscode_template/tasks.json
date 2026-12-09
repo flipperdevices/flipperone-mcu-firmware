@@ -2,59 +2,88 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Compile Project",
-            "type": "process",
-            "isBuildCommand": true,
-            "command": "${userHome}/.pico-sdk/ninja/v1.12.1/ninja",
-            "args": [
-                "-C",
-                "${workspaceFolder}/build"
-            ],
-            "windows": {
-                "command": "${env:USERPROFILE}/.pico-sdk/ninja/v1.12.1/ninja.exe"
-            },
+            "label": "Build",
+            "detail": "Build the preset selected in CMake Tools",
+            "type": "cmake",
+            "command": "build",
+            "group": "build",
             "problemMatcher": []
         },
         {
-            "label": "Run Project",
+            "label": "Build f2",
+            "detail": "Configure and build the f2-release preset",
             "type": "process",
-            "command": "${env:HOME}/.pico-sdk/picotool/2.2.0-a4/picotool/picotool",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
+            "args": ["--workflow", "--preset", "f2-release"],
             "group": "build",
-            "dependsOn": "Compile Project",
-            "args": [
-                "load",
-                "${command:raspberry-pi-pico.launchTargetPath}",
-                "-fx"
-            ],
-            "presentation": {
-                "reveal": "always",
-                "panel": "dedicated"
-            },
-            "problemMatcher": [],
-            "windows": {
-                "command": "${env:USERPROFILE}/.pico-sdk/picotool/2.2.0-a4/picotool/picotool.exe"
-            }
+            "problemMatcher": []
+        },
+        {
+            "label": "Build f2 debug",
+            "detail": "Configure and build the f2-debug preset",
+            "type": "process",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
+            "args": ["--workflow", "--preset", "f2-debug"],
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "Build f1",
+            "detail": "Configure and build the f1-release preset",
+            "type": "process",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
+            "args": ["--workflow", "--preset", "f1-release"],
+            "group": "build",
+            "problemMatcher": []
+        },
+        {
+            "label": "Build f1 debug",
+            "detail": "Configure and build the f1-debug preset",
+            "type": "process",
+            "command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/cmake/bin/cmake.exe"},
+            "args": ["--workflow", "--preset", "f1-debug"],
+            "group": "build",
+            "problemMatcher": []
         },
         {
             "label": "Flash",
+            "detail": "Build, then write the partition table and slot A over SWD and start the firmware",
             "type": "process",
-            "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd.exe",
+            "command": "${workspaceFolder}/.toolchain/tools/python/bin/python3",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/python/python.exe"},
+            "args": ["${workspaceFolder}/scripts/flash.py", "--build-dir", "${workspaceFolder}/build/current"],
             "group": "build",
-            "dependsOn": "Compile Project",
-            "args": [
-                "-s",
-                "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-                "-f",
-                "interface/cmsis-dap.cfg",
-                "-f",
-                "target/${command:raspberry-pi-pico.getTarget}.cfg",
-                "-c",
-                "adapter speed 5000; program \"${command:raspberry-pi-pico.launchTargetPath}\" verify reset exit"
-            ],
-            "problemMatcher": [],
-            "windows": {
-                "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe"
-            }
+            "dependsOn": "Build",
+            "presentation": {"reveal": "always", "panel": "dedicated"},
+            "problemMatcher": []
+        },
+        {
+            "label": "Flash over USB (BOOTSEL)",
+            "detail": "Build, then load the firmware with picotool into an MCU in BOOTSEL mode and start it",
+            "type": "process",
+            "command": "${workspaceFolder}/.toolchain/tools/picotool/picotool",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/picotool/picotool.exe"},
+            "args": ["load", "${workspaceFolder}/build/current/flipperone-mcu-firmware.elf", "-fx"],
+            "group": "build",
+            "dependsOn": "Build",
+            "presentation": {"reveal": "always", "panel": "dedicated"},
+            "problemMatcher": []
+        },
+        {
+            "label": "Write partition table over USB (BOOTSEL)",
+            "detail": "Build, then load the partition table with picotool into an MCU in BOOTSEL mode",
+            "type": "process",
+            "command": "${workspaceFolder}/.toolchain/tools/picotool/picotool",
+            "windows": {"command": "${workspaceFolder}/.toolchain/tools/picotool/picotool.exe"},
+            "args": ["load", "${workspaceFolder}/build/current/partition_table.uf2", "-fvx"],
+            "group": "build",
+            "dependsOn": "Build",
+            "presentation": {"reveal": "always", "panel": "dedicated"},
+            "problemMatcher": []
         }
     ]
 }

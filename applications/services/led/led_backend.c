@@ -1,52 +1,71 @@
 #include "led.h"
+#include "led_patterns_i.h"
 
 #include <furi_bsp.h>
 #include <furi_hal_nvm.h>
-#include <furi_hal_resources.h>
-#include <furi_hal_pwm.h>
 #include <api_lock.h>
-#include <drivers/ws2812/ws2812.h>
 #include <settings/settings.h>
 #include <input/input.h>
 #include <input_touch/input_touch.h>
 
 #define TAG "Led"
 
-#define LED_LINE_1_LEDS_COUNT (4U)
-#define LED_LINE_2_LEDS_COUNT (7U)
-#define LED_LINE_3_LEDS_COUNT (6U)
-#define LED_TOTAL_LEDS_COUNT  (LED_LINE_1_LEDS_COUNT + LED_LINE_2_LEDS_COUNT + LED_LINE_3_LEDS_COUNT)
-
-#define LED_MAX_MESSAGES            (8U)
-#define LED_WAIT_POWER_ON_WS2812_MS (5U)
-#define LED_LINE1_INDEX             (0U)
-#define LED_LINE2_INDEX             (1U)
-#define LED_LINE3_INDEX             (2U)
-#define LED_LINES_COUNT             (3U)
-
+#define LED_MAX_MESSAGES              (8U)
 #define LED_RGB_BRIGHTNESS_MULTIPLIER (0.5f)
-
-#define LED_BACKLIGHT_PWM_RESOLUTION 8 // 8-bit PWM for backlight
-#define LED_BACKLIGHT_PWM_FREQ_HZ    40000 // 40kHz PWM for backlight
 
 #define LED_BACKLIGHT_TIME_DEFAULT (10 * 1000)
 #define LED_BACKLIGHT_TIME_MAX     ((UINT16_MAX) * 100) // I2C: 16-bit register with 100ms resolution
 
+static const FuriBspLedType leds_in_link_group[] = {
+    FuriBspLedTypeNet,
+    FuriBspLedTypeWiFi,
+    FuriBspLedTypeEth2,
+    FuriBspLedTypeEth1,
+};
+
+static const FuriBspLedType leds_in_power_group[] = {
+    FuriBspLedTypePower,
+};
+
+static const FuriBspLedType leds_in_wattmeter_group[] = {
+    FuriBspLedTypeBatteryOutline,
+    FuriBspLedTypeBatteryWatt1,
+    FuriBspLedTypeBatteryWatt2,
+    FuriBspLedTypeBatteryWatt3,
+    FuriBspLedTypeBatteryWatt4,
+    FuriBspLedTypeUsbCharging,
+    FuriBspLedTypeUsbWatt1,
+    FuriBspLedTypeUsbWatt2,
+    FuriBspLedTypeUsbWatt3,
+    FuriBspLedTypeUsbWatt4,
+    FuriBspLedTypeBatteryCenter,
+};
+
+#define LED_WITH_PATTERN_COUNT (COUNT_OF(leds_in_link_group))
+
 typedef struct {
-    uint32_t line[LED_TOTAL_LEDS_COUNT];
+    Led* instance; // owning service, the timer callback context
+    FuriBspLedType type;
+    FuriEventLoopTimer* timer;
+    LedPattern pattern;
+    uint8_t phase;
+    LedColor active_color; // last color produced by the preset
+} LedPatternState;
+
+typedef struct {
     LedColor colors[LED_TOTAL_LEDS_COUNT];
-    StatusLedPower mask_power;
+    LedPatternState patterns[LED_TOTAL_LEDS_COUNT];
     FuriState* brightness[LedGroupMax];
     FuriState* backlight_time;
     bool backlight_always_on;
+    uint8_t backlight_applied_brightness;
 } LedState;
 
 struct Led {
     FuriEventLoop* event_loop;
     FuriMessageQueue* message_queue;
     FuriEventLoopTimer* backlight_timer;
-    Ws2812* ws2812;
-    FuriHalPwm* backlight_pwm;
+    FuriBspLed* bsp_led;
     LedState led_state;
 };
 
@@ -54,16 +73,11 @@ typedef enum {
     LedMessageTypeSetColorSingle,
     LedMessageTypeSetColorBatch,
     LedMessageTypeSetBrightness,
+    LedMessageTypeSetPattern,
     LedMessageTypeSetBacklightTime,
     LedMessageTypeBacklightControl,
     LedMessageTypeBacklightInputToggle,
 } LedMessageType;
-
-typedef enum {
-    LedUpdateLine1 = (1 << 0U),
-    LedUpdateLine2 = (1 << 1U),
-    LedUpdateLine3 = (1 << 2U),
-} LedUpdateLine;
 
 typedef struct {
     LedMessageType type;
@@ -71,7 +85,7 @@ typedef struct {
     bool* result;
     union {
         struct {
-            LedType type;
+            FuriBspLedType type;
             LedColor color;
         } set_color_single;
 
@@ -83,6 +97,11 @@ typedef struct {
             LedGroup group;
             uint8_t brightness;
         } set_brightness;
+
+        struct {
+            FuriBspLedType type;
+            LedPattern pattern;
+        } set_pattern;
 
         struct {
             uint32_t timeout_ms;
@@ -104,161 +123,25 @@ static const struct {
     [LedGroupLink] = {SETTINGS_LED_GROUP_LINK, 255},
     [LedGroupPower] = {SETTINGS_LED_GROUP_POWER, 255},
     [LedGroupWattmeter] = {SETTINGS_LED_GROUP_WATTMETER, 255},
-    [LedGroupDisplayBacklight] = {SETTINGS_LED_BACKLIGHT, 51}, // 20%
+    [LedGroupDisplayBacklight] = {SETTINGS_LED_BACKLIGHT, 26}, // 10%
 };
 
-static void led_backlight_brightness_transition(Led* instance, uint8_t new_value) {
-    // TODO: smooth transition using DMA + PWM
-
-    if(new_value == 0) {
-        if(instance->backlight_pwm) {
-            furi_hal_pwm_set_duty_cycle(instance->backlight_pwm, 0);
-            furi_hal_pwm_deinit(instance->backlight_pwm);
-            instance->backlight_pwm = NULL;
-        }
-    } else {
-        uint32_t max_value = (1 << LED_BACKLIGHT_PWM_RESOLUTION) - 1;
-        uint32_t duty_cycle = (new_value * max_value) / 255;
-        if(!instance->backlight_pwm) {
-            // To enable the device, the CTRL signal must be high for 500 µs.
-            // The PWM signal can then be applied with a pulse width (tp)
-            // greater or smaller than tON. To force the device into shutdown mode,
-            // the CTRL signal must be low for at least 32 ms.
-            // Requiring the CTRL pin to be low for 32 mS before the device enters
-            // shutdown allows for PWM dimming frequencies as low as 100 Hz.
-            // The device is enabled again when a CTRL signal is high for a period of 500 µs minimum.
-            // TODO: rework for new HW revision
-            instance->backlight_pwm = furi_hal_pwm_init(&gpio_display_ctrl, LED_BACKLIGHT_PWM_RESOLUTION, LED_BACKLIGHT_PWM_FREQ_HZ, false);
-            furi_hal_pwm_set_duty_cycle(instance->backlight_pwm, 140);
-            furi_delay_us(2400);
-        }
-        furi_hal_pwm_set_duty_cycle(instance->backlight_pwm, duty_cycle);
-    }
-}
-
-static bool led_line_is_wanna_power(uint32_t* line_buffer, size_t led_count) {
-    furi_assert(line_buffer);
-    bool need_power = false;
-    for(size_t i = 0; i < led_count; i++) {
-        if(line_buffer[i] != 0) {
-            need_power = true;
-            break;
-        }
-    }
-    return need_power;
-}
-
-static FURI_ALWAYS_INLINE bool led_start_off_timer(Led* instance, bool check_line, StatusLedPower line_power) {
-    furi_assert(instance);
-    if(check_line != (instance->led_state.mask_power & line_power)) {
-        if(check_line) {
-            instance->led_state.mask_power |= line_power;
-            furi_bsp_expander_control_led_power(instance->led_state.mask_power);
-            furi_delay_ms(LED_WAIT_POWER_ON_WS2812_MS);
-        } else {
-            instance->led_state.mask_power &= ~line_power;
-            furi_bsp_expander_control_led_power(instance->led_state.mask_power);
-        }
-    }
-    return instance->led_state.mask_power & line_power;
-}
-
-static uint32_t* led_get_line_1(Led* instance) {
-    return instance->led_state.line;
-}
-
-static uint32_t* led_get_line_2(Led* instance) {
-    return instance->led_state.line + LED_LINE_1_LEDS_COUNT;
-}
-
-static uint32_t* led_get_line_3(Led* instance) {
-    return instance->led_state.line + LED_LINE_1_LEDS_COUNT + LED_LINE_2_LEDS_COUNT;
-}
-
-static void led_update_lines(Led* instance, LedUpdateLine update_line) {
-    furi_assert(instance);
-    if(update_line & LedUpdateLine1) {
-        if(led_start_off_timer(instance, led_line_is_wanna_power(led_get_line_1(instance), LED_LINE_1_LEDS_COUNT), StatusLedPowerLine1)) {
-            ws2812_write_buffer_dma(instance->ws2812, LED_LINE1_INDEX, led_get_line_1(instance), LED_LINE_1_LEDS_COUNT);
-        }
-    }
-    if(update_line & LedUpdateLine2) {
-        if(led_start_off_timer(instance, led_line_is_wanna_power(led_get_line_2(instance), LED_LINE_2_LEDS_COUNT), StatusLedPowerLine2)) {
-            ws2812_write_buffer_dma(instance->ws2812, LED_LINE2_INDEX, led_get_line_2(instance), LED_LINE_2_LEDS_COUNT);
-        }
-    }
-    if(update_line & LedUpdateLine3) {
-        if(led_start_off_timer(instance, led_line_is_wanna_power(led_get_line_3(instance), LED_LINE_3_LEDS_COUNT), StatusLedPowerLine3)) {
-            ws2812_write_buffer_dma(instance->ws2812, LED_LINE3_INDEX, led_get_line_3(instance), LED_LINE_3_LEDS_COUNT);
-        }
-    }
-}
-
-static LedUpdateLine led_get_update_line_by_type(LedType type) {
+static LedGroup led_get_led_group_by_led_type(FuriBspLedType type) {
     switch(type) {
-    // Line 1
-    case LedTypeLine1Off:
-    case LedTypeNet ... LedTypeEth1:
-        return LedUpdateLine1;
-
-    // Line 2
-    case LedTypeLine2Off:
-    case LedTypePower ... LedTypeBatteryWatt4:
-        return LedUpdateLine2;
-
-    // Line 3
-    case LedTypeLine3Off:
-    case LedTypeUsbCharging ... LedTypeBatteryCenter:
-        return LedUpdateLine3;
-
-    // All lines
-    case LedTypeLineAllOff:
-        return LedUpdateLine1 | LedUpdateLine2 | LedUpdateLine3;
-    default:
-        return 0;
-    }
-}
-
-static LedGroup led_get_led_group_by_led_type(LedType type) {
-    switch(type) {
-    case LedTypeNet ... LedTypeEth1:
+    case FuriBspLedTypeNet ... FuriBspLedTypeEth1:
         return LedGroupLink;
-    case LedTypePower:
+    case FuriBspLedTypePower:
         return LedGroupPower;
-    case LedTypeBatteryOutline ... LedTypeBatteryCenter:
+    case FuriBspLedTypeBatteryOutline ... FuriBspLedTypeBatteryCenter:
+    case FuriBspLedTypeBatteryOutline1:
+    case FuriBspLedTypeBatteryOutline2:
         return LedGroupWattmeter;
     default:
-        furi_crash("LedType");
+        furi_crash("FuriBspLedType");
     }
 }
 
-static const LedType leds_in_link_group[] = {
-    LedTypeNet,
-    LedTypeWiFi,
-    LedTypeEth2,
-    LedTypeEth1,
-};
-
-static const LedType leds_in_power_group[] = {
-    LedTypePower,
-};
-
-static const LedType leds_in_wattmeter_group[] = {
-    LedTypeBatteryOutline,
-    LedTypeBatteryOutline + 1, // second led of the outline
-    LedTypeBatteryWatt1,
-    LedTypeBatteryWatt2,
-    LedTypeBatteryWatt3,
-    LedTypeBatteryWatt4,
-    LedTypeUsbCharging,
-    LedTypeUsbWatt1,
-    LedTypeUsbWatt2,
-    LedTypeUsbWatt3,
-    LedTypeUsbWatt4,
-    LedTypeBatteryCenter,
-};
-
-static const LedType* leds_group[LedGroupMax] = {
+static const FuriBspLedType* leds_group[LedGroupMax] = {
     [LedGroupLink] = leds_in_link_group,
     [LedGroupPower] = leds_in_power_group,
     [LedGroupWattmeter] = leds_in_wattmeter_group,
@@ -272,15 +155,84 @@ static const size_t leds_in_group_count[LedGroupMax] = {
     [LedGroupDisplayBacklight] = 0,
 };
 
-static void led_set_color(Led* instance, LedType type, LedColor color, uint8_t brightness) {
-    instance->led_state.colors[type] = color;
+static void led_store_color(Led* instance, FuriBspLedType type, LedColor color) {
+    const uint8_t first_index = furi_bsp_led_get_physical_index(type);
+    const uint8_t leds_count = furi_bsp_led_get_leds_count(type);
+    for(uint8_t i = 0; i < leds_count; i++) {
+        instance->led_state.colors[first_index + i] = color;
+    }
+}
 
+static void led_output_color(Led* instance, FuriBspLedType type, LedColor color, uint8_t brightness) {
     LedColor adjusted_color = {
         ((float)color.r * brightness) / 255.0f * LED_RGB_BRIGHTNESS_MULTIPLIER,
         ((float)color.g * brightness) / 255.0f * LED_RGB_BRIGHTNESS_MULTIPLIER,
         ((float)color.b * brightness) / 255.0f * LED_RGB_BRIGHTNESS_MULTIPLIER,
     };
-    instance->led_state.line[type] = ws2812_urgb_u32(adjusted_color.r, adjusted_color.g, adjusted_color.b);
+    furi_bsp_led_set(instance->bsp_led, type, adjusted_color.r, adjusted_color.g, adjusted_color.b);
+}
+
+// Outputs what the LED should show right now: the stored color for the static
+// pattern, the last preset step otherwise.
+static void led_render(Led* instance, FuriBspLedType type) {
+    const uint8_t index = furi_bsp_led_get_physical_index(type);
+    const LedPatternState* pattern_state = &instance->led_state.patterns[index];
+
+    uint8_t brightness;
+    furi_state_get(instance->led_state.brightness[led_get_led_group_by_led_type(type)], &brightness);
+
+    const LedColor color = (pattern_state->pattern == LedPatternStaticColor) ? instance->led_state.colors[index] : pattern_state->active_color;
+    led_output_color(instance, type, color, brightness);
+}
+
+// One preset step, then a redraw with the current brightness.
+static void led_pattern_step(Led* instance, FuriBspLedType type) {
+    const uint8_t index = furi_bsp_led_get_physical_index(type);
+    LedPatternState* pattern_state = &instance->led_state.patterns[index];
+
+    furi_check(pattern_state->pattern < LedPatternMax);
+
+    pattern_state->active_color = led_pattern_presets[pattern_state->pattern].callback(instance->led_state.colors[index], &pattern_state->phase);
+    led_render(instance, type);
+}
+
+static void led_pattern_timer_callback(void* context) {
+    furi_assert(context);
+    LedPatternState* pattern_state = context;
+
+    led_pattern_step(pattern_state->instance, pattern_state->type);
+    furi_bsp_led_update(pattern_state->instance->bsp_led);
+}
+
+static void led_process_set_pattern(Led* instance, FuriBspLedType type, LedPattern pattern) {
+    const uint8_t index = furi_bsp_led_get_physical_index(type);
+    LedPatternState* pattern_state = &instance->led_state.patterns[index];
+
+    furi_check(pattern_state->timer); // patterns are only for the link LEDs
+
+    pattern_state->pattern = pattern;
+    pattern_state->phase = 0;
+
+    if(pattern == LedPatternStaticColor) {
+        furi_event_loop_timer_stop(pattern_state->timer);
+        led_render(instance, type);
+    } else {
+        led_pattern_step(instance, type);
+        furi_event_loop_timer_start(pattern_state->timer, led_pattern_presets[pattern].period_ms);
+    }
+
+    furi_bsp_led_update(instance->bsp_led);
+}
+
+// Stops every running pattern without touching the outputs, for "all off" batch.
+static void led_pattern_stop_all(Led* instance) {
+    for(size_t i = 0; i < LED_WITH_PATTERN_COUNT; i++) {
+        const uint8_t index = furi_bsp_led_get_physical_index(leds_in_link_group[i]);
+        LedPatternState* pattern_state = &instance->led_state.patterns[index];
+
+        furi_event_loop_timer_stop(pattern_state->timer);
+        pattern_state->pattern = LedPatternStaticColor;
+    }
 }
 
 static void led_backlight_enable(Led* instance, bool enable) {
@@ -288,11 +240,18 @@ static void led_backlight_enable(Led* instance, bool enable) {
     if(enable) {
         furi_state_get(instance->led_state.brightness[LedGroupDisplayBacklight], &brightness);
     }
-    led_backlight_brightness_transition(instance, brightness);
+    instance->led_state.backlight_applied_brightness = brightness;
+    furi_bsp_display_backlight_set_brightness(brightness);
 }
 
 static void led_backlight_ping(Led* instance) {
-    led_backlight_enable(instance, true);
+    uint8_t brightness = 0;
+    furi_state_get(instance->led_state.brightness[LedGroupDisplayBacklight], &brightness);
+    if(brightness != instance->led_state.backlight_applied_brightness) {
+        // enable only when the applied brightness actually changes
+        led_backlight_enable(instance, true);
+    }
+
     uint32_t backlight_time;
     furi_state_get(instance->led_state.backlight_time, &backlight_time);
     if((!instance->led_state.backlight_always_on) && (backlight_time > 0)) {
@@ -301,44 +260,24 @@ static void led_backlight_ping(Led* instance) {
 }
 
 static void led_process_set_color_batch(Led* instance, LedItem* items, size_t count) {
-    LedUpdateLine update_line = 0;
     for(size_t i = 0; i < count; i++) {
         switch(items[i].type) {
-        // regular leds
-        case LedTypeNet ... LedTypeBatteryCenter:
-            LedGroup group = led_get_led_group_by_led_type(items[i].type);
-
-            uint8_t brightness;
-            furi_state_get(instance->led_state.brightness[group], &brightness);
-
-            led_set_color(instance, items[i].type, items[i].color, brightness);
-            if(items[i].type == LedTypeBatteryOutline) {
-                // outline is 2 leds
-                led_set_color(instance, LedTypeBatteryOutline + 1, items[i].color, brightness);
-            }
-            break;
-        case LedTypeLine1Off:
-            //turn off line 1
-            memset(led_get_line_1(instance), 0x00, LED_LINE_1_LEDS_COUNT * sizeof(instance->led_state.line[0]));
-            break;
-        case LedTypeLine2Off:
-            //turn off line 2
-            memset(led_get_line_2(instance), 0x00, LED_LINE_2_LEDS_COUNT * sizeof(instance->led_state.line[0]));
-            break;
-        case LedTypeLine3Off:
-            //turn off line 3
-            memset(led_get_line_3(instance), 0x00, LED_LINE_3_LEDS_COUNT * sizeof(instance->led_state.line[0]));
-            break;
-        case LedTypeLineAllOff:
-            //turn off all lines
-            memset(instance->led_state.line, 0x00, sizeof(instance->led_state.line));
+        case FuriBspLedTypeNet ... FuriBspLedTypeBatteryCenter:
+        case FuriBspLedTypeBatteryOutline1:
+        case FuriBspLedTypeBatteryOutline2: {
+            led_store_color(instance, items[i].type, items[i].color);
+            led_render(instance, items[i].type);
             break;
         }
 
-        update_line |= led_get_update_line_by_type(items[i].type);
+        case FuriBspLedTypeAllOff:
+            // Turn off all lines
+            led_pattern_stop_all(instance);
+            furi_bsp_led_all_off(instance->bsp_led);
+            break;
+        }
     }
-
-    led_update_lines(instance, update_line);
+    furi_bsp_led_update(instance->bsp_led);
 }
 
 static void led_process_set_brightness(Led* instance, LedGroup group, uint8_t brightness, bool save_to_nvm) {
@@ -349,17 +288,14 @@ static void led_process_set_brightness(Led* instance, LedGroup group, uint8_t br
     if(group == LedGroupDisplayBacklight) {
         led_backlight_ping(instance);
     } else {
-        const LedType* group_leds = leds_group[group];
+        const FuriBspLedType* group_leds = leds_group[group];
         size_t group_leds_count = leds_in_group_count[group];
-        LedUpdateLine update_line = 0;
 
         for(size_t i = 0; i < group_leds_count; i++) {
-            LedType type = group_leds[i];
-            led_set_color(instance, type, instance->led_state.colors[type], brightness);
-            update_line |= led_get_update_line_by_type(type);
+            led_render(instance, group_leds[i]);
         }
 
-        led_update_lines(instance, update_line);
+        furi_bsp_led_update(instance->bsp_led);
     }
 
     if(save_to_nvm) {
@@ -378,7 +314,7 @@ static void led_message_queue_callback(FuriEventLoopObject* object, void* contex
     bool result = false;
 
     switch(msg.type) {
-    case LedMessageTypeSetColorSingle:
+    case LedMessageTypeSetColorSingle: {
         LedItem led_item = {
             .type = msg.set_color_single.type,
             .color = msg.set_color_single.color,
@@ -386,17 +322,25 @@ static void led_message_queue_callback(FuriEventLoopObject* object, void* contex
         led_process_set_color_batch(instance, &led_item, 1);
         result = true;
         break;
-    case LedMessageTypeSetColorBatch:
+    }
+    case LedMessageTypeSetColorBatch: {
         const LedItem* items = msg.set_color_batch.items->items;
         const size_t count = msg.set_color_batch.items->count;
         led_process_set_color_batch(instance, (LedItem*)items, count);
         result = true;
         break;
-    case LedMessageTypeSetBrightness:
+    }
+    case LedMessageTypeSetBrightness: {
         led_process_set_brightness(instance, msg.set_brightness.group, msg.set_brightness.brightness, true);
         result = true;
         break;
-    case LedMessageTypeSetBacklightTime:
+    }
+    case LedMessageTypeSetPattern: {
+        led_process_set_pattern(instance, msg.set_pattern.type, msg.set_pattern.pattern);
+        result = true;
+        break;
+    }
+    case LedMessageTypeSetBacklightTime: {
         uint32_t timeout = msg.set_backlight_time.timeout_ms;
         furi_state_set(instance->led_state.backlight_time, &timeout);
         furi_hal_nvm_set_uint32(SETTINGS_LED_BACKLIGHT_TIME, timeout);
@@ -407,7 +351,8 @@ static void led_message_queue_callback(FuriEventLoopObject* object, void* contex
         }
         result = true;
         break;
-    case LedMessageTypeBacklightControl:
+    }
+    case LedMessageTypeBacklightControl: {
         if(msg.backlight_time_control.flags & LedBacklightTimeFlagAlwaysOn) {
             instance->led_state.backlight_always_on = true;
             led_backlight_enable(instance, true);
@@ -422,10 +367,12 @@ static void led_message_queue_callback(FuriEventLoopObject* object, void* contex
         }
         result = true;
         break;
-    case LedMessageTypeBacklightInputToggle:
+    }
+    case LedMessageTypeBacklightInputToggle: {
         led_backlight_ping(instance);
         result = true;
         break;
+    }
 
     default:
         furi_crash("Invalid message type");
@@ -477,20 +424,32 @@ static void led_backlight_input_touch_callback(const void* value, void* context)
 
 static Led* led_alloc(void) {
     Led* instance = (Led*)malloc(sizeof(Led));
+    memset(instance, 0x00, sizeof(*instance));
 
-    // Ws2812 init
-    GpioPin ws2812_pins[] = {gpio_status_led_line1, gpio_status_led_line2, gpio_status_led_line3};
-    instance->ws2812 = ws2812_init(ws2812_pins, LED_LINES_COUNT);
+    // Initialize backlight
+    furi_bsp_display_backlight_init();
+
+    // BSP LED init
+    instance->bsp_led = furi_bsp_led_alloc();
+
     instance->event_loop = furi_event_loop_alloc();
     instance->message_queue = furi_message_queue_alloc(LED_MAX_MESSAGES, sizeof(LedMessage));
     instance->backlight_timer = furi_event_loop_timer_alloc(instance->event_loop, led_backlight_timer_callback, FuriEventLoopTimerTypeOnce, instance);
+    for(size_t i = 0; i < LED_WITH_PATTERN_COUNT; i++) {
+        const uint8_t index = furi_bsp_led_get_physical_index(leds_in_link_group[i]);
+        LedPatternState* pattern_state = &instance->led_state.patterns[index];
+
+        pattern_state->instance = instance;
+        pattern_state->type = leds_in_link_group[i];
+        pattern_state->timer = furi_event_loop_timer_alloc(instance->event_loop, led_pattern_timer_callback, FuriEventLoopTimerTypePeriodic, pattern_state);
+    }
 
     instance->led_state.backlight_time = furi_state_alloc(sizeof(uint32_t));
     uint32_t backlight_time_value = 0;
     FuriHalNvmStorage res = furi_hal_nvm_get_uint32(SETTINGS_LED_BACKLIGHT_TIME, &backlight_time_value);
     if((res != FuriHalNvmStorageOK) || (backlight_time_value > LED_BACKLIGHT_TIME_MAX)) {
         backlight_time_value = LED_BACKLIGHT_TIME_DEFAULT;
-        FURI_LOG_E(TAG, "Failed to read %s from NVM, defaulting to %lu", SETTINGS_LED_BACKLIGHT_TIME, backlight_time_value);
+        FURI_LOG_E(TAG, "Failed to read %s from NVM, defaulting to %lu", SETTINGS_LED_BACKLIGHT_TIME, (unsigned long)backlight_time_value);
         furi_hal_nvm_set_uint32(SETTINGS_LED_BACKLIGHT_TIME, backlight_time_value);
     }
     furi_state_set(instance->led_state.backlight_time, &backlight_time_value);
@@ -502,7 +461,7 @@ static Led* led_alloc(void) {
         uint32_t brightness_value = 0;
         if(furi_hal_nvm_get_uint32(state_name, &brightness_value) != FuriHalNvmStorageOK) {
             brightness_value = led_settings[i].default_value;
-            FURI_LOG_E(TAG, "Failed to read %s from NVM, defaulting to %lu", state_name, brightness_value);
+            FURI_LOG_E(TAG, "Failed to read %s from NVM, defaulting to %lu", state_name, (unsigned long)brightness_value);
             furi_hal_nvm_set_uint32(state_name, brightness_value);
         }
 
@@ -529,7 +488,7 @@ int32_t led_srv(void* p) {
     return 0;
 }
 
-void led_set_color_single(Led* instance, LedType type, LedColor color) {
+void led_set_color_single(Led* instance, FuriBspLedType type, LedColor color) {
     furi_check(instance);
 
     const LedMessage msg = {
@@ -539,12 +498,24 @@ void led_set_color_single(Led* instance, LedType type, LedColor color) {
     led_send_message(instance, &msg);
 }
 
-void led_set_color_batch(Led* instance, const LedBatch* items) {
+void led_set_color_batch(Led* instance, const LedBatch* batch) {
     furi_check(instance);
 
     const LedMessage msg = {
         .type = LedMessageTypeSetColorBatch,
-        .set_color_batch = {.items = items},
+        .set_color_batch = {.items = batch},
+    };
+    led_send_message(instance, &msg);
+}
+
+void led_set_pattern(Led* instance, FuriBspLedType type, LedPattern pattern) {
+    furi_check(instance);
+    if(pattern >= LedPatternMax) return;
+    furi_check(led_get_led_group_by_led_type(type) == LedGroupLink);
+
+    const LedMessage msg = {
+        .type = LedMessageTypeSetPattern,
+        .set_pattern = {.type = type, .pattern = pattern},
     };
     led_send_message(instance, &msg);
 }

@@ -1,3 +1,4 @@
+/** @file Helpers for laying out Clay elements: strings, fixed-size images, animated dots. */
 #pragma once
 #include <furi/core/string.h>
 #include "clay.h"
@@ -15,19 +16,6 @@ static const Clay_Color COLOR_WHITE = {.r = 255, .g = 255, .b = 255, .a = 255};
 static const Clay_Color COLOR_BLACK = {.r = 0, .g = 0, .b = 0, .a = 255};
 
 /**
- * @brief Scrolls a scroll container to make a child element visible, with optional padding and speed.
- * 
- * @param scrollContainerId The ID of the scroll container element.
- * @param childId The ID of the child element to scroll to.
- * @param paddingX Horizontal padding around the child element.
- * @param paddingY Vertical padding around the child element.
- * @param speed Scrolling speed. If positive, limits the maximum scroll amount per call.
- * @return true if scrolling occurred,
- * @return false if no scrolling was needed.
- */
-bool clay_helper_scroll_to_child(Clay_ElementId scrollContainerId, Clay_ElementId childId, int32_t paddingX, int32_t paddingY, int32_t speed);
-
-/**
  * @brief Constructs a Clay_String from a FuriString.
  * @warning The underlying character data from the FuriString must remain valid for the lifetime of the Clay_String.
  * @param furi_string The FuriString to convert.
@@ -43,11 +31,17 @@ Clay_String clay_helper_string_from(FuriString* furi_string);
  */
 Clay_String clay_helper_string_from_chars(const char* chars);
 
+/** The dots after a "Starting" text, elapsed_ms into their animation: none to
+ * three, one more every quarter of period_ms (at least 4 ms). The string is static. */
+Clay_String clay_helper_dots(uint32_t elapsed_ms, uint32_t period_ms);
+
 /**
- * @brief Place an image in the CLAY layout with an automatic id and a fixed size based on the image dimensions.
+ * @brief Place an image in the CLAY layout with a fixed size based on the image dimensions.
+ * @param id The element id; the caller keeps it unique among siblings
+ *           (e.g. CLAY_ID_LOCAL for a single image, CLAY_IDI_LOCAL in loops).
  * @param image The image to display.
  */
-void clay_fixed_image(const Image* image);
+void clay_fixed_image(Clay_ElementId id, const Image* image);
 
 #ifdef __cplusplus
 }

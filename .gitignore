@@ -1,5 +1,18 @@
 .DS_Store
 build
-assets/python/.venv/*
+# fbtenv: link to the toolchain this tree pins
+/.toolchain
 .cache
 .vscode
+*.code-workspace
+
+# Python venv
+.env
+.venv
+env/
+venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
