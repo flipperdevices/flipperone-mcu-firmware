@@ -1,9 +1,10 @@
-#include <cli/cli_main_shell.h>
+#include "cli_main_shell.h"
+#include <cli/cli_commands.h>
 #include <cli/cli_ansi.h>
 #include <version/version.h>
 
-void cli_main_motd(void* context) {
-    UNUSED(context);
+void* cli_main_setup(CliShell* shell, void* initial_context) {
+    UNUSED(initial_context);
     printf(
         "\r\n"
         "              _.-------.._                    -,\r\n"
@@ -36,4 +37,9 @@ void cli_main_motd(void* context) {
             version_get_dirty_flag(firmware_version) ? "-dirty" : "",
             version_get_builddate(firmware_version));
     }
+
+    CliRegistry* main_registry = furi_record_open(RECORD_CLI);
+    cli_shell_add_registry(shell, main_registry);
+
+    return NULL;
 }
