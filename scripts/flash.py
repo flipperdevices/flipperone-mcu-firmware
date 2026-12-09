@@ -4,12 +4,14 @@
     python3 scripts/flash.py                     # build/current: partition table, then slot A
     python3 scripts/flash.py --build-dir build/f1-release --slot b
 
-If the other slot holds an image the bootrom would boot instead (a higher version,
-or slot A with the same version), its header is erased first. Builds are
-try-before-you-buy (TBYB) images, which the bootrom skips on a normal reset. After
-writing, this boots the slot once as a flash update, so the firmware accepts the
-image, and waits until the bootrom has committed it. Uses the same code as
-`scripts/agent_tools/f1.py swd flash --activate`.
+Builds are try-before-you-buy (TBYB) images, which the bootrom skips on a normal
+reset. After writing, this boots the slot once as a flash update, so the firmware
+accepts the image, and waits until the bootrom has committed it. The commit erases
+the other slot's header if that slot would otherwise boot instead; until then the
+other slot stays bootable, so a build that never accepts itself falls back to it.
+An image without TBYB is not staged: if the other slot would boot instead (a higher
+version, or slot A with the same version), its header is erased first. Uses the
+same code as `scripts/agent_tools/f1.py swd flash --activate`.
 """
 
 import argparse
@@ -50,7 +52,7 @@ def main(argv=None):
                 raise ValueError(f"{table} not found: build first, or pass --no-partition-table")
             print(f"Writing the partition table ({table})...", flush=True)
             flash.write_partition_table(table)
-        other = flash.outranking_slot(plan, swd.status()["slots"])
+        other = None if plan["image"].get("tbyb_pending") else flash.outranking_slot(plan, swd.status()["slots"])
         if other:
             print(f"Slot {other} holds an image the bootrom would boot instead: erasing its header...", flush=True)
             swd.erase_slot_header(other)

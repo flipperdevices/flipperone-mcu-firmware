@@ -4,13 +4,18 @@
 A build is a try-before-you-buy image: the bootrom runs it once through a flash-update boot
 and keeps it only after the firmware buys it, so a normal reset skips it. The recovery image
 has to boot with nothing staged in front of it, and the only difference is the TBYB bit of
-the picobin image type, which crt0 emits from PICO_CRT0_IMAGE_TYPE_TBYB. Clearing it here
-buys the recovery image without a second compilation of the same tree.
+the picobin image type, which crt0 emits from PICO_CRT0_IMAGE_TYPE_TBYB. `buy` clears it,
+which buys the recovery image without a second compilation of the same tree.
+
+The recovery image writes slot A, but the bootrom still boots slot B if B holds a higher
+version. `erase-slot-b` makes the combined recovery UF2 also erase the first sector of the
+partition linked to A, which invalidates B.
 """
 
 import argparse
 import struct
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -31,6 +36,7 @@ class Uf2Block:
     MAX_PAYLOAD = SIZE - PAYLOAD_AT - TAIL.size
     # picotool's RP2350-E10 absolute block: extension tags, no image data.
     FLAG_EXTENSION_TAGS = 0x8000
+    FAMILY_ABSOLUTE = 0xE48BFF57
 
     def __init__(self, data: bytes, offset: int):
         if offset < 0 or offset + self.SIZE > len(data):
@@ -53,6 +59,16 @@ class Uf2Block:
     @property
     def sequence(self) -> tuple[int, int]:
         return (self.flags, self.family)
+
+    @classmethod
+    def build(cls, flags: int, address: int, payload: bytes, number: int, count: int,
+              family: int) -> bytes:
+        block = bytearray(cls.SIZE)
+        cls.HEADER.pack_into(block, 0, *cls.MAGIC, flags, address, len(payload), number, count,
+                             family)
+        block[cls.PAYLOAD_AT:cls.PAYLOAD_AT + len(payload)] = payload
+        cls.TAIL.pack_into(block, cls.SIZE - cls.TAIL.size, cls.TAIL_MAGIC)
+        return bytes(block)
 
 
 class Uf2File:
@@ -84,17 +100,43 @@ class Uf2File:
 class PicobinItem:
     """An item of a picobin block, read from its one-word header."""
 
+    # boot/picobin.h: a block is delimited by these and holds 4-byte items.
+    BLOCK_START = 0xFFFFDED3
+    BLOCK_END = 0xAB123579
     # The header packs the item type, then its size in words (header included).
     HEADER = struct.Struct('<I')
     VALUE = struct.Struct('<H')
     TYPE_MASK = 0xFF
     TYPE_IMAGE_TYPE = 0x42
+    TYPE_PARTITION_TABLE = 0x0A
+    TYPE_LAST = 0xFF
+    TYPE_TWO_BYTE_SIZE = 0x80
     WORDS_SHIFT = 8
     WORDS_MASK = 0xFF
-    MAX_WORDS = 0x7F
+    TWO_BYTE_WORDS_MASK = 0xFFFF
 
-    def __init__(self, block: Uf2Block, at: int):
-        self.header = self.HEADER.unpack_from(block.payload, at)[0]
+    def __init__(self, data, at: int):
+        self.at = at
+        self.header = self.HEADER.unpack_from(data, at)[0]
+
+    @classmethod
+    def walk(cls, data) -> Iterator['PicobinItem']:
+        """Each item of each picobin block in data, up to the block's LAST item or end."""
+        step = cls.HEADER.size
+        for start in range(0, len(data) - step + 1, step):
+            if cls.HEADER.unpack_from(data, start)[0] != cls.BLOCK_START:
+                continue
+            at = start + step
+            while at + step <= len(data):
+                if cls.HEADER.unpack_from(data, at)[0] == cls.BLOCK_END:
+                    break
+                item = cls(data, at)
+                if item.type == cls.TYPE_LAST:
+                    break
+                if not item.words or at + item.byte_size > len(data):
+                    raise ImageError('unexpected picobin item size')
+                yield item
+                at += item.byte_size
 
     @property
     def type(self) -> int:
@@ -103,7 +145,8 @@ class PicobinItem:
     @property
     def words(self) -> int:
         """Size in 4-byte words, the header included."""
-        return (self.header >> self.WORDS_SHIFT) & self.WORDS_MASK
+        mask = self.TWO_BYTE_WORDS_MASK if self.type & self.TYPE_TWO_BYTE_SIZE else self.WORDS_MASK
+        return (self.header >> self.WORDS_SHIFT) & mask
 
     @property
     def byte_size(self) -> int:
@@ -113,41 +156,17 @@ class PicobinItem:
 class ImageDefinition:
     """Locates the image type value of the start block's IMAGE_DEF item."""
 
-    # boot/picobin.h: a block is delimited by these and holds 4-byte items.
-    BLOCK_START = 0xFFFFDED3
-    BLOCK_END = 0xAB123579
-
     def __init__(self, uf2: Uf2File):
         self.file_offset = self._locate(uf2)
 
     def _locate(self, uf2: Uf2File) -> int:
         for block in uf2.image_blocks:
-            for at in self._block_starts(block):
-                value = self._image_type_value(block, at + PicobinItem.HEADER.size)
-                if value is not None:
-                    return block.payload_at + value
+            for item in PicobinItem.walk(block.payload):
+                if item.type == PicobinItem.TYPE_IMAGE_TYPE:
+                    if item.words != 1:
+                        raise ImageError('unexpected image type item size')
+                    return block.payload_at + item.at + PicobinItem.VALUE.size
         raise ImageError('no image definition in the start block')
-
-    def _block_starts(self, block: Uf2Block):
-        step = PicobinItem.HEADER.size
-        for at in range(0, len(block.payload) - step + 1, step):
-            if PicobinItem.HEADER.unpack_from(block.payload, at)[0] == self.BLOCK_START:
-                yield at
-
-    def _image_type_value(self, block: Uf2Block, at: int) -> int | None:
-        """Offset of the image type value within the block payload, or None."""
-        while at + PicobinItem.HEADER.size <= len(block.payload):
-            if PicobinItem.HEADER.unpack_from(block.payload, at)[0] == self.BLOCK_END:
-                return None
-            item = PicobinItem(block, at)
-            if item.type == PicobinItem.TYPE_IMAGE_TYPE:
-                if item.words != 1:
-                    raise ImageError('unexpected image type item size')
-                return at + PicobinItem.VALUE.size
-            if not 1 <= item.words <= PicobinItem.MAX_WORDS:
-                raise ImageError('unexpected picobin item size')
-            at += item.byte_size
-        return None
 
 
 class FirmwareImage:
@@ -159,10 +178,6 @@ class FirmwareImage:
     def __init__(self, data: bytes):
         self.data = data
         self.image_type_at = ImageDefinition(Uf2File(data)).file_offset
-
-    @classmethod
-    def from_path(cls, path: Path) -> "FirmwareImage":
-        return cls(path.read_bytes())
 
     @property
     def image_type(self) -> int:
@@ -184,21 +199,141 @@ class FirmwareImage:
         return bytes(patched)
 
 
+class PartitionTable:
+    """The partitions of the table a UF2 writes into the first flash sector."""
+
+    XIP_BASE = 0x10000000
+    SECTOR = 0x1000
+    WORD = struct.Struct('<I')
+    COUNT_SHIFT = 24
+    FIRST_SECTOR_MASK = 0x1FFF
+    FLAG_HAS_ID = 0x1
+    LINK_TYPE_SHIFT = 1
+    LINK_TYPE_MASK = 0x3
+    LINK_TYPE_A_PARTITION = 1
+    LINK_VALUE_SHIFT = 3
+    LINK_VALUE_MASK = 0xF
+    EXTRA_FAMILIES_SHIFT = 7
+    EXTRA_FAMILIES_MASK = 0x3
+    FLAG_HAS_NAME = 0x1000
+    NAME_LENGTH_MASK = 0x7F
+
+    def __init__(self, uf2: Uf2File):
+        self.partitions = self._parse(self._first_sector(uf2))
+
+    def _first_sector(self, uf2: Uf2File) -> bytes:
+        sector = bytearray(b'\xff' * self.SECTOR)
+        for block in uf2.image_blocks:
+            at = block.address - self.XIP_BASE
+            if 0 <= at < self.SECTOR:
+                payload = bytes(block.payload)[:self.SECTOR - at]
+                sector[at:at + len(payload)] = payload
+        return bytes(sector)
+
+    def _parse(self, sector: bytes) -> list[dict]:
+        for item in PicobinItem.walk(sector):
+            if item.type == PicobinItem.TYPE_PARTITION_TABLE:
+                return self._partitions(sector, item)
+        raise ImageError('no partition table in the first flash sector')
+
+    def _partitions(self, sector: bytes, item: PicobinItem) -> list[dict]:
+        words = [self.WORD.unpack_from(sector, offset)[0]
+                 for offset in range(item.at, item.at + item.byte_size, self.WORD.size)]
+        # Header, then the permissions of unpartitioned space, then the partitions.
+        position, partitions = 2, []
+        for _ in range(item.header >> self.COUNT_SHIFT):
+            if position + 2 > len(words):
+                raise ImageError('truncated partition table')
+            location, flags = words[position:position + 2]
+            position += 2
+            if flags & self.FLAG_HAS_ID:
+                position += 2
+            position += (flags >> self.EXTRA_FAMILIES_SHIFT) & self.EXTRA_FAMILIES_MASK
+            if flags & self.FLAG_HAS_NAME:
+                if position >= len(words):
+                    raise ImageError('truncated partition table')
+                length = words[position] & self.NAME_LENGTH_MASK
+                position += (1 + length + self.WORD.size - 1) // self.WORD.size
+            partitions.append({
+                'first_sector': location & self.FIRST_SECTOR_MASK,
+                'link_type': (flags >> self.LINK_TYPE_SHIFT) & self.LINK_TYPE_MASK,
+                'link_value': (flags >> self.LINK_VALUE_SHIFT) & self.LINK_VALUE_MASK,
+            })
+        if position != len(words):
+            raise ImageError('partition table size does not match its partitions')
+        return partitions
+
+    def b_partition_address(self) -> int:
+        """Flash address of the partition linked to partition 0 (slot A)."""
+        for partition in self.partitions:
+            if (partition['link_type'] == self.LINK_TYPE_A_PARTITION
+                    and partition['link_value'] == 0):
+                return self.XIP_BASE + partition['first_sector'] * self.SECTOR
+        raise ImageError('no partition is linked to partition 0')
+
+
+class RecoveryImage:
+    """A combined recovery UF2: the partition table and slot A, in one absolute sequence."""
+
+    # nsboot programs flash in 256-byte pages.
+    PAGE = 256
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.uf2 = Uf2File(data)
+        sequences = {block.sequence for block in self.uf2.image_blocks}
+        if len(sequences) != 1:
+            raise ImageError('expected one image sequence')
+        self.flags, self.family = sequences.pop()
+        if self.family != Uf2Block.FAMILY_ABSOLUTE:
+            raise ImageError(f'expected the absolute family, not {self.family:#010x}')
+        self.slot_b = PartitionTable(self.uf2).b_partition_address()
+
+    def with_slot_b_erased(self) -> bytes:
+        """The same UF2, plus 0xFF blocks over the first sector of slot B."""
+        sector = range(self.slot_b, self.slot_b + PartitionTable.SECTOR)
+        if any(block.address in sector for block in self.uf2.image_blocks):
+            raise ImageError(f'the UF2 already writes slot B at {self.slot_b:#010x}')
+        main = len(self.uf2.image_blocks)
+        count = main + PartitionTable.SECTOR // self.PAGE
+        out = bytearray(self.data)
+        for block in self.uf2.image_blocks:
+            offset = block.payload_at - Uf2Block.PAYLOAD_AT
+            Uf2Block.HEADER.pack_into(out, offset, *Uf2Block.MAGIC, block.flags, block.address,
+                                      block.size, block.number, count, block.family)
+        for number, address in enumerate(sector[::self.PAGE], start=main):
+            out += Uf2Block.build(self.flags, address, b'\xff' * self.PAGE, number, count,
+                                  self.family)
+        return bytes(out)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('firmware', type=Path, metavar='FIRMWARE.uf2', help='the build to read')
-    parser.add_argument('recovery', type=Path, metavar='RECOVERY.uf2',
-                        help='where to write the same image without TBYB')
+    commands = parser.add_subparsers(dest='command', required=True)
+    buy = commands.add_parser('buy', help='clear the TBYB bit of a firmware build')
+    buy.add_argument('source', type=Path, metavar='FIRMWARE.uf2', help='the build to read')
+    buy.add_argument('target', type=Path, metavar='RECOVERY.uf2',
+                     help='where to write the same image without TBYB')
+    erase = commands.add_parser('erase-slot-b',
+                                help='make a combined recovery UF2 erase the header of slot B')
+    erase.add_argument('source', type=Path, metavar='COMBINED.uf2',
+                       help='the partition table and slot A, from picotool uf2 combine')
+    erase.add_argument('target', type=Path, metavar='RECOVERY.uf2',
+                       help='where to write it; may be the same file')
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        image = FirmwareImage.from_path(args.firmware).without_tbyb()
-        args.recovery.write_bytes(image)
+        data = args.source.read_bytes()
+        if args.command == 'buy':
+            image = FirmwareImage(data).without_tbyb()
+        else:
+            image = RecoveryImage(data).with_slot_b_erased()
+        args.target.write_bytes(image)
     except ImageError as error:
-        print(f'error: {args.firmware}: {error}', file=sys.stderr)
+        print(f'error: {args.source}: {error}', file=sys.stderr)
         return 1
     except OSError as error:
         print(f'error: {error}', file=sys.stderr)

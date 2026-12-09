@@ -230,7 +230,7 @@ A console left in a bad state (a command still running, a crashed RPC session) i
 
 - Two slots, A and B; the bootrom boots the valid image with the higher version, A on a tie. Slot layout and recovery: [docs/Flashing.md](../../docs/Flashing.md).
 - `build/<preset>/flipperone-mcu-firmware.bin` runs from either slot; `swd flash` writes it at the slot's address. A `.uf2` is accepted only if its payload lies inside that slot, i.e. a slot-relocated `.uf2` from the release flow, not a plain picotool `.uf2` linked for A. Anything outside is refused before flash is touched, except picotool's boot-info block at `0x10FFFF00`, which the bootrom ignores.
-- **Flash your builds to slot A with `--activate`.** Local builds share one version, so a build in B does not start while A holds a valid image of the same or a higher version. If B holds a higher version than your build, write both slots, or `swd erase-header b`.
+- **Flash your builds with `--activate`.** It boots the new image whatever the other slot holds; without it, a try-before-you-buy build is written but never started.
 - With Linux running, add `--quiesce`: the probe holds the host CPU in reset during the write. That resets a running host (it loses its state), but the write cannot race the host reading flash.
 - `status` shows each slot as `erased`, `no image header`, or `valid` with two version words. The first is `major << 8 | minor` from `cmake/fw_version.cmake`: 0.1 is `0x0001`. The second is the rollback word, which must stay 0 on B3 silicon; the patch is only in the version string. `DIST_SUFFIX` changes only the string `device_info` prints.
 - `active none`: the core is in the bootrom, because no slot is bootable (flash slot A over SWD) or `power boot` sent it to BOOTSEL (reset it).
@@ -247,7 +247,7 @@ python3 scripts/agent_tools/f1.py press back          # close the self-check, if
 ```
 
 - `swd flash` takes about 8 s. The console answers within a second after `swd flash`, `swd reset` or a probe reset; no wait is needed.
-- An image with a lower version than the other slot is not chosen: always confirm with `status` and `device_info`.
+- Without `--activate`, a new build is not chosen: always confirm with `status` and `device_info`.
 - With Linux running, `swd flash` (with or without `--activate`) resets only the MCU, which shows the running Linux again by itself; see [MCU reset while Linux runs](#mcu-reset-while-linux-runs).
 
 ### Try-before-you-buy images
@@ -257,7 +257,7 @@ Builds use `PICO_CRT0_IMAGE_TYPE_TBYB`: the bootrom treats a new image as an unb
 - A normal reset skips it: the slot stays inactive and `status` keeps showing the other one, as after a plain `swd flash`, which warns about it (written and verified, but not booted until staged).
 - `--activate` writes the slot, then resets into the bootrom's FLASH_UPDATE path, which runs the image so the firmware's updater service buys it. It waits up to two minutes for the header to come back bought and fails otherwise, so success means the slot really boots. It costs a few seconds more. The reboot goes through `f1_stage_tbyb` in `debug/flipperone-mcu.cfg`, usable by hand in a debug session.
 - That flash-update boot leaves a running Linux running: the new firmware finds the host powered and starts the host app (`Host is powered: starting CPU app`). A real update differs: the old firmware cuts host power before switching, and the new one powers the host again after a reboot (`Switched to a new image: starting the host`) or leaves it off after a power-off.
-- Committing the staged image invalidates the other slot's header, so after `--activate` the previous slot reads `no image header`. Expected; flash it again for a second bootable slot.
+- Committing the staged image erases the other slot's header if that slot would otherwise boot instead ([rules](../../docs/Flashing.md#slots)); the previous slot then reads `erased`. Expected; flash it again for a second bootable slot.
 
 ### When the user says the device froze after debugging
 
