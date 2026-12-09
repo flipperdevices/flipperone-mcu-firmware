@@ -201,10 +201,7 @@ target_link_options(${PROJECT_NAME} PRIVATE
 
 pico_set_program_name(${PROJECT_NAME} "${PROJECT_NAME}")
 
-# A git tag on HEAD wins, FW_IMAGE_* is the dev fallback; packs the picobin version word.
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/fw_version.cmake")
-
-# Identity for version.c, generated at build time.
+# Identity for version.c and the picobin version item, generated at build time.
 include("${CMAKE_CURRENT_LIST_DIR}/scripts/cmake/version.cmake")
 
 pico_enable_stdio_uart(${PROJECT_NAME} 0)

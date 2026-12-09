@@ -26,6 +26,9 @@
 #define UPDATER_SWITCH_MARKER       (powman_hw->scratch[0])
 #define UPDATER_SWITCH_MARKER_MAGIC (0x5317C4ED)
 
+// "255.255.255-rc254" and the terminator
+#define FW_VERSION_TEXT_SIZE 18
+
 typedef struct {
     uint16_t crc;
     uint16_t blocks;
@@ -216,14 +219,29 @@ static void updater_state_change(Updater* updater, UpdaterState new_state, Updat
     }
 }
 
+static uint16_t fw_version_register(const FuriHalFwVersion* version) {
+    return ((uint16_t)version->major << 8) | version->minor;
+}
+
+static uint16_t fw_patch_register(const FuriHalFwVersion* version) {
+    return ((uint16_t)version->patch << 8) | version->stage;
+}
+
+// The bootrom's order: both halves of the version item as one number.
 static bool fw_version_less(const FuriHalFwVersion* a, const FuriHalFwVersion* b) {
-    if(a->major != b->major) {
-        return a->major < b->major;
+    uint32_t a_word = ((uint32_t)fw_version_register(a) << 16) | fw_patch_register(a);
+    uint32_t b_word = ((uint32_t)fw_version_register(b) << 16) | fw_patch_register(b);
+    return a_word < b_word;
+}
+
+static void fw_version_format(const FuriHalFwVersion* version, char* out, size_t size) {
+    if(version->stage == 0) {
+        snprintf(out, size, "untagged");
+    } else if(version->stage == FURI_HAL_FW_VERSION_STAGE_RELEASE) {
+        snprintf(out, size, "%u.%u.%u", version->major, version->minor, version->patch);
+    } else {
+        snprintf(out, size, "%u.%u.%u-rc%u", version->major, version->minor, version->patch, version->stage);
     }
-    if(a->minor != b->minor) {
-        return a->minor < b->minor;
-    }
-    return a->patch < b->patch;
 }
 
 static void updater_finalize_update(Updater* updater) {
@@ -235,22 +253,14 @@ static void updater_finalize_update(Updater* updater) {
         return;
     }
 
-    // Log-only: invalidation happens in the bootrom's explicit buy.
+    // Log-only: the flash-update boot ignores the version, and the bootrom's explicit buy
+    // erases the other slot if it would outrank the new image.
     bool do_downgrade = fw_version_less(&new_version, &updater->current_version);
-
-    // No VERSION bump: the bootrom rejects images modified after the build
-    // (silicon B3), and the flash-update boot ignores the version.
-
-    FURI_LOG_I(
-        TAG,
-        "ver: %u.%u.%u -> %u.%u.%u, downgrade: %s",
-        updater->current_version.major,
-        updater->current_version.minor,
-        updater->current_version.patch,
-        new_version.major,
-        new_version.minor,
-        new_version.patch,
-        do_downgrade ? "YES" : "no");
+    char current_text[FW_VERSION_TEXT_SIZE];
+    char new_text[FW_VERSION_TEXT_SIZE];
+    fw_version_format(&updater->current_version, current_text, sizeof(current_text));
+    fw_version_format(&new_version, new_text, sizeof(new_text));
+    FURI_LOG_I(TAG, "ver: %s -> %s, downgrade: %s", current_text, new_text, do_downgrade ? "YES" : "no");
 
     // Program page by page to keep IRQ-masked windows short
     for(size_t offset = 0; offset < FLASH_SECTOR_SIZE; offset += FLASH_PAGE_SIZE) {
@@ -269,8 +279,8 @@ static void updater_finalize_update(Updater* updater) {
     FURI_LOG_I(TAG, "Image staged at 0x%08lX", (unsigned long)updater->staged_base);
 
     with_i2c_register({
-        i2c_register_update(I2C_UPDATER_LAST_WRITTEN_VERSION_REG_ADDRESS, ((uint16_t)new_version.major << 8) | new_version.minor, 0xFFFF);
-        i2c_register_update(I2C_UPDATER_LAST_WRITTEN_PATCH_REG_ADDRESS, new_version.patch, 0xFFFF);
+        i2c_register_update(I2C_UPDATER_LAST_WRITTEN_VERSION_REG_ADDRESS, fw_version_register(&new_version), 0xFFFF);
+        i2c_register_update(I2C_UPDATER_LAST_WRITTEN_PATCH_REG_ADDRESS, fw_patch_register(&new_version), 0xFFFF);
     });
     updater_state_change(updater, UpdaterStateDone, UpdaterErrorNone);
     FURI_LOG_I(TAG, "Done");
@@ -559,8 +569,8 @@ static uint16_t updater_boot_status(Updater* updater) {
 static void updater_i2c_setup(Updater* updater) {
     i2c_registers_owner_begin(RECORD_UPDATER);
     i2c_register_add_readable(I2C_UPDATER_STATUS_REG_ADDRESS, UpdaterStateIdle);
-    i2c_register_add_readable(I2C_UPDATER_FW_VERSION_REG_ADDRESS, ((uint16_t)updater->current_version.major << 8) | updater->current_version.minor);
-    i2c_register_add_readable(I2C_UPDATER_FW_PATCH_REG_ADDRESS, updater->current_version.patch);
+    i2c_register_add_readable(I2C_UPDATER_FW_VERSION_REG_ADDRESS, fw_version_register(&updater->current_version));
+    i2c_register_add_readable(I2C_UPDATER_FW_PATCH_REG_ADDRESS, fw_patch_register(&updater->current_version));
     i2c_register_add_readable(I2C_UPDATER_BOOT_STATUS_REG_ADDRESS, updater_boot_status(updater));
     i2c_register_add_readable(I2C_UPDATER_LAST_WRITTEN_VERSION_REG_ADDRESS, 0);
     i2c_register_add_readable(I2C_UPDATER_LAST_WRITTEN_PATCH_REG_ADDRESS, 0);
@@ -602,13 +612,9 @@ int32_t updater_srv(void* p) {
     size_t active_part_base = 0;
     bool active_partition_ok = furi_hal_flash_get_partition_info(instance->active_partition, &active_part_base, NULL);
     if(active_partition_ok && furi_hal_flash_get_image_version(furi_hal_flash_get_read_ptr(active_part_base), &instance->current_version)) {
-        FURI_LOG_I(
-            TAG,
-            "Current FW slot: %c, version: %u.%u.%u",
-            instance->active_partition == FlashPartitionIdFwA ? 'A' : 'B',
-            instance->current_version.major,
-            instance->current_version.minor,
-            instance->current_version.patch);
+        char version_text[FW_VERSION_TEXT_SIZE];
+        fw_version_format(&instance->current_version, version_text, sizeof(version_text));
+        FURI_LOG_I(TAG, "Current FW slot: %c, version: %s", instance->active_partition == FlashPartitionIdFwA ? 'A' : 'B', version_text);
     } else {
         FURI_LOG_W(TAG, "Active image has no version information, assuming version 0");
         instance->current_version = (FuriHalFwVersion){0};

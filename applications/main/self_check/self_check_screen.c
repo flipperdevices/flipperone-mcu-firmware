@@ -132,7 +132,7 @@ SelfCheckScreen* self_check_screen_alloc(void) {
     }
 
     const Version* version = version_get();
-    instance->firmware = furi_string_alloc_printf(" %s %s", version_get_version(version), version_get_githash(version));
+    instance->firmware = furi_string_alloc_printf(" %s", version_get_version(version));
 
     return instance;
 }

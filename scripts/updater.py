@@ -81,6 +81,15 @@ def crc16_xmodem(data):
     return binascii.crc_hqx(data, 0)
 
 
+def format_version(version: int, patch_stage: int) -> str:
+    """X.Y.Z, X.Y.Z-rcN or untagged, from the version and patch registers."""
+    stage = patch_stage & 0xFF
+    if stage == 0:
+        return "untagged"
+    text = f"{version >> 8}.{version & 0xFF}.{patch_stage >> 8}"
+    return text if stage == 0xFF else f"{text}-rc{stage}"
+
+
 def _addr16(address):
     return struct.pack(">H", address)
 
@@ -259,7 +268,7 @@ def main() -> int:
             state, error = get_state_valid(mcu)
             fw_version = mcu.read_register(Reg.FW_VERSION)
             fw_patch = mcu.read_register(Reg.FW_PATCH)
-            print(f"State: {state.name}, Current FW version: {(fw_version >> 8) & 0xFF}.{fw_version & 0xFF}.{fw_patch}")
+            print(f"State: {state.name}, Current FW version: {format_version(fw_version, fw_patch)}")
             ensure_idle(mcu)
 
             for attempt in range(1, UPDATE_ATTEMPTS + 1):

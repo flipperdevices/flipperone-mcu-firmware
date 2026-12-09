@@ -42,6 +42,17 @@ Every build with the pinned toolchain also produces `recovery.uf2` next to it: t
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
 
+## Versions
+
+The firmware's version comes from git, at build time:
+
+- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version; with several, the highest. Major, minor and patch are 0–255 and N is 1–254, or the build fails. `0.0.x` is refused too, so a zero `major << 8 | minor` always means an untagged build.
+- A tag on HEAD that starts like a version (`N.N.N`) but is neither form, such as `1.0.0-beta1` or `0.2.0-rc0`, fails the build.
+- Anything else, other tags included, is `<branch>-<commit count>-g<commit>`, with `-dirty` for uncommitted changes. The branch is `unknown` on a detached HEAD, and the whole version without git. A shallow clone counts only the commits it has.
+- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Untagged builds hold 0 in both, below every release: installing one over a release erases the release from the other slot once it accepts itself ([Flashing.md](Flashing.md#slots)).
+
+`DIST_SUFFIX`, when set, replaces the version string: CI sets it to its artifact suffix, `<branch>-<DDMMYYYY>-<commit>` for a branch and the tag name for a tag. A `DIST_SUFFIX` that starts like a version must be the version of the build, a clean tree at that tag, or the build fails: a release name on an untagged image would rank below the release it claims to be.
+
 ## Reproducible builds
 
 One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, `VERSION`, the dirty flag and the `origin` URL: two builds of one commit checked out as different branches, in a tree with uncommitted changes, or with different `COMMIT_SHA`/`BRANCH_NAME`/`DIST_SUFFIX` overrides, differ by design. The `origin` URL loses its `.git` suffix but keeps its transport, so an SSH clone and CI's HTTPS clone still differ — rebuild a release from an HTTPS clone to match it.

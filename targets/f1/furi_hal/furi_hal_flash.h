@@ -52,18 +52,20 @@ bool furi_hal_flash_fw_partition_is_bought(FlashPartitionId partition_id);
  */
 bool furi_hal_flash_fw_partition_invalidate(FlashPartitionId partition_id);
 
+/** Release stage of a firmware version: 0 for untagged builds, N for -rcN, this for a release */
+#define FURI_HAL_FW_VERSION_STAGE_RELEASE 0xFF
+
 typedef struct {
     uint8_t major;
     uint8_t minor;
-    uint16_t patch;
+    uint8_t patch;
+    uint8_t stage;
 } FuriHalFwVersion;
 
 /** Get version from IMAGE_DEF of firmware image
  *
  * @param[in]  start    pointer to the first firmware sector
- * @param[out] version  parsed firmware version; patch reads 0 when the image
- *                      carries none (silicon B3: the picobin minor slot is
- *                      the bootrom rollback word and must stay zero)
+ * @param[out] version  parsed firmware version; all zero for an untagged build
  * @return     true if version was found, false if IMAGE_DEF was not found or invalid
  */
 bool furi_hal_flash_get_image_version(const uint8_t* start, FuriHalFwVersion* version);

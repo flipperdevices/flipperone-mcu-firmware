@@ -403,8 +403,7 @@ static void desktop_on_alloc(Scene* scene, void* context) {
             FlashPartitionId partition;
             const char slot = !furi_hal_flash_get_active_fw_partition(&partition) ? '?' : partition == FlashPartitionIdFwA ? 'A' : 'B';
             const Version* version = version_get();
-            model->version_text =
-                furi_string_alloc_printf("[%c] %s %s /%s", slot, version_get_version(version), version_get_githash(version), version_get_gitbranch(version));
+            model->version_text = furi_string_alloc_printf("[%c] %s", slot, version_get_version(version));
             model->auto_off_text = furi_string_alloc();
             model->power_flow_text = furi_string_alloc();
             uint8_t charge = 0;
