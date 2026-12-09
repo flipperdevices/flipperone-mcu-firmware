@@ -21,23 +21,27 @@ typedef struct {
 
     char* linebuffer;
     size_t linebuffer_size;
-
-    FuriMutex* mutex;
 } CommandScreen;
 
+// GUI thread, after every redraw
 static void cli_command_screen_gui_update_callback(const uint8_t* data, size_t width, size_t height, void* context) {
+    UNUSED(data);
+    UNUSED(width);
+    UNUSED(height);
     CommandScreen* instance = context;
     furi_check(instance);
+
+    // The render callback takes the frame itself, so a redraw during a render is not lost
+    furi_event_loop_set_custom_event(instance->event_loop, SCREEN_CUSTOM_EVENT_NEW_FRAME);
+}
+
+// With the GUI locked: copy only, the slow output runs after the lock is released
+static void cli_command_screen_copy_frame(const uint8_t* data, size_t width, size_t height, void* context) {
+    CommandScreen* instance = context;
     furi_check(data);
+    furi_check(width * height == instance->framebuffer_size);
 
-    furi_check(width * height == instance->framebuffer_size); //size must be equal to full buffer size
-
-    if(furi_mutex_acquire(instance->mutex, 16) == FuriStatusOk) {
-        memcpy(instance->framebuffer, data, instance->framebuffer_size);
-        furi_mutex_release(instance->mutex);
-
-        furi_event_loop_set_custom_event(instance->event_loop, SCREEN_CUSTOM_EVENT_NEW_FRAME);
-    }
+    memcpy(instance->framebuffer, data, instance->framebuffer_size);
 }
 
 static void cli_command_screen_render_callback(uint32_t events, void* context) {
@@ -45,47 +49,45 @@ static void cli_command_screen_render_callback(uint32_t events, void* context) {
     furi_check(instance);
 
     if(events & SCREEN_CUSTOM_EVENT_NEW_FRAME) {
-        if(furi_mutex_acquire(instance->mutex, FuriWaitForever) == FuriStatusOk) {
-            printf(ANSI_CURSOR_POS("1", "1"));
+        gui_read_framebuffer(instance->gui, cli_command_screen_copy_frame, instance);
 
-            for(size_t y = 0; y < instance->height; y += 4) {
-                size_t line_pos = 0;
-                instance->linebuffer[line_pos++] = '|';
+        printf(ANSI_CURSOR_POS("1", "1"));
 
-                const uint8_t* r0 = &instance->framebuffer[(y + 0) * instance->width];
-                const uint8_t* r1 = &instance->framebuffer[(y + 1) * instance->width];
-                const uint8_t* r2 = &instance->framebuffer[(y + 2) * instance->width];
-                const uint8_t* r3 = &instance->framebuffer[(y + 3) * instance->width];
+        for(size_t y = 0; y < instance->height; y += 4) {
+            size_t line_pos = 0;
+            instance->linebuffer[line_pos++] = '|';
 
-                for(size_t x = 0; x < instance->width; x += 2) {
-                    furi_check((line_pos + 3) <= instance->linebuffer_size);
+            const uint8_t* r0 = &instance->framebuffer[(y + 0) * instance->width];
+            const uint8_t* r1 = &instance->framebuffer[(y + 1) * instance->width];
+            const uint8_t* r2 = &instance->framebuffer[(y + 2) * instance->width];
+            const uint8_t* r3 = &instance->framebuffer[(y + 3) * instance->width];
 
-                    bool p1 = r0[x + 0] > 127;
-                    bool p2 = r1[x + 0] > 127;
-                    bool p3 = r2[x + 0] > 127;
-                    bool p4 = r0[x + 1] > 127;
-                    bool p5 = r1[x + 1] > 127;
-                    bool p6 = r2[x + 1] > 127;
-                    bool p7 = r3[x + 0] > 127;
-                    bool p8 = r3[x + 1] > 127;
+            for(size_t x = 0; x < instance->width; x += 2) {
+                furi_check((line_pos + 3) <= instance->linebuffer_size);
 
-                    uint8_t braille_byte = (p1 << 0) | (p2 << 1) | (p3 << 2) | (p4 << 3) | (p5 << 4) | (p6 << 5) | (p7 << 6) | (p8 << 7);
+                bool p1 = r0[x + 0] > 127;
+                bool p2 = r1[x + 0] > 127;
+                bool p3 = r2[x + 0] > 127;
+                bool p4 = r0[x + 1] > 127;
+                bool p5 = r1[x + 1] > 127;
+                bool p6 = r2[x + 1] > 127;
+                bool p7 = r3[x + 0] > 127;
+                bool p8 = r3[x + 1] > 127;
 
-                    instance->linebuffer[line_pos++] = 0xE2;
-                    instance->linebuffer[line_pos++] = 0xA0 + (braille_byte >> 6);
-                    instance->linebuffer[line_pos++] = 0x80 + (braille_byte & 0x3F);
-                }
+                uint8_t braille_byte = (p1 << 0) | (p2 << 1) | (p3 << 2) | (p4 << 3) | (p5 << 4) | (p6 << 5) | (p7 << 6) | (p8 << 7);
 
-                furi_check((line_pos + 4) <= instance->linebuffer_size);
-                instance->linebuffer[line_pos++] = '|';
-                instance->linebuffer[line_pos++] = '\r';
-                instance->linebuffer[line_pos++] = '\n';
-                instance->linebuffer[line_pos] = '\0';
-
-                pipe_send(instance->pipe, (uint8_t*)instance->linebuffer, line_pos);
+                instance->linebuffer[line_pos++] = 0xE2;
+                instance->linebuffer[line_pos++] = 0xA0 + (braille_byte >> 6);
+                instance->linebuffer[line_pos++] = 0x80 + (braille_byte & 0x3F);
             }
 
-            furi_mutex_release(instance->mutex);
+            furi_check((line_pos + 4) <= instance->linebuffer_size);
+            instance->linebuffer[line_pos++] = '|';
+            instance->linebuffer[line_pos++] = '\r';
+            instance->linebuffer[line_pos++] = '\n';
+            instance->linebuffer[line_pos] = '\0';
+
+            pipe_send(instance->pipe, (uint8_t*)instance->linebuffer, line_pos);
         }
     }
 }
@@ -211,8 +213,6 @@ static CommandScreen* cli_command_screen_alloc(PipeSide* pipe) {
     instance->framebuffer = malloc(instance->framebuffer_size);
     instance->linebuffer = malloc(instance->linebuffer_size);
 
-    instance->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
-
     pipe_attach_to_event_loop(instance->pipe, instance->event_loop);
     pipe_set_callback_context(instance->pipe, instance);
     pipe_set_data_arrived_callback(instance->pipe, cli_command_screen_click_callback, FuriEventLoopEventFlagEdge);
@@ -231,7 +231,6 @@ static void cli_command_screen_free(CommandScreen* instance) {
     pipe_detach_from_event_loop(instance->pipe);
 
     cli_ansi_parser_free(instance->ansi_parser);
-    furi_mutex_free(instance->mutex);
     free(instance->framebuffer);
     free(instance->linebuffer);
 
