@@ -4,8 +4,12 @@
 #include <furi_hal_i2c_config.h>
 #include <furi_hal_resources.h>
 #include <api_lock.h>
+#include <furi_bsp_expander.h>
 
 #define TAG "UsbMux"
+
+// The mux answered 61 ms after power on at the bench, the datasheet gives no time
+#define USB_MUX_POWER_UP_MS 100
 
 #define USB_MUX_MAX_MESSAGES (8)
 
@@ -69,8 +73,13 @@ static UsbMux* usb_mux_alloc(void) {
     instance->event_loop = furi_event_loop_alloc();
     instance->message_queue = furi_message_queue_alloc(USB_MUX_MAX_MESSAGES, sizeof(UsbMuxMessage));
 
-    // TODO: control of the device's power supply
-    instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
+    if(furi_bsp_expander_up_ports_power_acquire()) {
+        furi_delay_ms(USB_MUX_POWER_UP_MS);
+        instance->usb_mux_header = hd3ss3220_init(&furi_hal_i2c_handle_main, HD3SS3220_ADDRESS, NULL);
+        furi_bsp_expander_up_ports_power_release();
+    } else {
+        FURI_LOG_E(TAG, "Failed to switch the up ports rail on");
+    }
     if(instance->usb_mux_header) {
         instance->device |= UsbMuxDeviceHd3ss3220;
     } else {

@@ -16,6 +16,7 @@
 #include <api_lock.h>
 #include <furi_hal_resources.h>
 #include <power/power.h>
+#include <i2c_intercom/i2c_registers.h>
 
 #define TAG "Pd"
 
@@ -206,6 +207,19 @@ static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPp
     }
 }
 
+// The host reads the UCSI register file straight out of the stack's image
+// from the I2C slave ISR, which runs above FURI_CRITICAL: the image is
+// updated under the register lock so the host never sees half a field.
+static uint32_t pd_ucsi_lock(void* context) {
+    UNUSED(context);
+    return i2c_registers_lock();
+}
+
+static void pd_ucsi_unlock(void* context, uint32_t state) {
+    UNUSED(context);
+    i2c_registers_unlock(state);
+}
+
 static void pd_ucsi_alert(void* context) {
     Pd* instance = context;
 
@@ -383,6 +397,8 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->sink_current_limit_set = pd_sink_current_limit_set;
     config->has_alt_power = pd_has_alt_power;
     config->ucsi_alert = pd_ucsi_alert;
+    config->ucsi_lock = pd_ucsi_lock;
+    config->ucsi_unlock = pd_ucsi_unlock;
 
     // FUSB302 INT_N is wired both into the main expander and straight to this
     // pin. We take the direct line: no I2C round trip through the expander to

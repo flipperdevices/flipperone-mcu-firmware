@@ -280,3 +280,10 @@ void furi_hal_serial_control_set_logging_config(FuriHalSerialId serial_id, uint3
     furi_message_queue_put(furi_hal_serial_control->queue, &message, FuriWaitForever);
     api_lock_wait_unlock_and_free(message.api_lock);
 }
+
+void furi_hal_serial_control_log_flush(void) {
+    if(!furi_hal_serial_control || !furi_hal_serial_control->log_serial) {
+        return;
+    }
+    furi_hal_serial_tx_wait_complete(furi_hal_serial_control->log_serial, FuriWaitForever);
+}

@@ -75,17 +75,28 @@ void example(void) {
 
 ## OPM (UCSI-over-intercom) glue
 
-Both calls are ISR-safe and non-blocking, so they can be used directly from
-the `i2c_intercom` slave callbacks. Write granularity does not matter — the
-glue can forward every byte as it lands in the intercom register space:
+The register file image lives in RAM for the life of the instance, so a
+transport whose reader runs in an ISR serves host reads straight from it;
+writes go through `usb_pd_ucsi_write`, ISR-safe and non-blocking, in any
+chunks:
 
 ```c
-// Host reads VERSION / CCI / MESSAGE_IN:
-usb_pd_ucsi_read(pd, USB_PD_UCSI_OFFSET_CCI, USB_PD_UCSI_SIZE_CCI, buf);
+// The intercom's I2C slave ISR reads the image directly (i2c_negotiator):
+i2c_register_add_region(0x0500, USB_PD_UCSI_REGFILE_SIZE, usb_pd_ucsi_image(pd), write_cb, pd);
 
-// Host writes MESSAGE_OUT and CONTROL in any chunks, e.g. byte by byte:
-usb_pd_ucsi_write(pd, offset, 1, &byte);
+// Host writes MESSAGE_OUT and CONTROL in any chunks, byte by byte included:
+usb_pd_ucsi_write(pd, offset, length, data);
+
+// A transport that copies instead:
+usb_pd_ucsi_read(pd, USB_PD_UCSI_OFFSET_CCI, USB_PD_UCSI_SIZE_CCI, buf);
 ```
+
+The image is updated under `ucsi_lock` / `ucsi_unlock` from the config: the
+worker refreshes the PPM-owned fields and `usb_pd_ucsi_write` stores the
+OPM's bytes with it held. Give the lock that masks the reader when the reader
+runs above FURI_CRITICAL (the intercom's slave ISR does: `i2c_registers_lock`),
+and leave it NULL for FURI_CRITICAL otherwise. The lock is taken from ISR
+context too, so it must be ISR-safe.
 
 Both directions share one 528-byte image of the register file (plain memory,
 no queue — nothing to overflow), split by field ownership: the worker

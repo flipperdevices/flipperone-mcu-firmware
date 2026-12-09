@@ -72,6 +72,31 @@ struct UsbPd {
 
 static void usb_pd_worker_ucsi_control(UsbPd* instance);
 
+/* The image's critical section: the integrator's lock when it gave one (its
+ * reader may sit above FURI_CRITICAL), FURI_CRITICAL otherwise. */
+typedef struct {
+    uint32_t user;
+    __FuriCriticalInfo furi;
+} UsbPdUcsiLockState;
+
+static inline UsbPdUcsiLockState usb_pd_ucsi_lock(UsbPd* instance) {
+    UsbPdUcsiLockState state = {0};
+    if(instance->config.ucsi_lock) {
+        state.user = instance->config.ucsi_lock(instance->config.callback_context);
+    } else {
+        state.furi = __furi_critical_enter();
+    }
+    return state;
+}
+
+static inline void usb_pd_ucsi_unlock(UsbPd* instance, UsbPdUcsiLockState state) {
+    if(instance->config.ucsi_lock) {
+        instance->config.ucsi_unlock(instance->config.callback_context, state.user);
+    } else {
+        __furi_critical_exit(state.furi);
+    }
+}
+
 /* FUSB302 INT_N falling edge, real ISR context. The chip holds the line low
  * until its interrupt registers read back clear, so an event raised while the
  * worker is mid-pump yields no second edge and this never fires again. The
@@ -257,14 +282,14 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
 static void usb_pd_worker_epilogue(UsbPd* instance) {
     /* Refresh the PPM-owned fields only — CONTROL and MESSAGE_OUT belong to
      * the OPM and would be clobbered mid-write otherwise. */
-    FURI_CRITICAL_ENTER();
+    UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
     ucsi_ppm_register_read(instance->ppm, 0, USB_PD_UCSI_OFFSET_CONTROL, instance->ucsi_regfile);
     ucsi_ppm_register_read(
         instance->ppm,
         USB_PD_UCSI_OFFSET_MESSAGE_IN,
         USB_PD_UCSI_SIZE_MESSAGE_IN,
         &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_MESSAGE_IN]);
-    FURI_CRITICAL_EXIT();
+    usb_pd_ucsi_unlock(instance, lock);
 
     /* Alert strictly after the image refresh, so the OPM glue can serve a
      * coherent CCI read from within the callback. */
@@ -552,10 +577,15 @@ bool usb_pd_ucsi_read(UsbPd* instance, uint16_t offset, uint16_t length, uint8_t
     if((uint32_t)offset + (uint32_t)length > USB_PD_UCSI_REGFILE_SIZE) return false;
     if(length == 0) return true;
 
-    FURI_CRITICAL_ENTER();
+    UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
     memcpy(data, &instance->ucsi_regfile[offset], length);
-    FURI_CRITICAL_EXIT();
+    usb_pd_ucsi_unlock(instance, lock);
     return true;
+}
+
+const volatile uint8_t* usb_pd_ucsi_image(const UsbPd* instance) {
+    furi_check(instance);
+    return instance->ucsi_regfile;
 }
 
 /* UCSI makes only CONTROL and MESSAGE_OUT writable by the OPM; VERSION, CCI
@@ -579,9 +609,9 @@ bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const 
     if(length == 0) return true;
     if(!usb_pd_ucsi_is_opm_writable(offset, length)) return false;
 
-    FURI_CRITICAL_ENTER();
+    UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
     memcpy(&instance->ucsi_regfile[offset], data, length);
-    FURI_CRITICAL_EXIT();
+    usb_pd_ucsi_unlock(instance, lock);
 
     /* UCSI doorbell: dispatch is gated on the LAST byte of CONTROL, so
      * byte-at-a-time hosts don't trigger a half-written command when the

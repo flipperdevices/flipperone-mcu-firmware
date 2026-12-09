@@ -124,6 +124,16 @@ typedef void (
  * refreshed — typically used to raise the intercom interrupt line. */
 typedef void (*UsbPdUcsiAlertFn)(void* context);
 
+/** Critical section around the UCSI register file image. The worker holds it
+ * while it refreshes the PPM-owned fields and usb_pd_ucsi_write() while it
+ * stores OPM bytes, so whoever reads the image sees whole fields. Optional:
+ * NULL means FURI_CRITICAL. An OPM transport whose reader runs above
+ * FURI_CRITICAL (an I2C slave ISR reading usb_pd_ucsi_image() straight from
+ * memory) supplies the lock that masks that reader. Keep in mind the lock is
+ * taken from ISR context too. */
+typedef uint32_t (*UsbPdUcsiLockFn)(void* context);
+typedef void (*UsbPdUcsiUnlockFn)(void* context, uint32_t state);
+
 typedef struct {
     /* --- Hardware --- */
     const FuriHalI2cBusHandle* i2c_bus; /**< NULL — main bus. */
@@ -151,6 +161,8 @@ typedef struct {
 
     /* --- OPM link --- */
     UsbPdUcsiAlertFn ucsi_alert; /**< Optional. */
+    UsbPdUcsiLockFn ucsi_lock; /**< Optional, with ucsi_unlock. */
+    UsbPdUcsiUnlockFn ucsi_unlock;
 
     /* --- Type-C / PD policy --- */
     UcsiPpmCcOperationMode cc_operation_mode;
@@ -223,6 +235,12 @@ bool usb_pd_get_contract(UsbPd* instance, UcsiPpmContractInfo* out);
  * by the worker thread.
  * @return false if [offset, offset+length) is outside the register file. */
 bool usb_pd_ucsi_read(UsbPd* instance, uint16_t offset, uint16_t length, uint8_t* data);
+
+/** The register file image itself, USB_PD_UCSI_REGFILE_SIZE bytes in RAM, for
+ * a transport that serves host reads straight from memory (an I2C slave
+ * ISR). Valid for the life of the instance. Whole fields are seen only by a
+ * reader the configured ucsi_lock masks, see UsbPdUcsiLockFn. */
+const volatile uint8_t* usb_pd_ucsi_image(const UsbPd* instance);
 
 /** Store an OPM write to the UCSI register file. ISR-safe, non-blocking, any
  * granularity — writing register space byte by byte is fine: data is staged

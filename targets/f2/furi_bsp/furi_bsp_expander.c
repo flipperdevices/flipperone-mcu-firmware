@@ -1,4 +1,5 @@
 #include <furi_hal_i2c_config.h>
+#include <furi_hal_usb.h>
 #include <drivers/pcal6416/pcal6416.h>
 #include <stdio.h>
 
@@ -22,6 +23,7 @@ typedef struct {
     FuriThreadId thread_id;
     InputExpMain input_mask_old;
     FuriBspControlExpanderMain control_state;
+    uint8_t up_ports_users;
 
     ExpanderCallbackStorage gpio_5v0_flt;
     ExpanderCallbackStorage gpio_3v3_flt;
@@ -144,17 +146,23 @@ static void furi_bsp_expander_main_init(void) {
     furi_check(expander_main == NULL);
 
     expander_main = malloc(sizeof(ExpanderMain));
+    expander_main->up_ports_users = 0;
     expander_main->handle_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     expander_main->handle = pcal6416_init(&furi_hal_i2c_handle_main, &gpio_main_board_reset, &gpio_main_expander_int, PCAL6416_ADDRESS_A0);
 
     if(expander_main->handle) {
         FURI_LOG_I(TAG, "Initializing Main Expander");
-        pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
-        expander_main->control_state = FuriBspControlExpanderMainMcu;
-
         uint32_t output_mask = furi_bsp_expander_main_read_output();
-        furi_bsp_expander_main_write_output(output_mask | OutputExpMainNMuxEn);
-        pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        if(output_mask & OutputExpMainVcc5v0SysS5En) {
+            // A host powered across an MCU reset keeps the expander and its outputs
+            FURI_LOG_I(TAG, "Host is powered: the CPU keeps the main expander");
+            expander_main->control_state = FuriBspControlExpanderMainCpu;
+        } else {
+            pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
+            expander_main->control_state = FuriBspControlExpanderMainMcu;
+            furi_bsp_expander_main_write_output(output_mask | OutputExpMainNMuxEn);
+            pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        }
 
         expander_main->input_mask_old = ~pcal6416_read_input(expander_main->handle) & InputExpMainInputMask;
         expander_main->thread_id = furi_thread_alloc_ex("ExpanderMainWorker", 1024, furi_bsp_expander_callback_thread, expander_main);
@@ -164,10 +172,34 @@ static void furi_bsp_expander_main_init(void) {
     }
 }
 
+// Call under the handle mutex. Under the host the expander reset applies the users later.
+static bool furi_bsp_expander_main_apply_up_ports_power(void) {
+    if(!expander_main->handle) {
+        return false;
+    }
+    if(expander_main->control_state != FuriBspControlExpanderMainMcu) {
+        return true;
+    }
+    // Not the pins: reading them clears latched inputs. A failed read writes nothing.
+    uint16_t output = 0;
+    if(!pcal6416_try_read_output(expander_main->handle, &output)) {
+        return false;
+    }
+    output &= OutputExpMainMask;
+    if(expander_main->up_ports_users) {
+        output |= OutputExpMainVcc5v0DevS0En;
+    } else {
+        output &= ~OutputExpMainVcc5v0DevS0En;
+    }
+    return pcal6416_write_output(expander_main->handle, output);
+}
+
 void furi_bsp_main_reset(void) {
     furi_check(expander_main != NULL);
+    bool cpu_released = false;
     furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
     if(expander_main->handle) {
+        cpu_released = expander_main->control_state != FuriBspControlExpanderMainMcu;
         // Reset main expander
         furi_hal_gpio_write_open_drain(&gpio_main_board_reset, false);
         furi_delay_ms(50);
@@ -177,9 +209,9 @@ void furi_bsp_main_reset(void) {
         pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
         expander_main->control_state = FuriBspControlExpanderMainMcu;
 
-        const bool ok =
-            pcal6416_write_output(expander_main->handle, OutputExpMainNMuxEn & OutputExpMainMask) &&
-            pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
+        const uint16_t output = OutputExpMainNMuxEn | (expander_main->up_ports_users ? OutputExpMainVcc5v0DevS0En : 0);
+        const bool ok = pcal6416_write_output(expander_main->handle, output & OutputExpMainMask) &&
+                        pcal6416_write_mode(expander_main->handle, InputExpMainInputMask);
         if(!ok) {
             furi_bsp_show_error_message_main_expander();
         } else {
@@ -189,6 +221,11 @@ void furi_bsp_main_reset(void) {
         furi_bsp_show_error_message_main_expander();
     }
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+
+    if(cpu_released) {
+        furi_hal_usb_reconnect();
+        FURI_LOG_I(TAG, "USB reconnected after main reset");
+    }
 }
 
 void furi_bsp_expander_init(void) {
@@ -268,6 +305,28 @@ uint16_t furi_bsp_expander_main_read_output(void) {
     return result;
 }
 
+InputExpMain furi_bsp_expander_main_get_low_inputs(void) {
+    furi_check(expander_main != NULL);
+    return __atomic_load_n(&expander_main->input_mask_old, __ATOMIC_RELAXED);
+}
+
+bool furi_bsp_expander_main_modify_output(uint16_t mask, uint16_t value) {
+    furi_check(expander_main != NULL);
+    bool result = false;
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    if(expander_main->handle) {
+        // Not the pins: reading them clears latched inputs and loses a pulled-down output
+        uint16_t output = 0;
+        if(pcal6416_try_read_output(expander_main->handle, &output)) {
+            result = pcal6416_write_output(expander_main->handle, ((output & ~mask) | (value & mask)) & OutputExpMainMask);
+        }
+    } else {
+        furi_bsp_show_error_message_main_expander();
+    }
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+    return result;
+}
+
 uint16_t furi_bsp_expander_main_read_input(void) {
     furi_assert(expander_main != NULL);
     uint16_t result = 0;
@@ -289,6 +348,7 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
             if(control == FuriBspControlExpanderMainMcu) {
                 pcal6416_set_input_callback(expander_main->handle, furi_bsp_expander_main_interrupt_handler, expander_main);
                 expander_main->control_state = FuriBspControlExpanderMainMcu;
+                furi_bsp_expander_main_apply_up_ports_power();
             } else {
                 pcal6416_set_input_callback(expander_main->handle, NULL, NULL);
                 expander_main->control_state = FuriBspControlExpanderMainCpu;
@@ -300,13 +360,38 @@ void furi_bsp_expander_main_set_control(FuriBspControlExpanderMain control) {
     furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
 }
 
+bool furi_bsp_expander_up_ports_power_acquire(void) {
+    furi_check(expander_main != NULL);
+    bool result = true;
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    furi_check(expander_main->up_ports_users < UINT8_MAX);
+    if(expander_main->up_ports_users++ == 0) {
+        result = furi_bsp_expander_main_apply_up_ports_power();
+        if(!result) {
+            expander_main->up_ports_users--;
+        }
+    }
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+    return result;
+}
+
+void furi_bsp_expander_up_ports_power_release(void) {
+    furi_check(expander_main != NULL);
+    furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);
+    furi_check(expander_main->up_ports_users > 0);
+    if(--expander_main->up_ports_users == 0) {
+        furi_bsp_expander_main_apply_up_ports_power();
+    }
+    furi_check(furi_mutex_release(expander_main->handle_mutex) == FuriStatusOk);
+}
+
 FuriBspControlExpanderMain furi_bsp_expander_main_get_control_state(void) {
     furi_check(expander_main != NULL);
     if(expander_main->handle) {
         return expander_main->control_state;
     } else {
         furi_bsp_show_error_message_main_expander();
-        return FuriBspControlExpanderMainCpu; // Return a default value or handle error appropriately
+        return FuriBspControlExpanderMainMcu; // Cpu would mean a powered host
     }
 }
 

@@ -1,24 +1,21 @@
 #include "../desktop_i.h"
 #include "../scene.h"
 #include <gui/modules/menu.h>
-#include <led/led.h>
+#include <assets.h>
 
 #define TAG "SettingsMenu"
 
 typedef enum {
     SettingsMenuItemDisplay = 0,
     SettingsMenuItemPower,
-    SettingsMenuItemSelfCheck,
-    SettingsMenuItemMaskrom,
-    SettingsMenuItemTesting,
-    SettingsMenuItemInfo,
+    SettingsMenuItemHapticsLeds,
+    SettingsMenuItemSystem,
+    SettingsMenuItemAbout,
 } SettingsMenuItem;
 
 typedef struct {
     Desktop* desktop;
     Menu* menu;
-    MenuItem* brightness_item;
-    FuriStateSub* brightness_state_sub;
 } SettingsMenuData;
 
 static void settings_menu_item_callback(MenuItem* item, size_t item_id, void* context) {
@@ -33,31 +30,13 @@ static void settings_menu_item_callback(MenuItem* item, size_t item_id, void* co
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterDisplaySettings, scene);
     } else if(item_id == SettingsMenuItemPower) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterPowerSettings, scene);
-    } else if(item_id == SettingsMenuItemSelfCheck) {
-        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartSelfCheckApp, scene);
-    } else if(item_id == SettingsMenuItemMaskrom) {
-        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartMaskromApp, scene);
-    } else if(item_id == SettingsMenuItemTesting) {
-        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterTestingMenu, scene);
-    } else if(item_id == SettingsMenuItemInfo) {
-        // desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeOpenDebugMenu, NULL);
+    } else if(item_id == SettingsMenuItemHapticsLeds) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterHapticsLedsMenu, scene);
+    } else if(item_id == SettingsMenuItemSystem) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSystemMenu, scene);
+    } else if(item_id == SettingsMenuItemAbout) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterAbout, scene);
     }
-}
-
-static void brightness_state_callback(const void* item, void* context) {
-    uint8_t* brightness = (uint8_t*)item;
-    furi_check(context);
-    SettingsMenuData* scene_data = context;
-
-    FuriString* backlight_text = furi_string_alloc();
-    if(*brightness == 0) {
-        furi_string_printf(backlight_text, "Backlight OFF");
-    } else {
-        uint8_t brightness_pct = lroundf((float)*brightness * 100.f / 255.f);
-        furi_string_printf(backlight_text, "Backlight %u%%", brightness_pct);
-    }
-    menu_item_sublabel_set(scene_data->menu, scene_data->brightness_item, furi_string_get_cstr(backlight_text));
-    furi_string_free(backlight_text);
 }
 
 static void settings_menu_on_enter(Scene* scene, void* context) {
@@ -70,22 +49,27 @@ static void settings_menu_on_enter(Scene* scene, void* context) {
     menu_set_callback(scene_data->menu, settings_menu_item_callback, scene);
     menu_set_title(scene_data->menu, "> Settings");
 
-    scene_data->brightness_item = menu_add_item(scene_data->menu, "Display", SettingsMenuItemDisplay, MenuItemSubTypeLabel);
-    Led* led = furi_record_open(RECORD_LEDS);
-    scene_data->brightness_state_sub = furi_state_subscribe(led_get_brightness_state(led, LedGroupDisplayBacklight), brightness_state_callback, scene_data);
-    furi_record_close(RECORD_LEDS);
-
-    menu_add_item(scene_data->menu, "Power Management", SettingsMenuItemPower, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Self Check", SettingsMenuItemSelfCheck, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Maskrom", SettingsMenuItemMaskrom, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Testing", SettingsMenuItemTesting, MenuItemSubTypeNone);
-    menu_add_item(scene_data->menu, "Info", SettingsMenuItemInfo, MenuItemSubTypeNone);
+    static const struct {
+        const char* label;
+        const Image* icon;
+    } items[] = {
+        [SettingsMenuItemDisplay] = {"Display", &settings_display_icon},
+        [SettingsMenuItemPower] = {"Power", &settings_power_icon},
+        [SettingsMenuItemHapticsLeds] = {"Haptics & LEDs", &settings_haptics_leds_icon},
+        [SettingsMenuItemSystem] = {"System", &settings_system_icon},
+        [SettingsMenuItemAbout] = {"About", &settings_about_icon},
+    };
+    for(size_t i = 0; i < COUNT_OF(items); i++) {
+        MenuItem* item = menu_add_item(scene_data->menu, items[i].label, i, MenuItemSubTypeNone);
+        menu_item_set_icon(scene_data->menu, item, items[i].icon);
+    }
+    menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 
 static void settings_menu_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     SettingsMenuData* scene_data = scene_get_data(scene);
-    furi_state_unsubscribe(scene_data->brightness_state_sub);
+    scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
     free(scene_data);
     scene_set_data(scene, NULL);

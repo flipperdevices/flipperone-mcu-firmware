@@ -160,6 +160,12 @@ bool pcal6416_write_output(Pcal6416* instance, uint16_t output_mask) {
     return pcal6416_write_reg(instance, Pcal6416RegOutputPort0, output_mask) == Pcal6416StatusOk;
 }
 
+bool pcal6416_try_read_output(Pcal6416* instance, uint16_t* output_mask) {
+    furi_check(instance);
+    furi_check(output_mask);
+    return pcal6416_read_reg(instance, Pcal6416RegOutputPort0, output_mask) == Pcal6416StatusOk;
+}
+
 uint16_t pcal6416_read_input(Pcal6416* instance) {
     furi_check(instance);
     uint16_t input_mask = 0;

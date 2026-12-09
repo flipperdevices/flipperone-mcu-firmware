@@ -4,6 +4,7 @@
 #include <furi.h>
 #include <pb_encode.h>
 #include <drivers/display/display_jd9853_reg.h>
+#include <toolbox/rle_encode.h>
 
 #define TAG "RpcScreen"
 
@@ -13,8 +14,8 @@ _Static_assert(
     "nanopb version changed — wire header may be incompatible; "
     "regenerate *.pb.h and review rpc_frame_build_wire_header()");
 
-/* Expected wire header size for JD9853_WIDTH×JD9853_HEIGHT, fields 1-5 */
-#define RPC_EXPECTED_WIRE_HEADER_SIZE 21
+// Room before the pixels for the wire header, whose size depends on the encoded size
+#define RPC_WIRE_HEADER_MAX_SIZE 32
 
 typedef enum {
     RpcScreenEventTypeNewFrame = (1 << 0),
@@ -28,11 +29,9 @@ typedef struct {
     RpcSession* session;
     Gui* gui;
     volatile bool active;
-    uint8_t* frame_buffer; /* wire header + pixel data */
-    size_t wire_header_size; /* set once at startup by build_wire_header() */
-    size_t width;
-    size_t height;
-    FuriMutex* mutex;
+    uint8_t* frame_buffer; // header room, then the encoded pixels
+    size_t data_size; // encoded pixel bytes
+    Flipper_One_Frame_Encoding encoding;
     FuriThread* thread;
     FuriSemaphore* done_sem; /* released when thread exits (replaces join) */
 } RpcScreenStream;
@@ -40,18 +39,14 @@ typedef struct {
 static RpcScreenStream* rpc_screen_stream = NULL;
 
 /*
- * Build the protobuf wire-format header for a frame message.
- * Called ONCE at startup — uses live nanopb field tags from
+ * Build the protobuf wire-format header for a frame message, per frame: the
+ * encoding and the data size change. Uses live nanopb field tags from
  * generated *.pb.h, so it survives .proto renumbering.
- *
- * Frame_buffer layout after build:
- *   [ header N bytes ] [ pixel data (w*h) bytes ]
  *
  * Returns the number of header bytes written.
  */
-static size_t rpc_frame_build_wire_header(uint8_t* buf, size_t buf_size, uint16_t width, uint16_t height) {
-    size_t data_len = (size_t)width * height;
-
+static size_t
+    rpc_frame_build_wire_header(uint8_t* buf, size_t buf_size, uint16_t width, uint16_t height, Flipper_One_Frame_Encoding encoding, size_t data_len) {
     /* ── Pass 1: measure all varint sizes ────────────────────────── */
     uint8_t dummy[128];
     pb_ostream_t sizing = pb_ostream_from_buffer(dummy, sizeof(dummy));
@@ -63,7 +58,7 @@ static size_t rpc_frame_build_wire_header(uint8_t* buf, size_t buf_size, uint16_
     pb_encode_tag(&sizing, PB_WT_VARINT, Flipper_One_Frame_Frame_height_tag);
     pb_encode_varint(&sizing, height);
     pb_encode_tag(&sizing, PB_WT_VARINT, Flipper_One_Frame_Frame_encoding_tag);
-    pb_encode_varint(&sizing, Flipper_One_Frame_Encoding_PLAIN);
+    pb_encode_varint(&sizing, encoding);
     pb_encode_tag(&sizing, PB_WT_VARINT, Flipper_One_Frame_Frame_pixel_format_tag);
     pb_encode_varint(&sizing, Flipper_One_Frame_PixelFormat_L8);
     pb_encode_tag(&sizing, PB_WT_STRING, Flipper_One_Frame_Frame_data_tag);
@@ -97,7 +92,7 @@ static size_t rpc_frame_build_wire_header(uint8_t* buf, size_t buf_size, uint16_
     pb_encode_tag(&stream, PB_WT_VARINT, Flipper_One_Frame_Frame_height_tag);
     pb_encode_varint(&stream, height);
     pb_encode_tag(&stream, PB_WT_VARINT, Flipper_One_Frame_Frame_encoding_tag);
-    pb_encode_varint(&stream, Flipper_One_Frame_Encoding_PLAIN);
+    pb_encode_varint(&stream, encoding);
     pb_encode_tag(&stream, PB_WT_VARINT, Flipper_One_Frame_Frame_pixel_format_tag);
     pb_encode_varint(&stream, Flipper_One_Frame_PixelFormat_L8);
     pb_encode_tag(&stream, PB_WT_STRING, Flipper_One_Frame_Frame_data_tag);
@@ -106,28 +101,49 @@ static size_t rpc_frame_build_wire_header(uint8_t* buf, size_t buf_size, uint16_
     return stream.bytes_written;
 }
 
-/* ── Send one frame (header + pixels already in frame_buffer) ───────────── */
+// The header goes right before the encoded pixels
 static void rpc_screen_send_frame(RpcScreenStream* stream) {
     RpcSession* session = stream->session;
     if(!stream->active || !session) return;
-    rpc_send_preencoded(session, stream->frame_buffer, stream->wire_header_size + SCREEN_PIXELS);
+
+    uint8_t header[RPC_WIRE_HEADER_MAX_SIZE];
+    size_t header_size = rpc_frame_build_wire_header(header, sizeof(header), JD9853_WIDTH, JD9853_HEIGHT, stream->encoding, stream->data_size);
+    furi_check(header_size <= RPC_WIRE_HEADER_MAX_SIZE);
+
+    uint8_t* message = stream->frame_buffer + RPC_WIRE_HEADER_MAX_SIZE - header_size;
+    memcpy(message, header, header_size);
+    rpc_send_preencoded(session, message, header_size + stream->data_size);
 }
 
-/* ── Framebuffer callback: runs in GUI thread ───────────────────────────── */
+// GUI thread, after every redraw
 static void rpc_screen_fb_callback(const uint8_t* data, size_t width, size_t height, void* context) {
+    UNUSED(data);
+    UNUSED(width);
+    UNUSED(height);
     RpcScreenStream* stream = (RpcScreenStream*)context;
     if(!stream->active) return;
 
-    /* Quick copy — non-blocking for the GUI thread */
-    if(furi_mutex_acquire(stream->mutex, 0) != FuriStatusOk) return;
-
-    memcpy(stream->frame_buffer + stream->wire_header_size, data, width * height);
-    stream->width = width;
-    stream->height = height;
-    furi_mutex_release(stream->mutex);
-
-    /* Signal the stream thread to send the frame */
+    // The stream thread takes the frame itself after a send, so the newest redraw is never lost
     furi_thread_flags_set(furi_thread_get_id(stream->thread), RpcScreenEventTypeNewFrame);
+}
+
+// Stream thread, with the GUI locked
+static void rpc_screen_encode_frame(const uint8_t* data, size_t width, size_t height, void* context) {
+    RpcScreenStream* stream = (RpcScreenStream*)context;
+
+    // Redraws raise the flag under the same lock, so this frame covers them all
+    furi_thread_flags_clear(RpcScreenEventTypeNewFrame);
+
+    const size_t size = width * height;
+    furi_check(size == SCREEN_PIXELS);
+    uint8_t* pixels = stream->frame_buffer + RPC_WIRE_HEADER_MAX_SIZE;
+    if(rle_compress(data, size, pixels, size, 1, &stream->data_size)) {
+        stream->encoding = Flipper_One_Frame_Encoding_RUN_LENGTH;
+    } else {
+        memcpy(pixels, data, size);
+        stream->data_size = size;
+        stream->encoding = Flipper_One_Frame_Encoding_PLAIN;
+    }
 }
 
 /* ── Screen stream thread: runs event loop until stopped ────────────────── */
@@ -143,10 +159,8 @@ static int32_t rpc_screen_stream_thread(void* context) {
     while(true) {
         uint32_t flags = furi_thread_flags_wait(RpcScreenEventTypeAll, FuriFlagWaitAny, FuriWaitForever);
         if(flags & RpcScreenEventTypeNewFrame) {
-            if(furi_mutex_acquire(stream->mutex, FuriWaitForever) == FuriStatusOk) {
-                rpc_screen_send_frame(stream);
-                furi_mutex_release(stream->mutex);
-            }
+            gui_read_framebuffer(stream->gui, rpc_screen_encode_frame, stream);
+            rpc_screen_send_frame(stream);
         }
         if(flags & RpcScreenEventTypeStop) {
             break;
@@ -176,35 +190,15 @@ void rpc_start_virtual_display_handler(const Flipper_One_Rpc_RpcMessage* message
         return;
     }
 
-    /* Single allocation: struct + wire buffer (header + pixels) */
-
-    /* Build header once into a stack buffer to measure its size */
-    uint8_t header_tmp[128];
-    size_t header_size = rpc_frame_build_wire_header(header_tmp, sizeof(header_tmp), JD9853_WIDTH, JD9853_HEIGHT);
-
-    if(header_size != RPC_EXPECTED_WIRE_HEADER_SIZE) {
-        FURI_LOG_W(
-            TAG,
-            "Wire header size changed: expected %u, got %u — "
-            "check .proto field numbering or nanopb version",
-            (unsigned)RPC_EXPECTED_WIRE_HEADER_SIZE,
-            (unsigned)header_size);
-    }
-
-    size_t alloc_size = sizeof(RpcScreenStream) + header_size + SCREEN_PIXELS;
+    size_t alloc_size = sizeof(RpcScreenStream) + RPC_WIRE_HEADER_MAX_SIZE + SCREEN_PIXELS;
     uint8_t* mem_block = malloc(alloc_size);
     RpcScreenStream* stream = (RpcScreenStream*)mem_block;
     stream->frame_buffer = mem_block + sizeof(RpcScreenStream);
-    stream->wire_header_size = header_size;
-
-    /* Copy the pre-built header into the allocated buffer */
-    memcpy(stream->frame_buffer, header_tmp, header_size);
+    stream->data_size = 0;
+    stream->encoding = Flipper_One_Frame_Encoding_PLAIN;
 
     stream->session = session;
     stream->active = true;
-    stream->width = 0;
-    stream->height = 0;
-    stream->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     stream->thread = NULL;
     stream->done_sem = furi_semaphore_alloc(1, 0);
 
@@ -247,7 +241,6 @@ void rpc_stop_virtual_display_handler(const Flipper_One_Rpc_RpcMessage* message,
 
     furi_semaphore_free(stream->done_sem);
 
-    furi_mutex_free(stream->mutex);
     free(stream); /* single block frees frame_buffer too */
     rpc_screen_stream = NULL;
 #ifdef SRV_RPC_DEBUG
