@@ -10,9 +10,10 @@ file with -o, and written on the device with `otp program OTP<n> <hex>`:
     otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file>
     otp.py load <hex or file>
 
-A block argument is hex, as `otp dump OTP<n>` prints it (any case, spaces
-allowed), or else the path of a file holding the block. Sign OTP1 and OTP2 as
-the device holds them: what `otp dump` reads back.
+A block argument is the path of a file holding the block or, if there is no
+such file, hex as `otp dump OTP<n>` prints it (any case, spaces allowed). Sign
+OTP1 and OTP2 as the device holds them: what `otp dump` reads back, byte for
+byte.
 
 Keep the blocks sent: a write cut short is finished by sending the same block
 again, byte for byte. A block made anew differs (its timestamp at least) and
@@ -206,9 +207,10 @@ class Otp3(Block):
 BLOCKS = {cls.INDEX: cls for cls in (Otp1, Otp2, Otp3)}
 
 
-def show(block: Block, output: str = None, hex_only: bool = False):
-    """Print a block's fields, or only its hex; save it to output, or print its raw hex"""
-    data = block.to_bytes()
+def show(block: Block, output: str = None, hex_only: bool = False, data: bytes = None):
+    """Print a block's fields, or only its hex; save it to output, or print its raw hex.
+    data: the bytes a block read was read from, shown as they are"""
+    data = data or block.to_bytes()
     if output:
         try:
             with open(output, "xb") as f:
@@ -227,14 +229,16 @@ def show(block: Block, output: str = None, hex_only: bool = False):
         print(f"  Raw: {data.hex()}")
 
 
-def read_block(argument: str, cls=Block) -> Block:
-    """A block from hex text, as `otp dump` prints it, or else from a file"""
-    if HEX_ARGUMENT.fullmatch(argument):
+def read_block(argument: str, cls=Block) -> tuple:
+    """(block, its bytes) from the file of that name, or else from hex text as
+    `otp dump` prints it. The bytes are what is signed: the fields do not keep
+    every one (those after a string's NUL), so the block rebuilt may differ."""
+    if not os.path.isfile(argument) and HEX_ARGUMENT.fullmatch(argument):
         data = bytes.fromhex("".join(argument.split()))
     else:
         with open(argument, "rb") as f:
             data = f.read()
-    return cls.from_bytes(data)
+    return cls.from_bytes(data), data
 
 
 def parse_hex_text(text: str):
@@ -306,8 +310,9 @@ def load_public_key(path: str, key_id: int) -> bytes:
     return key
 
 
-def signed_data(chip_id: bytes, block: Block) -> bytes:
-    return chip_id + f"-otp{block.INDEX}-".encode() + block.to_bytes()
+def signed_data(chip_id: bytes, index: int, data: bytes) -> bytes:
+    """What block index's signature covers: data, the block's bytes"""
+    return chip_id + f"-otp{index}-".encode() + data
 
 
 def write_new(path: str, data: bytes, mode: int):
@@ -355,12 +360,12 @@ def cmd_create_otp3(args):
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
     key = load_private_key(args.private_key)
-    otp1, otp2 = read_block(args.otp1, Otp1), read_block(args.otp2, Otp2)
+    (otp1, otp1_data), (_, otp2_data) = read_block(args.otp1, Otp1), read_block(args.otp2, Otp2)
     signatures = []
-    for block in (otp1, otp2):
+    for index, data in ((1, otp1_data), (2, otp2_data)):
         # Deterministic (RFC 6979): the same blocks and key give the same OTP3
         ecdsa = ec.ECDSA(hashes.SHA256(), deterministic_signing=True)
-        r, s = decode_dss_signature(key.sign(signed_data(otp1.chip_id, block), ecdsa))
+        r, s = decode_dss_signature(key.sign(signed_data(otp1.chip_id, index, data), ecdsa))
         signatures.append(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
     show(Otp3(args.timestamp, args.key_id, CURVE_SECP256R1, public_bytes(key.public_key()), *signatures), args.output, args.hex)
 
@@ -371,7 +376,7 @@ def cmd_verify(args):
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
-    otp1, otp2, otp3 = read_block(args.otp1, Otp1), read_block(args.otp2, Otp2), read_block(args.otp3, Otp3)
+    (otp1, otp1_data), (_, otp2_data), (otp3, _) = read_block(args.otp1, Otp1), read_block(args.otp2, Otp2), read_block(args.otp3, Otp3)
     if otp3.curve != CURVE_SECP256R1:
         raise SystemExit(f"OTP3 curve {otp3.curve}: only {CURVE_SECP256R1} (P-256) is known")
     if args.public_key:
@@ -383,19 +388,20 @@ def cmd_verify(args):
     ok = otp3.public_key == expected
     print(f"Key: {source}" if ok else f"Key: OTP3 carries another key than {source}")
     public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + expected)
-    for block, signature in ((otp1, otp3.otp1_signature), (otp2, otp3.otp2_signature)):
+    for index, data, signature in ((1, otp1_data, otp3.otp1_signature), (2, otp2_data, otp3.otp2_signature)):
         der = encode_dss_signature(int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big"))
         try:
-            public.verify(der, signed_data(otp1.chip_id, block), ec.ECDSA(hashes.SHA256()))
-            print(f"OTP{block.INDEX} signature: valid")
+            public.verify(der, signed_data(otp1.chip_id, index, data), ec.ECDSA(hashes.SHA256()))
+            print(f"OTP{index} signature: valid")
         except InvalidSignature:
-            print(f"OTP{block.INDEX} signature: INVALID")
+            print(f"OTP{index} signature: INVALID")
             ok = False
     sys.exit(0 if ok else 1)
 
 
 def cmd_load(args):
-    show(read_block(args.block), hex_only=args.hex)
+    block, data = read_block(args.block)
+    show(block, hex_only=args.hex, data=data)
 
 
 def parse_mac(text: str) -> bytes:
@@ -444,7 +450,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     now = int(time.time())
-    block_help = "hex, as `otp dump` prints it, or a file"
+    block_help = "a file, or hex as `otp dump` prints it"
 
     def add_output(s):
         s.add_argument("-o", "--output", help="save to this file, which must not exist")

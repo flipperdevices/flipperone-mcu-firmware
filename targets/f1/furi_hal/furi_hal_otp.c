@@ -511,7 +511,12 @@ static bool furi_hal_otp_bootsel_led_write(void) {
         furi_hal_otp_write_ecc(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1);
     }
     furi_hal_otp_rows_finish(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1);
-    // The bootrom does not check what it wrote
+    // The bootrom does not check what it wrote, and the enable flag cannot be
+    // taken back: set only once the pin reads back right
+    if(!furi_hal_otp_rows_done(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1)) {
+        FURI_LOG_E(TAG, "BOOTSEL LED: config row reads back wrong");
+        return false;
+    }
     return furi_hal_otp_write_raw_copies(OTP_DATA_BOOT_FLAGS0_ROW, OTP_DATA_BOOT_FLAGS0_ENABLE_BOOTSEL_LED_BITS) && furi_hal_otp_bootsel_led_valid();
 }
 #endif

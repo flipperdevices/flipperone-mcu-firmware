@@ -129,7 +129,7 @@ otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file> [--
 otp.py load <hex or file>
 ```
 
-- A block argument is hex as `otp dump` prints it (any case, spaces allowed), or else the path of a file.
+- A block argument is the path of a file or, if there is no such file, hex as `otp dump` prints it (any case, spaces allowed). A block read is signed and verified as it is, byte for byte, even where its fields do not hold every byte (those after a string's NUL).
 - `create-otp*` print the block's fields and hex; `--hex` prints only the hex, `-o` saves it to a new file. `--timestamp` sets the header's, now by default.
 - `generate-key` makes a P-256 key pair. The private key file is created readable by its owner only. `--public-key` saves the public half, X ‖ Y, as one line of hex.
 - A new public key goes into `furi_hal_otp_keys.h` as a new braced entry at the end of the table: its index is the key id. `xxd` prints its bytes in the table's layout:
