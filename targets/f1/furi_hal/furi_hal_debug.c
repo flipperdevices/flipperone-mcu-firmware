@@ -118,6 +118,9 @@ void furi_hal_fault_handler_c(uint32_t* stack_frame, uint32_t exc_return, uint32
     uint32_t psp_val;
     __asm volatile("mrs %0, psp" : "=r"(psp_val));
 
+    /* The frame is already saved: do not wait for a lock its holder cannot release */
+    furi_log_enter_crash_mode();
+
     FURI_LOG_E(TAG, "%s: pc=0x%08lX lr=0x%08lX psr=0x%08lX exc_return=0x%08lX", name, pc, lr_st, psr, exc_return);
     FURI_LOG_E(TAG, "R0=0x%08lX R1=0x%08lX R2=0x%08lX R3=0x%08lX",
                r0, r1, r2, r3);
