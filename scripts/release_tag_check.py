@@ -6,9 +6,10 @@
 Release candidates are tagged `X.Y.Z-rcN` on merge commits of `release-candidate`,
 releases `X.Y.Z` on merge commits of `release`, and a release merges in the commit
 tagged as one of its release candidates without changing its tree. Each tag is the only
-version tag on its commit and higher than every version tag in its history, a release
-merges the latest release candidate of its version, and no release candidate follows it. Reads the branches as `origin/<name>`, so it needs a full clone. docs/Releasing.md
-has the flow.
+version tag on its commit, higher than every version tag in its history and lower than
+every one on a later commit of its branch. A release merges the latest release candidate
+of its version, which passes these checks too, and no release candidate follows it. Reads
+the branches as `origin/<name>`, so it needs a full clone. docs/Releasing.md has the flow.
 """
 
 import argparse
@@ -59,8 +60,16 @@ class Repository:
     def tree(self, commit: str) -> str:
         return self.git('rev-parse', f'{commit}^{{tree}}')
 
-    def first_parent_history(self, branch: str) -> set[str]:
-        return set(self.git('rev-list', '--first-parent', f'{self.remote}/{branch}').split())
+    def first_parent_history(self, branch: str) -> list[str]:
+        """The branch's first-parent commits, newest first."""
+        return self.git('rev-list', '--first-parent', f'{self.remote}/{branch}').split()
+
+    def tags_by_commit(self) -> dict[str, list[str]]:
+        tags: dict[str, list[str]] = {}
+        for line in self.git('for-each-ref', '--format=%(objectname) %(*objectname) %(refname:short)', 'refs/tags').splitlines():
+            *objects, name = line.split()
+            tags.setdefault(objects[-1], []).append(name)  # an annotated tag's commit comes second
+        return tags
 
     def version_tags(self, merged_into: str | None = None) -> dict[str, tuple[int, int, int, int]]:
         arguments = ['tag', '--list'] + (['--merged', merged_into] if merged_into else [])
@@ -102,7 +111,8 @@ def check(repository: Repository, tag: str) -> None:
     parents = repository.parents(commit)
     if len(parents) < 2:
         raise PolicyError(f'{tag} is on {commit[:8]}, which is not a merge commit')
-    if commit not in repository.first_parent_history(branch):
+    history = repository.first_parent_history(branch)
+    if commit not in history:
         raise PolicyError(f'{tag} is not on the first-parent history of {branch}')
     tags = repository.version_tags()
     aliases = [other for other in repository.tags_at(commit) if other in tags and other != tag]
@@ -112,6 +122,11 @@ def check(repository: Repository, tag: str) -> None:
     for other, other_version in repository.version_tags(merged_into=commit).items():
         if other != tag and other_version >= version:
             raise PolicyError(f'{tag} is not higher than {other}, which it contains')
+    by_commit = repository.tags_by_commit()
+    for later in history[:history.index(commit)]:
+        for other in by_commit.get(later, []):
+            if other in tags and tags[other] <= version:
+                raise PolicyError(f'{tag} is not lower than {other}, on a later commit of {branch}')
 
     release = '.'.join(str(part) for part in version[:3])
     if is_rc:
@@ -137,6 +152,10 @@ def check(repository: Repository, tag: str) -> None:
         raise PolicyError(f'{candidate_tags[0]} is not on the first-parent history of {RC_BRANCH}')
     if repository.tree(candidate) != repository.tree(commit):
         raise PolicyError(f'{tag} changes the tree of {candidate_tags[0]}')
+    try:
+        check(repository, candidate_tags[0])
+    except PolicyError as error:
+        raise PolicyError(f'{tag} merges {candidate_tags[0]}, which breaks the policy: {error}') from error
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

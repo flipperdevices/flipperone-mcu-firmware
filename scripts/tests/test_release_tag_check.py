@@ -38,7 +38,7 @@ class Repo:
         self.publish()
 
     def merge(self, source, into, *, change=None):
-        """A merge commit, as a GitHub merge-commit PR makes; `change` edits the result first."""
+        """A --no-ff merge commit, as a maintainer makes locally; `change` edits the result first."""
         self.git('switch', '-q', into)
         self.git('merge', '-q', '--no-ff', '--no-commit', source)
         if change:
@@ -81,8 +81,13 @@ def test_accepts_the_policy_flow(released):
 
 
 def test_accepts_a_cherry_pick_through_a_merge(released):
+    released.commit('three')  # on dev, not for the release candidate
+    (released.path / 'fix.txt').write_text('fix\n')
+    released.git('add', '.')
+    released.git('commit', '-q', '-m', 'fix')
+    fix = released.git('rev-parse', 'HEAD')
     released.git('switch', '-q', '-c', 'fix', 'release-candidate')
-    released.commit('fix', branch='fix')
+    released.git('cherry-pick', fix)
     released.merge('fix', 'release-candidate')
     released.tag('0.2.1-rc1')
 
@@ -191,6 +196,22 @@ def test_accepts_reruns_of_every_candidate_after_the_release(repo):
 
     for tag in ('0.2.0-rc1', '0.2.0-rc2', '0.2.0'):
         repo.check(tag)
+
+
+def test_refuses_a_tag_on_a_commit_older_than_a_lower_tag(repo):
+    repo.commit('two')
+    older = repo.merge('dev', 'release-candidate')
+    repo.commit('three')
+    repo.merge('dev', 'release-candidate')
+    repo.git('tag', '-a', '-m', 'annotated', '0.2.0-rc1')
+    repo.tag('0.2.0-rc2', older)
+
+    with pytest.raises(release_tag_check.PolicyError, match='not lower than 0.2.0-rc1, on a later commit of release-candidate'):
+        repo.check('0.2.0-rc2')
+    repo.merge('0.2.0-rc2', 'release')
+    repo.tag('0.2.0')
+    with pytest.raises(release_tag_check.PolicyError, match='merges 0.2.0-rc2, which breaks the policy'):
+        repo.check('0.2.0')
 
 
 def test_refuses_a_release_candidate_of_a_released_version(released):

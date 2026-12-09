@@ -6,7 +6,7 @@ Work lands on `dev`. Release candidates are cut on `release-candidate`, releases
 
 - `release-candidate` takes merges from `dev`, and in urgent cases a cherry-pick of a `dev` commit.
 - `release` takes merges from `release-candidate` only.
-- Only maintainers and admins can push to `release*` branches, and nobody can force-push them: two repository rulesets enforce this. Maintainers merge in a local checkout and push.
+- Only maintainers and admins can push to `release*` branches and create, move or delete version tags (`[0-9]*`), and nobody can force-push the branches: three repository rulesets enforce this. Maintainers merge in a local checkout and push.
 - CI builds and publishes the tags. Pushes to the branches themselves build nothing.
 
 ## Release candidate
@@ -44,10 +44,10 @@ git push origin release 0.2.0
 
 - The tag is `X.Y.Z` or `X.Y.Z-rcN` and fits the image's version item: major, minor and patch 0–255, N 1–254, not `0.0.x`.
 - The tagged commit is a merge commit on the first-parent history of `release-candidate` (for `-rcN`) or `release` (for a release).
-- It is the only version tag on its commit, and higher than every version tag in its history.
+- It is the only version tag on its commit, higher than every version tag in its history, and lower than every version tag on a later commit of that first-parent history.
 - No release candidate of a version follows its release.
-- A release merges in the latest release candidate of its version, a commit of `release-candidate`, and keeps that commit's tree.
+- A release merges in the latest release candidate of its version, a commit of `release-candidate` whose tag passes these checks too, and keeps that commit's tree.
 
-The build itself then takes the tag as the version, and fails on a tag outside the version item's range.
+The build itself then takes the tag as the version, and fails on a tag outside the version item's range, on a tag that only starts like a version, and on a tag build whose tree differs from the tag.
 
 Untagged builds rank below every release, which decides what the other slot keeps after an update: [Building.md](Building.md#versions), [Flashing.md](Flashing.md#slots).
