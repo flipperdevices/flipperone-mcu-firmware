@@ -57,10 +57,25 @@ def test_block_from_hex_in_any_form_or_file(tmp_path):
     data = make_otp1().to_bytes()
     spaced = " ".join(f"{b:02X}" for b in data)
     for argument in (data.hex(), data.hex().upper(), spaced):
-        assert otp.read_block(argument, otp.Otp1) == make_otp1()
+        assert otp.read_block(argument, otp.Otp1) == (make_otp1(), data)
     path = tmp_path / "otp1.bin"
     path.write_bytes(data)
-    assert otp.read_block(str(path), otp.Otp1) == make_otp1()
+    assert otp.read_block(str(path), otp.Otp1) == (make_otp1(), data)
+
+
+def test_a_file_named_in_hex_digits_is_read_as_a_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "1234").write_bytes(make_otp1().to_bytes())
+    assert run("load", "1234") == 0
+
+
+def otp2_with_bytes_after_name():
+    """An OTP2 with a valid CRC whose name holds a byte after its NUL, which the fields drop"""
+    data = bytearray(make_otp2().to_bytes())
+    data[otp.struct.calcsize(otp.HEADER) + 48 + 8] = 0x41
+    data[-2:] = otp.struct.pack("<H", otp.crc16(bytes(data[4:-2])))
+    assert otp.Otp2.from_bytes(bytes(data)).to_bytes() != data
+    return bytes(data)
 
 
 def test_region_is_two_letters_or_world():
@@ -118,10 +133,28 @@ def test_another_key_or_block_does_not_verify(signed):
 def test_signing_is_deterministic(signed):
     tmp_path, _, otp1, otp2, otp3 = signed
     again = tmp_path / "again.bin"
-    timestamp = otp.read_block(str(otp3)).timestamp
+    timestamp = otp.read_block(str(otp3))[0].timestamp
     args = ("create-otp3", "--private-key", tmp_path / "key.pem", "--key-id", 0, "--otp1", otp1, "--otp2", otp2)
     assert run(*args, "--timestamp", timestamp, "-o", again) == 0
     assert again.read_bytes() == otp3.read_bytes()
+
+
+def test_blocks_are_signed_byte_for_byte(signed):
+    """As the firmware checks them: the bytes read, not the block rebuilt from its fields"""
+    tmp_path, public, otp1, _, _ = signed
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    otp2 = otp2_with_bytes_after_name()
+    otp3 = tmp_path / "odd.otp3"
+    args = ("--otp1", otp1, "--otp2", otp2.hex())
+    assert run("create-otp3", "--private-key", tmp_path / "key.pem", "--key-id", 0, *args, "-o", otp3) == 0
+    assert run("verify", *args, "--otp3", otp3, "--public-key", public) == 0
+    signature = otp.Otp3.from_bytes(otp3.read_bytes()).otp2_signature
+    key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + bytes.fromhex(public.read_text()))
+    der = encode_dss_signature(int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big"))
+    key.verify(der, CHIP_ID + b"-otp2-" + otp2, ec.ECDSA(hashes.SHA256()))
 
 
 OTP1_ARGS = ("create-otp1", "--hw-version", 1, "--target", 2, "--body", 1, "--connect", 1, "--chip-id", CHIP_ID.hex())
