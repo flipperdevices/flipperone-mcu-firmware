@@ -74,6 +74,14 @@ def test_identity_restates_the_tree_the_build_compiled(repository, tmp_path):
     assert image_version(tmp_path) == (0, 0, written['version'])
 
 
+def test_binary_info_build_date_is_the_commit_date(repository, tmp_path):
+    _, identity = generate(repository, tmp_path)
+
+    text = (tmp_path / 'generated' / 'version.image.h').read_text()
+    date = json.loads(identity.read_text())['date']
+    assert f'#define PICO_PROGRAM_BUILD_DATE     "{date}"' in text
+
+
 def test_untagged_version_counts_the_commits(repository, tmp_path):
     (repository / 'tracked.txt').write_text('two\n')
     git(repository, 'commit', '-q', '-am', 'two')
