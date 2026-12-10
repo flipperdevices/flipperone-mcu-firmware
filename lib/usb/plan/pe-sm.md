@@ -276,7 +276,11 @@ explicit-контрактом.
 2. Если `HardResetCounter > nHardResetCount (2)` → `PE_SRC_Disabled` (partner unresponsive; запустить NoResponseTimer — см. §12).
 3. Иначе:
    - `prl.send_hard_reset()` — асинхронно через FUSB302.
-4. Ждать `PRL: HardResetSent` (или `I_HARDSENT`).
+4. Ждать `PRL: HardResetSent` (или `I_HARDSENT`), не дольше
+   `UCSI_PPM_PE_HARD_RESET_COMPLETE_MS` (20 мс; tHardResetComplete 5 мс плюс
+   задержка тика). По истечении — тот же путь, что по событию: TC пересобирает
+   PHY (SW_RESET), PRL чистит FIFO, PE рестартует; сброс засчитан в
+   HardResetCounter.
 
 **Переход**:
 - `PRL: HardResetSent` → `PE_SRC_Transition_to_default`.
@@ -431,7 +435,8 @@ explicit-контрактом.
    - Если > nHardResetCount → `PE_SNK_Disabled` (запустить NoResponseTimer).
    - Иначе `prl.send_hard_reset()`.
 
-**Переход**: `PRL: HardResetSent` → `PE_SNK_Transition_to_default`.
+**Переход**: `PRL: HardResetSent` → `PE_SNK_Transition_to_default`. Ожидание
+ограничено так же, как у источника (§2.11, `UCSI_PPM_PE_HARD_RESET_COMPLETE_MS`).
 
 ### 3.12 PE_SNK_Hard_Reset_Received
 

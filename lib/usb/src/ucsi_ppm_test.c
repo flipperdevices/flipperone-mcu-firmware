@@ -4805,6 +4805,46 @@ static void simulate_tx_retry_fail(UcsiPpm* ppm) {
     ucsi_ppm_tick(ppm);
 }
 
+// A Hard Reset the chip never reports as sent (I_HARDSENT lost between
+// failed I2C transactions, bench 2026-12-10) used to leave PE in
+// PendingHardResetSent for good: no timer, no detach, a dead port until the
+// MCU rebooted. Now the wait is bounded, and on expiry the port is rebuilt
+// the way the event would have rebuilt it.
+static bool test_pe_hard_reset_without_hardsent_times_out(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    simulate_bc_lvl_changed(ppm, 0b10u);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 600; // SinkWaitCapTimer: our Hard Reset goes out
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 20u);
+
+    // Still within the window: nothing happens without the chip's word.
+    mock_txns_reset();
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+
+    // Past it: the chip is rebuilt (SW_RESET) and PE restarts as after
+    // HardResetSent; the reset still counts against nHardResetCount.
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
+    const Fusb302ResetRegBits sw_reset = {.sw_reset = 1};
+    TEST_ASSERT(mock_any_write_to(Fusb302RegReset, *(const uint8_t*)&sw_reset));
+
+    // A late I_HARDSENT after that changes nothing in PE.
+    simulate_hard_reset_sent(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
     // PD R3.0 §8.3.3.3.2: after a Hard Reset the sink sits in PE_SNK_Discovery
     // until VBUS is back, and only then PE_SNK_Wait_for_Capabilities starts
@@ -8431,6 +8471,7 @@ static const TestEntry k_tests[] = {
 
     // L3 PE Hard Reset orchestration.
     TEST_ENTRY(test_pe_snk_hard_reset_sent_returns_to_wait_caps),
+    TEST_ENTRY(test_pe_hard_reset_without_hardsent_times_out),
     TEST_ENTRY(test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset),
     TEST_ENTRY(test_pe_snk_caps_after_vbus_recovery_negotiate),
     TEST_ENTRY(test_pe_src_hard_reset_sent_returns_to_send_caps),

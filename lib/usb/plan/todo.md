@@ -40,17 +40,6 @@
 - [ ] **Source_Capabilities во время нашей DR_Swap / PR_Swap** — уходят в
       Not_Supported. Правильно — отменить свою AMS и пойти в Evaluate.
       Редко, но при коллизии с повтором Source_Caps воспроизводимо.
-- [ ] **PendingHardResetSent без таймаута.** `pe_request_hard_reset` ждёт
-      I_HARDSENT от чипа, и если его не будет (запись Hard Reset в чип
-      потерялась на шине), PE стоит в этом состоянии вечно: партнёр шлёт
-      Source_Capabilities, мы молчим, OPM видит мёртвый порт. Ограничить
-      tHardResetComplete (5 мс) с запасом и либо повторить, либо идти в
-      restart как по HardResetSent. Снято на стенде 2026-12-10: сбои I2C к
-      FUSB302 на стадии загрузчика хоста (он, в отличие от основного Linux,
-      ходит в общую шину), фантомный
-      HardResetRx, наш Hard Reset через 465 мс и тишина. Переподключение
-      партнёра не помогает: пока PE в этом состоянии, TC не считает пропажу
-      VBUS detach-ем, порт мёртв до перезагрузки MCU.
 - [ ] **Сбой I2C принимается за данные.** Там же: `i2c trx failed` к 0x22 дал
       «vbus lost», «rx token 00», HardResetRx и «collision with no message in
       flight» подряд. Неудачное чтение регистров прерываний / статуса должно

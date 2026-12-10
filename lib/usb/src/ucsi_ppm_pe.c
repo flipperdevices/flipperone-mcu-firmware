@@ -100,6 +100,12 @@
 #define UCSI_PPM_PE_SINK_REQUEST_MS    100u
 #define UCSI_PPM_PE_CAPS_COUNT_MAX     50u // nCapsCount
 #define UCSI_PPM_PE_HARD_RESET_MAX     2u // nHardResetCount (PD R3.0 Table 7.12)
+// How long a Hard Reset we asked the chip to send may go without I_HARDSENT.
+// tHardResetComplete is 5 ms (PD R3.0 Table 6-68); the rest is tick latency.
+// Seen on the bench (2026-12-10): the request landed between failed I2C
+// transactions, the chip never reported the reset, and PE waited for it for
+// good — a dead port that a replug does not revive.
+#define UCSI_PPM_PE_HARD_RESET_COMPLETE_MS 20u
 #define UCSI_PPM_PE_PS_SOURCE_OFF_MS   750u // tPSSourceOff (PR_Swap §6.6.x)
 #define UCSI_PPM_PE_PS_SOURCE_ON_MS    480u // tPSSourceOn
 // Empirical settle delay after the sink→source SWITCHES0 flip + OTG enable
@@ -316,7 +322,9 @@ static void pe_request_hard_reset(UcsiPpm* ppm) {
     }
     ppm->pe_hard_reset_counter++;
     pe_set_state(ppm, (int)UcsiPpmPePendingHardResetSent);
-    // No PE timer here — completion arrives as HardResetSent from the chip.
+    // Completion arrives as HardResetSent from the chip; the timer is the
+    // bound on that, see UCSI_PPM_PE_HARD_RESET_COMPLETE_MS.
+    pe_arm_timer(ppm);
 }
 
 // Header for a PD message we originate. Power role tracks tc_role_is_src;
@@ -1734,6 +1742,25 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPeSnkWaitForAccept:
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
         break;
+    case(int)UcsiPpmPePendingHardResetSent:
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS)) {
+            // The chip owes us I_HARDSENT and is not paying. Whether the
+            // pattern went out is unknowable from here; what is known is
+            // that waiting longer gets nothing. Take the path the event
+            // would have taken, in the order the PHY fan-out uses: TC
+            // rebuilds the chip (a SW_RESET, which also recovers a chip
+            // left with half-written registers by failed transactions),
+            // PRL flushes, PE restarts. Counted as the Hard Reset it was.
+            UCSI_LOG_W(
+                ppm,
+                "no I_HARDSENT within %u ms, treating the hard reset as sent",
+                (unsigned)UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
+            const UcsiPpmPhyEvent sent = {.kind = UcsiPpmPhyEventHardResetSent};
+            ucsi_ppm_tc_handle_phy_event(ppm, &sent);
+            ucsi_ppm_prl_handle_phy_event(ppm, &sent);
+            pe_restart_after_hard_reset(ppm);
+        }
+        break;
     case(int)UcsiPpmPeSnkReady:
         // SinkRequestTimer: the Request a Wait put off goes out again.
         if(ppm->pe_snk_request_retry_pending && pe_timer_expired(ppm, UCSI_PPM_PE_SINK_REQUEST_MS)) {
@@ -1944,6 +1971,8 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeSnkWaitForPsRdy:
     case(int)UcsiPpmPeSrcTransitionSupply:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
+    case(int)UcsiPpmPePendingHardResetSent:
+        return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
     case(int)UcsiPpmPeSrcSendCapabilities:
         if(ppm->pe_typec_only) return UCSI_PPM_NO_TIMEOUT;
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SOURCE_CAP_MS);
