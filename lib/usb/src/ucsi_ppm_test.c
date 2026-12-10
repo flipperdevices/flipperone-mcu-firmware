@@ -126,6 +126,9 @@ static bool g_mock_int_n_low = false;
 // While non-zero, every write to FIFOS is NACKed (as the chip does for a while
 // after the power-role flip) and the count goes down by one.
 static unsigned g_mock_fifos_nack_count = 0;
+// While non-zero, every register write fails (the bus is gone) and the count
+// goes down by one.
+static unsigned g_mock_write_fail_count = 0;
 
 // Clears only the transaction log, so a test can isolate what it triggered from
 // what setup left behind.
@@ -159,6 +162,7 @@ static void mock_i2c_reset(void) {
     g_test_partner_msg_id = 0;
     g_mock_int_n_low = false;
     g_mock_fifos_nack_count = 0;
+    g_mock_write_fail_count = 0;
 }
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
@@ -166,6 +170,10 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     if(g_mock_txn_count >= MOCK_I2C_MAX_TXNS) return UcsiPpmStatusInternal;
     // A one-byte write is the register address of a read that follows; the
     // chip takes those while it refuses the frames.
+    if(len >= 2u && g_mock_write_fail_count > 0u) {
+        g_mock_write_fail_count--;
+        return UcsiPpmStatusHalError;
+    }
     if(len >= 2u && data[0] == Fusb302RegFifos && g_mock_fifos_nack_count > 0u) {
         // Nothing reached the chip: the transaction is not recorded.
         g_mock_fifos_nack_count--;
@@ -5912,6 +5920,77 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     return true;
 }
 
+// A read the bus corrupted comes back as all ones (bench 2026-12-10, another
+// master during the host's boot). Decoded, that is Rp 3 A, a collision, VBUS
+// back and a Hard Reset from the partner in one go, and it took the port
+// down. The chip cannot produce such a block, so the pump drops it whole.
+static bool test_phy_pump_drops_an_all_ones_block(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    const uint8_t last_bc_lvl = ppm->tc_last_bc_lvl;
+
+    for(uint8_t reg = Fusb302RegInterruptA; reg <= Fusb302RegInterrupt; ++reg) {
+        g_mock_regs[reg] = 0xFFu;
+    }
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+
+    // Nothing moved: no hard reset rebuild (SW_RESET), no detach, no PE
+    // restart, no Rp change.
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
+    TEST_ASSERT(ppm->tc_last_bc_lvl == last_bc_lvl);
+    TEST_ASSERT(!ppm->tc_vbus_lost);
+    const Fusb302ResetRegBits sw_reset = {.sw_reset = 1};
+    TEST_ASSERT(!mock_any_write_to(Fusb302RegReset, *(const uint8_t*)&sw_reset));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The chip's configuration is TC's to keep. When a write of it fails — the
+// bench case: the rebuild after a Hard Reset landed on a bus another master
+// held — TC re-applies the whole configuration for its state from the tick
+// until the chip takes it, rather than carrying on with a chip that has half
+// of it.
+static bool test_tc_reapplies_the_chip_configuration_after_a_failed_write(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+
+    // The partner's Hard Reset: TC rebuilds the chip, and the bus refuses
+    // every write of that rebuild.
+    g_mock_write_fail_count = 1000;
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(ppm->tc_phy_config_pending);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+
+    // Still refused: still pending, tried again.
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_phy_config_pending);
+    TEST_ASSERT(ppm->tc_phy_config_attempts >= 1u);
+
+    // The bus is back: the rebuild lands in full — reset, masks, CC routing,
+    // AUTO_CRC — and the retry is over.
+    g_mock_write_fail_count = 0;
+    mock_txns_reset();
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->tc_phy_config_pending);
+    const Fusb302ResetRegBits sw_reset = {.sw_reset = 1};
+    TEST_ASSERT(mock_any_write_to(Fusb302RegReset, *(const uint8_t*)&sw_reset));
+    TEST_ASSERT(mock_any_write_to(Fusb302RegMask, (1u << 2) | (1u << 3) | (1u << 6) /* WAKE, ALERT, ACTIVITY masked */));
+    TEST_ASSERT(mock_any_write_with_bits(Fusb302RegSwitches0, 1u << 2 /* MEAS_CC1 */));
+    TEST_ASSERT(mock_any_write_with_bits(Fusb302RegSwitches1, 1u << 2 /* AUTO_CRC */));
+    TEST_ASSERT(((g_mock_regs[Fusb302RegControl0] >> 5) & 1u) == 0u); // INT_MASK clear
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) > 10u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_prl_spec_rev_defaults_to_pd3(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
@@ -8501,6 +8580,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_phy_pump_reads_the_status_block_in_one_burst),
     TEST_ENTRY(test_phy_control0_int_mask_stays_clear_after_attach),
     TEST_ENTRY(test_prl_flush_defers_to_the_pump_while_int_n_is_low),
+    TEST_ENTRY(test_phy_pump_drops_an_all_ones_block),
+    TEST_ENTRY(test_tc_reapplies_the_chip_configuration_after_a_failed_write),
     TEST_ENTRY(test_prl_refused_write_is_retried_with_the_same_id),
     TEST_ENTRY(test_prl_refused_write_gives_up_after_the_limit),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),

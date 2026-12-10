@@ -801,6 +801,26 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     const uint8_t status1 = block[3];
     const uint8_t intr = block[4];
 
+    // A transaction the bus corrupted can still come back as success: the
+    // PIO master detects a NACK on the address byte only, and data bytes
+    // nobody drives read as ones. Decoded, a block of 0xFF is every event
+    // at once — Rp 3 A, collision, VBUS back, a Hard Reset from the partner
+    // — and that is exactly what took a port down on the bench (2026-12-10,
+    // another master on the bus while the host booted). The chip itself
+    // never produces it: INTERRUPTB bits 7:1 are reserved and read 0, and a
+    // FIFO is not both empty and full. Such a block is a bus fault.
+    if((intb & 0xFEu) || ((status1 & 0x30u) == 0x30u) || ((status1 & 0x0Cu) == 0x0Cu)) {
+        UCSI_LOG_W(
+            ppm,
+            "irq block implausible a=%02X b=%02X sts0=%02X sts1=%02X int=%02X: bus fault, dropped",
+            (unsigned)inta,
+            (unsigned)intb,
+            (unsigned)status0,
+            (unsigned)status1,
+            (unsigned)intr);
+        return UcsiPpmStatusHalError;
+    }
+
     // Ground truth for anything the chip tells us, with STATUS0 next to the
     // edges that reported it: the handlers below act on its levels.
     if(intr || inta || intb) {
@@ -851,13 +871,20 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     if(inta & (1u << 3)) emit(sink, sink_ctx, UcsiPpmPhyEventHardResetSent); // I_HARDSENT
     if(inta & (1u << 4)) emit(sink, sink_ctx, UcsiPpmPhyEventTxRetryFail); // I_RETRYFAIL
     if(inta & (1u << 6)) { // I_TOGDONE
+        // Without the result there is no event to deliver: a made-up TOGSS
+        // of 0 would read as "toggle still running" and TC would wait for
+        // an edge the chip has already produced. The toggle FSM holds its
+        // result, so the next pump — or a poll — can still pick it up.
         UcsiPpmPhyTogss togss = 0u;
-        (void)ucsi_ppm_phy_read_toggle_result(ppm, &togss);
-        UcsiPpmPhyEvent ev = {
-            .kind = UcsiPpmPhyEventToggleDone,
-            .u.togss = togss,
-        };
-        sink(sink_ctx, &ev);
+        if(ucsi_ppm_phy_read_toggle_result(ppm, &togss) == UcsiPpmStatusOk) {
+            UcsiPpmPhyEvent ev = {
+                .kind = UcsiPpmPhyEventToggleDone,
+                .u.togss = togss,
+            };
+            sink(sink_ctx, &ev);
+        } else {
+            UCSI_LOG_W(ppm, "togdone without a readable result, dropped");
+        }
     }
 
     // INTERRUPTB bit 0 == I_GCRCSENT — auto-GoodCRC fired in response to a

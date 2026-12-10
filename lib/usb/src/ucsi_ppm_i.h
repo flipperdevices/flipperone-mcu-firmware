@@ -225,6 +225,14 @@ struct UcsiPpm {
     // tErrorRecovery has elapsed from here, then detection restarts.
     uint32_t tc_error_recovery_start_ms;
 
+    // The chip's configuration for the current TC state did not all land
+    // (a transaction failed). TC owns that configuration and re-applies it
+    // from the tick until it does, so a bus that was busy for a while does
+    // not leave the chip half-programmed for good. The counter is for the
+    // log line that says how long it took.
+    bool tc_phy_config_pending;
+    uint16_t tc_phy_config_attempts;
+
     // Last value handed to config.sink_current_limit, so the callback only
     // fires on real changes. `valid` separates "never reported" from
     // "reported 0 mA".

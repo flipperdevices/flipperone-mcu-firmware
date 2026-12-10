@@ -246,6 +246,12 @@ Type-C SM хранит:
 | `partner_type`      | enum (DFP, UFP, audio, etc)  | вычисляется при attach              | `GET_CONNECTOR_STATUS.ConnectorPartnerType`|
 | `partner_rp`        | `{Default, 1.5A, 3.0A}`      | sink-side: из `STATUS0.BC_LVL`      | Type-C-current detection для sink          |
 | `attach_at_ms`      | timestamp                    | `furi_get_tick()`                   | для статистики, дебаг                      |
+| `phy_config_pending` | bool                        | любая неудачная запись конфигурации | TC владеет конфигурацией чипа для своего состояния и по тику (`UCSI_PPM_TC_PHY_CONFIG_RETRY_MS`, 10 мс) применяет её заново, пока не ляжет: attached — пересборка от SW_RESET, unattached — init и toggle. Иначе один сбой шины оставляет чип полунастроенным навсегда (стенд 2026-12-10) |
+
+Отдельно о чтениях: pump отбрасывает блок прерываний, который чип дать не
+может (зарезервированные биты INTERRUPTB, FIFO «пуст и полон» разом) — так
+выглядит шина, которую держит другой мастер, и такой блок иначе декодируется
+во все события сразу.
 
 ---
 

@@ -36,6 +36,8 @@
 // is insufficient") and we follow it: how long the partner needs to notice
 // an open CC is its own business, and the kernel's number has the mileage.
 #define UCSI_PPM_TC_ERROR_RECOVERY_MS 100u
+// Between attempts to put a configuration the chip refused back in place.
+#define UCSI_PPM_TC_PHY_CONFIG_RETRY_MS 10u
 
 // STATUS0.BC_LVL interpretation when measuring on the active CC pin with Rp
 // enabled (source side, fusb302.md §5.1):
@@ -149,6 +151,20 @@ static void tc_set_state(UcsiPpm* ppm, int new_state, const char* reason) {
     ppm->tc_state = new_state;
 }
 
+// Every write that configures the chip for the current state goes through
+// here. One failure marks the whole configuration as pending, and the tick
+// re-applies it for the state TC is in by then — see tc_apply_phy_config.
+static UcsiPpmStatus tc_phy(UcsiPpm* ppm, UcsiPpmStatus s) {
+    if(s == UcsiPpmStatusOk) return s;
+    // One warning per episode: attempts > 0 means a retry is in progress
+    // and this is just its failure.
+    if(!ppm->tc_phy_config_pending && ppm->tc_phy_config_attempts == 0u) {
+        UCSI_LOG_W(ppm, "chip configuration failed (%d) in %s, will be re-applied", (int)s, tc_state_str(ppm->tc_state));
+    }
+    ppm->tc_phy_config_pending = true;
+    return s;
+}
+
 // Maps the configured CC operation mode to the TOGGLE mode the chip
 // should run in. Disabled returns false → caller skips phy_start_toggle.
 static bool cc_mode_to_toggle(UcsiPpmCcOperationMode mode, UcsiPpmPhyToggleMode* out) {
@@ -178,11 +194,11 @@ UcsiPpmStatus ucsi_ppm_tc_init(UcsiPpm* ppm) {
         // explicitly — SW_RESET leaves Rd on both pins, which is a sink, not
         // a disabled connector.
         tc_set_state(ppm, (int)UcsiPpmTcStateDisabled, "init, cc mode disabled");
-        return ucsi_ppm_phy_open_terminations(ppm);
+        return tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
     }
 
     tc_set_state(ppm, (int)UcsiPpmTcStateUnattached, "init");
-    return ucsi_ppm_phy_start_toggle(ppm, toggle_mode);
+    return tc_phy(ppm, ucsi_ppm_phy_start_toggle(ppm, toggle_mode));
 }
 
 UcsiPpmStatus ucsi_ppm_tc_deinit(UcsiPpm* ppm) {
@@ -230,6 +246,8 @@ static bool decode_togss(uint8_t togss, UcsiPpmPhyCc* out_cc, bool* out_is_src) 
     }
 }
 
+static void tc_apply_attach_wait_config(UcsiPpm* ppm);
+
 static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     if(ppm->tc_state != (int)UcsiPpmTcStateUnattached) {
         // Stray TOGDONE outside Unattached — drop. We don't restart toggle:
@@ -257,8 +275,16 @@ static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     tc_set_state(ppm, (int)UcsiPpmTcStateAttachWait, "toggle settled");
     ppm->tc_attach_wait_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     ppm->tc_vbus_seen = false;
-    (void)ucsi_ppm_phy_lock_polarity(ppm, cc);
-    if(is_src) {
+    tc_apply_attach_wait_config(ppm);
+}
+
+// The CC routing for the pin the toggle settled on: measured/transmit pin,
+// then our termination. Written at the toggle result and re-applied from
+// the tick if any of it failed.
+static void tc_apply_attach_wait_config(UcsiPpm* ppm) {
+    const UcsiPpmPhyCc cc = (UcsiPpmPhyCc)ppm->tc_orientation;
+    if(tc_phy(ppm, ucsi_ppm_phy_lock_polarity(ppm, cc)) != UcsiPpmStatusOk) return;
+    if(ppm->tc_role_is_src) {
         // Program Rp termination current so partner's Rd produces the right
         // voltage divider, then explicitly assert PU_EN — the chip's toggle
         // FSM doesn't keep PU_EN latched after I_TOGDONE, and without it CC
@@ -266,21 +292,27 @@ static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // driving 5 V into VBUS during the debounce window can bleed into
         // CC sense. VBUS comes up at commit (see tc_try_commit_attached).
         ucsi_ppm_tc_apply_source_rp(ppm);
-        (void)ucsi_ppm_phy_set_source_termination(ppm, cc);
-    }
-    else {
+        (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, cc));
+    } else {
         // Rd on both pins, written rather than inherited: SW_RESET happens to
         // leave PDWN1/PDWN2 set, but ErrorRecovery clears them on purpose and
         // the toggle FSM only drives its own internal copies while it runs.
         // Then the partner brings up VBUS and I_VBUSOK takes us to Attached
         // once the debounce expires.
-        (void)ucsi_ppm_phy_set_sink_termination(ppm, cc);
+        (void)tc_phy(ppm, ucsi_ppm_phy_set_sink_termination(ppm, cc));
     }
 }
 
 // Forward decl — tc_try_commit_attached can bail out to Unattached on
 // invalid CC state, but tc_enter_unattached lives further down.
 static void tc_enter_unattached(UcsiPpm* ppm, const char* reason);
+
+// What an attached port needs from the chip on top of the CC routing: the
+// roles its auto-GoodCRC headers carry, then AUTO_CRC itself.
+static void tc_apply_attached_pd_config(UcsiPpm* ppm) {
+    if(tc_phy(ppm, ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->tc_role_is_src)) != UcsiPpmStatusOk) return;
+    (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, UCSI_PPM_TC_PD_RETRIES));
+}
 
 // Commits AttachWait → Attached.{Src,Snk} when both conditions hold:
 //   (a) VBUS has been observed (either we drove it as SRC and the chip's
@@ -373,9 +405,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
     // role follows the power role by Type-C convention (source = DFP), the same
     // assignment ucsi_ppm_pe_on_attach_* makes a few lines below, and only a
     // later DR_Swap separates the two.
-    (void)ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->tc_role_is_src);
-
-    (void)ucsi_ppm_phy_enable_pd(ppm, UCSI_PPM_TC_PD_RETRIES);
+    tc_apply_attached_pd_config(ppm);
     ucsi_ppm_phy_log_config(ppm, "pd enabled");
 
     // Hand off to PE: source-side starts retransmitting Source_Capabilities,
@@ -415,7 +445,7 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     // sticky RXSOP1 in STATUS1, stale MDAC, masked-out interrupts, etc.).
     // phy_init covers SW_RESET → Power → masks → INT_MASK clear in one shot;
     // the subsequent start_toggle re-arms the FSM cleanly.
-    (void)ucsi_ppm_phy_init(ppm);
+    (void)tc_phy(ppm, ucsi_ppm_phy_init(ppm));
 
     ppm->tc_orientation = (int)UcsiPpmPhyCcNone;
     ppm->tc_role_is_src = false;
@@ -447,12 +477,12 @@ static void tc_start_detection(UcsiPpm* ppm, const char* reason) {
     if(cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {
         tc_set_state(ppm, (int)UcsiPpmTcStateUnattached, reason);
         ppm->tc_attach_wait_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-        (void)ucsi_ppm_phy_start_toggle(ppm, toggle_mode);
+        (void)tc_phy(ppm, ucsi_ppm_phy_start_toggle(ppm, toggle_mode));
     } else {
         // Disabled mode (or unreachable default): stay disabled, and present
         // nothing — the chip reset inside the teardown left Rd on the pins.
         tc_set_state(ppm, (int)UcsiPpmTcStateDisabled, reason);
-        (void)ucsi_ppm_phy_open_terminations(ppm);
+        (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
     }
 }
 
@@ -470,8 +500,8 @@ void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm) {
     // charger had never let go of Rp or VBUS, and the reset only took effect
     // through the Hard Reset SinkWaitCapTimer fired afterwards.
     tc_teardown_session(ppm);
-    (void)ucsi_ppm_phy_open_terminations(ppm);
     tc_set_state(ppm, (int)UcsiPpmTcStateErrorRecovery, "connector reset");
+    (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
     ppm->tc_error_recovery_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
 }
 
@@ -586,27 +616,68 @@ static void handle_comp_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
 // retrying — and recovering instantly the moment a SW_RESET happens to run.
 // PD R3.0 §6.8.2 lets us treat the PHY as reset here, so do it deliberately
 // rather than waiting for a detach to do it by accident.
+// Rebuilds the chip for an attached port from a reset: SW_RESET + POWER +
+// masks (which also leaves CONTROL2.TOGGLE clear, so the toggle FSM stays
+// off — we are still attached and must not re-toggle), then the CC routing
+// and PD enable an attach wrote one by one.
+static void tc_rebuild_phy_attached(UcsiPpm* ppm) {
+    if(tc_phy(ppm, ucsi_ppm_phy_init(ppm)) != UcsiPpmStatusOk) return;
+    // SWITCHES0 comes back as PDWN1|PDWN2, which is already what a sink
+    // needs; both roles still need the measured/transmit CC pin selected.
+    tc_apply_attach_wait_config(ppm);
+    if(ppm->tc_phy_config_pending) return;
+    tc_apply_attached_pd_config(ppm);
+}
+
 static void tc_rearm_phy_after_hard_reset(UcsiPpm* ppm) {
     const bool attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc ||
                           ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
     if(!attached) return;
 
     UCSI_LOG_I(ppm, "hard reset: re-arming phy for %s", tc_state_str(ppm->tc_state));
-
-    // SW_RESET + POWER + masks. Also leaves CONTROL2.TOGGLE clear, so the
-    // toggle FSM stays off — we are still attached and must not re-toggle.
-    (void)ucsi_ppm_phy_init(ppm);
-
-    // SWITCHES0 comes back as PDWN1|PDWN2, which is already what a sink
-    // needs; both roles still need the measured/transmit CC pin selected.
-    (void)ucsi_ppm_phy_lock_polarity(ppm, (UcsiPpmPhyCc)ppm->tc_orientation);
-    if(ppm->tc_role_is_src) {
-        ucsi_ppm_tc_apply_source_rp(ppm);
-        (void)ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation);
-    }
-
-    (void)ucsi_ppm_phy_enable_pd(ppm, UCSI_PPM_TC_PD_RETRIES);
+    tc_rebuild_phy_attached(ppm);
     ucsi_ppm_phy_log_config(ppm, "pd re-armed");
+}
+
+// Puts the configuration for the current state back on the chip after a
+// write of it failed. The chip's state is unknown by then — a reset may or
+// may not have taken, a mask may hold its reset value — so an attached port
+// is rebuilt from SW_RESET rather than patched, and an unattached one gets
+// its init and toggle again. Clears tc_phy_config_pending on success.
+static void tc_apply_phy_config(UcsiPpm* ppm) {
+    ppm->tc_phy_config_attempts++;
+    ppm->tc_phy_config_pending = false;
+    UcsiPpmPhyToggleMode toggle_mode;
+    switch(ppm->tc_state) {
+    case(int)UcsiPpmTcStateAttachedSrc:
+    case(int)UcsiPpmTcStateAttachedSnk:
+        tc_rebuild_phy_attached(ppm);
+        break;
+    case(int)UcsiPpmTcStateAttachWait:
+        tc_apply_attach_wait_config(ppm);
+        break;
+    case(int)UcsiPpmTcStateUnattached:
+        if(tc_phy(ppm, ucsi_ppm_phy_init(ppm)) != UcsiPpmStatusOk) break;
+        if(cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {
+            (void)tc_phy(ppm, ucsi_ppm_phy_start_toggle(ppm, toggle_mode));
+        }
+        break;
+    case(int)UcsiPpmTcStateErrorRecovery:
+    case(int)UcsiPpmTcStateDisabled:
+        if(tc_phy(ppm, ucsi_ppm_phy_init(ppm)) != UcsiPpmStatusOk) break;
+        (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
+        break;
+    default:
+        break;
+    }
+    if(ppm->tc_phy_config_pending) return; // still refused, the tick comes back
+    UCSI_LOG_I(
+        ppm,
+        "chip configuration for %s applied, attempt %u",
+        tc_state_str(ppm->tc_state),
+        (unsigned)ppm->tc_phy_config_attempts);
+    ppm->tc_phy_config_attempts = 0u;
+    ucsi_ppm_phy_log_config(ppm, "re-applied");
 }
 
 void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
@@ -648,6 +719,10 @@ static uint32_t tc_remaining_ms(const UcsiPpm* ppm, uint32_t started_ms, uint32_
 }
 
 uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
+    if(ppm->tc_phy_config_pending) {
+        // Whatever else is due, the chip has to be configured first.
+        return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
+    }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
         return tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS);
     }
@@ -781,6 +856,9 @@ void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
+    if(ppm->tc_phy_config_pending) {
+        tc_apply_phy_config(ppm);
+    }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
         if(tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS) == 0u) {
             tc_start_detection(ppm, "error recovery done");
