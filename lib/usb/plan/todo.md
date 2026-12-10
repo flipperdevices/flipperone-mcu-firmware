@@ -40,12 +40,6 @@
 - [ ] **Source_Capabilities во время нашей DR_Swap / PR_Swap** — уходят в
       Not_Supported. Правильно — отменить свою AMS и пойти в Evaluate.
       Редко, но при коллизии с повтором Source_Caps воспроизводимо.
-- [ ] **PS_RDY при PR_Swap теряется, если FIFOS отвечает NACK после flip.**
-      Эмулятор, окно NACK 80 мс (`M33MU_FUSB302_FLIP_NACK_US=80000`), наше
-      ожидание 50 мс: `tx phy_send failed: 6`, PR_Swap считается завершённым, и
-      мы шлём Source_Capabilities без PS_RDY (партнёр-модель это прощает,
-      настоящий sink — нет). Повторить запись или отложить PS_RDY до ответа
-      чипа.
 - [ ] 🟢 **Back-off Hard Reset после сброса порта источником.** Если detach
       случился в SnkWaitForCaps без единого кадра от источника, на следующих
       аттачах в окне ~10 с не слать Hard Reset по SinkWaitCapTimer, а сразу

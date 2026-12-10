@@ -109,7 +109,12 @@ collision avoidance и Soft_Reset semantics.
 2. Заполнить header: PowerRole / DataRole / SpecRev — из Type-C SM.
 3. Сформировать TX-buffer: `SYNC1 SYNC1 SYNC1 SYNC2`(SOP) или варианты для SOP'/SOP''; `PACKSYM | (5-bit len)`; header bytes; N×4 object bytes; `JAMCRC EOP TXOFF TXON`.
 4. `fusb302_pd_tx_flush()` (без блокирующего ожидания, см. [`fusb302.md`](fusb302.md) §8.2 — надо переделать).
-5. Запись buffer-а в `FIFOS` (адрес 0x43) одним I²C burst-write.
+5. Запись buffer-а в `FIFOS` (адрес 0x43) одним I²C burst-write. NACK на
+   эту запись (чип отказывает в ней десятки миллисекунд после flip
+   `SWITCHES0` при PR_Swap) — не отказ, а «позже»: кадр остаётся в слоте с тем
+   же MessageID, запись повторяется каждые `PRL_TX_WRITE_RETRY_MS` (5 мс),
+   через `PRL_TX_REFUSED_MAX_MS` (250 мс) отказов кадр снимается и PE получает
+   `TxRetryFail`, как при исчерпании nRetryCount.
 6. Запомнить: «pending tx = { sop_type, header, objects }».
 7. → **WAITING_FOR_TX_RESULT**.
 

@@ -286,6 +286,14 @@ struct UcsiPpm {
     bool prl_tx_retry_pending;
     UcsiPpmPhyPdMsg prl_tx_retry_msg;
     uint8_t prl_tx_collisions;
+    // The chip refused the FIFO write of the frame waiting in prl_tx_msg or
+    // prl_tx_retry_msg (NACK on the bus — it does that for a while after the
+    // power-role flip). The frame stays where it is and the write is tried
+    // again; prl_tx_refused_at_ms bounds the whole wait, prl_tx_write_at_ms
+    // paces the attempts.
+    bool prl_tx_refused;
+    uint32_t prl_tx_refused_at_ms;
+    uint32_t prl_tx_write_at_ms;
     uint32_t prl_messages_delivered;
 
     // L3 PE (Policy Engine) — ucsi_ppm_pe.c.

@@ -123,6 +123,9 @@ static uint8_t g_test_partner_msg_id = 0;
 // INT_N as the firmware reads it: true = deasserted. Tests pull it low to
 // stand for interrupt bits the pump has not read yet.
 static bool g_mock_int_n_low = false;
+// While non-zero, every write to FIFOS is NACKed (as the chip does for a while
+// after the power-role flip) and the count goes down by one.
+static unsigned g_mock_fifos_nack_count = 0;
 
 // Clears only the transaction log, so a test can isolate what it triggered from
 // what setup left behind.
@@ -155,11 +158,19 @@ static void mock_i2c_reset(void) {
     g_mock_alert_calls = 0;
     g_test_partner_msg_id = 0;
     g_mock_int_n_low = false;
+    g_mock_fifos_nack_count = 0;
 }
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
     (void)ctx;
     if(g_mock_txn_count >= MOCK_I2C_MAX_TXNS) return UcsiPpmStatusInternal;
+    // A one-byte write is the register address of a read that follows; the
+    // chip takes those while it refuses the frames.
+    if(len >= 2u && data[0] == Fusb302RegFifos && g_mock_fifos_nack_count > 0u) {
+        // Nothing reached the chip: the transaction is not recorded.
+        g_mock_fifos_nack_count--;
+        return UcsiPpmStatusHalError;
+    }
     MockI2cTxn* t = &g_mock_txns[g_mock_txn_count++];
     t->is_write = true;
     t->addr = addr;
@@ -5705,6 +5716,90 @@ static bool test_prl_flush_defers_to_the_pump_while_int_n_is_low(void) {
     return true;
 }
 
+// The chip NACKs FIFO writes for a while after the SWITCHES0 flip of a
+// power-role swap, and the PS_RDY written into that window used to be lost
+// without a trace: the slot was cleared before the write, the partner waited
+// for a PS_RDY that never came, and tPSSourceOn ran out into a Hard Reset.
+// A refused write keeps the frame and is tried again a few ms later, with
+// the MessageID it already had.
+static bool test_prl_refused_write_is_retried_with_the_same_id(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    const uint8_t id_before = ppm->prl_next_tx_msg_id;
+
+    // The chip acknowledges Get_Revision itself; the Not_Supported PE answers
+    // with is the first FIFO write — and is refused.
+    g_mock_fifos_nack_count = 1;
+    simulate_pd_message(ppm, 0x18u /* Get_Revision */, NULL, 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u /* Not_Supported */) < 0);
+    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_refused);
+    TEST_ASSERT(ppm->prl_next_tx_msg_id == id_before);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
+
+    // Too soon: the chip is left alone until the retry period is over.
+    g_mock_time_ms += 2;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u) < 0);
+    TEST_ASSERT(ppm->prl_tx_refused);
+
+    g_mock_time_ms += 3;
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(0x10u);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_msg_id(idx) == id_before);
+    TEST_ASSERT(ppm->prl_next_tx_msg_id == (uint8_t)((id_before + 1u) & 0x07u));
+    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(!ppm->prl_tx_refused);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A chip that refuses for longer than any post-flip settling takes is not
+// going to take the frame: PE hears a transmission failure, the same event
+// the chip's own exhausted retries raise, and resynchronises the link.
+static bool test_prl_refused_write_gives_up_after_the_limit(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+
+    g_mock_fifos_nack_count = 1000;
+    simulate_pd_message(ppm, 0x18u /* Get_Revision */, NULL, 0);
+    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_refused);
+    const uint32_t refused_at = g_mock_time_ms;
+
+    // Retried every 5 ms, still refused, still waiting — right up to the limit.
+    while((uint32_t)(g_mock_time_ms + 5u - refused_at) < 250u) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(ppm->prl_tx_refused);
+        TEST_ASSERT(ppm->prl_tx_pending);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    }
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u /* Not_Supported */) < 0);
+
+    // At the limit the frame is dropped and PE, in SnkReady, asks for a
+    // Soft_Reset — queued, since the chip is still refusing.
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->prl_tx_refused);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
+    TEST_ASSERT(ppm->prl_tx_pending);
+
+    // Once the chip takes writes again the Soft_Reset goes out.
+    g_mock_fifos_nack_count = 0;
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x0Du /* Soft_Reset */) >= 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u) < 0);
+    TEST_ASSERT(!ppm->prl_tx_pending);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_prl_spec_rev_defaults_to_pd3(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
@@ -8290,6 +8385,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_phy_pump_reads_the_status_block_in_one_burst),
     TEST_ENTRY(test_phy_control0_int_mask_stays_clear_after_attach),
     TEST_ENTRY(test_prl_flush_defers_to_the_pump_while_int_n_is_low),
+    TEST_ENTRY(test_prl_refused_write_is_retried_with_the_same_id),
+    TEST_ENTRY(test_prl_refused_write_gives_up_after_the_limit),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),

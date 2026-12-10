@@ -75,6 +75,7 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
     ppm->prl_tx_pending = false;
     ppm->prl_tx_inflight_valid = false;
     ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_refused = false;
     ppm->prl_tx_collisions = 0u;
     ppm->prl_tx_goodcrc_recent = false;
     ppm->prl_messages_delivered = 0u;
@@ -101,6 +102,17 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
 // ~0.5 ms plus the I2C write, is all there is to wait for before the next
 // frame may be written into the one transmit FIFO.
 #define PRL_GOODCRC_WIRE_MS 2u
+
+// A FIFO write the chip NACKs is "not now", not "never": after the SWITCHES0
+// flip of a power-role swap it refuses the bus for tens of milliseconds
+// (measured 2026-12-10), and the PS_RDY written into that window was simply
+// lost. So the frame stays in its slot and the write is tried again, this
+// often, until the chip takes it — or until it has refused for this long,
+// which no post-flip settling explains. Past that the frame is given up the
+// way an exhausted retry is: PE hears TxRetryFail and resets the link, which
+// is also what the partner is about to do without its PS_RDY.
+#define PRL_TX_WRITE_RETRY_MS 5u
+#define PRL_TX_REFUSED_MAX_MS 250u
 
 static uint32_t prl_now_ms(const UcsiPpm* ppm) {
     return ppm->config.time_ms(ppm->config.hal_ctx);
@@ -151,14 +163,16 @@ static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     // (msg type, NDO etc) are left alone — PE owns them.
     msg->header = (uint16_t)((msg->header & ~MSG_HDR_MSG_ID_MASK) | ((uint16_t)(ppm->prl_next_tx_msg_id & 0x07u) << MSG_HDR_MSG_ID_SHIFT));
 
+    // A refused write is reported by the caller, once per frame, and the
+    // frame is tried again with this same MessageID: the counter has not
+    // moved.
+    const UcsiPpmStatus s = ucsi_ppm_phy_send_message(ppm, msg);
+    if(s != UcsiPpmStatusOk) {
+        return s;
+    }
     UCSI_LOG_I(
         ppm,
         "tx type=0x%02X ndo=%u id=%u", (unsigned)(msg->header & 0x1Fu), (unsigned)((msg->header >> 12) & 0x07u), (unsigned)(ppm->prl_next_tx_msg_id & 0x07u));
-    const UcsiPpmStatus s = ucsi_ppm_phy_send_message(ppm, msg);
-    if(s != UcsiPpmStatusOk) {
-        UCSI_LOG_W(ppm, "tx phy_send failed: %d", (int)s);
-        return s;
-    }
 
     // Advance only on successful enqueue. PD R3.0 §6.8.1 says the counter
     // increments after each message sent (regardless of GoodCRC outcome —
@@ -179,7 +193,11 @@ static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
 // and this frame already carries the ID the counter moved past when it was
 // first handed over. The partner never saw it, so reusing the ID cannot be
 // mistaken for a duplicate (PD R3.0 §6.8.1 — a retry keeps its MessageID).
-static void prl_retransmit(UcsiPpm* ppm) {
+static UcsiPpmStatus prl_retransmit(UcsiPpm* ppm) {
+    const UcsiPpmStatus s = ucsi_ppm_phy_send_message(ppm, &ppm->prl_tx_retry_msg);
+    if(s != UcsiPpmStatusOk) {
+        return s;
+    }
     ppm->prl_tx_retry_pending = false;
     UCSI_LOG_I(
         ppm,
@@ -187,17 +205,31 @@ static void prl_retransmit(UcsiPpm* ppm) {
         (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK),
         (unsigned)((ppm->prl_tx_retry_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u),
         (unsigned)ppm->prl_tx_collisions);
-    const UcsiPpmStatus s = ucsi_ppm_phy_send_message(ppm, &ppm->prl_tx_retry_msg);
-    if(s != UcsiPpmStatusOk) {
-        UCSI_LOG_W(ppm, "tx retry phy_send failed: %d", (int)s);
-        return;
-    }
     ppm->prl_tx_inflight_msg = ppm->prl_tx_retry_msg;
     ppm->prl_tx_inflight_valid = true;
     ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
     // The response timer PE armed measured from a transmission that never
     // happened; this is the one the partner will actually answer.
     ucsi_ppm_pe_on_tx_retried(ppm);
+    return UcsiPpmStatusOk;
+}
+
+// The frame the chip keeps refusing is let go, and PE hears what it hears
+// when the chip gives up on a frame of its own: the message did not get
+// through.
+static void prl_give_up_refused(UcsiPpm* ppm) {
+    const UcsiPpmPhyPdMsg* msg = ppm->prl_tx_pending ? &ppm->prl_tx_msg : &ppm->prl_tx_retry_msg;
+    UCSI_LOG_W(
+        ppm,
+        "type=0x%02X refused by the chip for %lu ms, giving up",
+        (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
+        (unsigned long)(prl_now_ms(ppm) - ppm->prl_tx_refused_at_ms));
+    ppm->prl_tx_pending = false;
+    ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_refused = false;
+    ppm->prl_tx_collisions = 0u;
+    const UcsiPpmPhyEvent fail = {.kind = UcsiPpmPhyEventTxRetryFail};
+    ucsi_ppm_pe_handle_phy_event(ppm, &fail);
 }
 
 void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm) {
@@ -208,6 +240,7 @@ void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm) {
         (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK),
         (unsigned)((ppm->prl_tx_retry_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u));
     ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_refused = false;
     ppm->prl_tx_collisions = 0u;
 }
 
@@ -227,20 +260,21 @@ UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     // if the chip can take it, and is dropped otherwise — the newer one speaks
     // for the state PE is in now, the older for a state it has left.
     if(ppm->prl_tx_pending) {
-        if(prl_tx_busy(ppm)) {
+        if(prl_tx_busy(ppm) || ppm->prl_tx_refused || prl_transmit(ppm, &ppm->prl_tx_msg) != UcsiPpmStatusOk) {
             UCSI_LOG_W(
                 ppm,
-                "queued type=0x%02X dropped for type=0x%02X, chip busy",
+                "queued type=0x%02X dropped for type=0x%02X, chip %s",
                 (unsigned)(ppm->prl_tx_msg.header & MSG_HDR_MSG_TYPE_MASK),
-                (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK));
-        } else {
-            (void)prl_transmit(ppm, &ppm->prl_tx_msg);
+                (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
+                prl_tx_busy(ppm) ? "busy" : "refused it");
         }
         ppm->prl_tx_pending = false;
     }
 
     ppm->prl_tx_msg = *msg;
     ppm->prl_tx_pending = true;
+    // A fresh frame gets a fresh wait, whatever the chip did to the old one.
+    ppm->prl_tx_refused = false;
     return UcsiPpmStatusOk;
 }
 
@@ -259,6 +293,13 @@ uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
     if(ppm->prl_tx_goodcrc_recent) {
         const uint32_t age = (uint32_t)(now - ppm->prl_tx_goodcrc_at_ms);
         const uint32_t w = age < PRL_GOODCRC_WIRE_MS ? PRL_GOODCRC_WIRE_MS - age : 0u;
+        if(w < wait) {
+            wait = w;
+        }
+    }
+    if(ppm->prl_tx_refused) {
+        const uint32_t age = (uint32_t)(now - ppm->prl_tx_write_at_ms);
+        const uint32_t w = age < PRL_TX_WRITE_RETRY_MS ? PRL_TX_WRITE_RETRY_MS - age : 0u;
         if(w < wait) {
             wait = w;
         }
@@ -292,15 +333,43 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     if(prl_tx_busy(ppm)) {
         return;
     }
+    const uint32_t now = prl_now_ms(ppm);
+    if(ppm->prl_tx_refused) {
+        if((uint32_t)(now - ppm->prl_tx_write_at_ms) < PRL_TX_WRITE_RETRY_MS) {
+            return;
+        }
+        if((uint32_t)(now - ppm->prl_tx_refused_at_ms) >= PRL_TX_REFUSED_MAX_MS) {
+            prl_give_up_refused(ppm);
+            return;
+        }
+    }
+    // What PE queued goes first. If it is an answer inside the partner's AMS,
+    // that AMS has to finish before the collided first message of our own may
+    // follow (PD R3.2 §7.2). The slot is cleared by the write that succeeds.
+    UcsiPpmStatus s;
     if(ppm->prl_tx_pending) {
-        // What PE queued goes first. If it is an answer inside the partner's
-        // AMS, that AMS has to finish before the collided first message of our
-        // own may follow (PD R3.2 §7.2).
-        ppm->prl_tx_pending = false;
-        (void)prl_transmit(ppm, &ppm->prl_tx_msg);
+        s = prl_transmit(ppm, &ppm->prl_tx_msg);
+        if(s == UcsiPpmStatusOk) {
+            ppm->prl_tx_pending = false;
+        }
+    } else {
+        s = prl_retransmit(ppm);
+    }
+    if(s == UcsiPpmStatusOk) {
+        ppm->prl_tx_refused = false;
         return;
     }
-    prl_retransmit(ppm);
+    ppm->prl_tx_write_at_ms = now;
+    if(!ppm->prl_tx_refused) {
+        ppm->prl_tx_refused = true;
+        ppm->prl_tx_refused_at_ms = now;
+        const UcsiPpmPhyPdMsg* msg = ppm->prl_tx_pending ? &ppm->prl_tx_msg : &ppm->prl_tx_retry_msg;
+        UCSI_LOG_W(
+            ppm,
+            "chip refuses the write of type=0x%02X: %d, retrying",
+            (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
+            (int)s);
+    }
 }
 
 // The one Message Type the chip's AUTO_CRC does not acknowledge.
@@ -416,7 +485,9 @@ static void prl_stage_goodcrc(UcsiPpm* ppm) {
     const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
     const UcsiPpmStatus s = ucsi_ppm_phy_stage_goodcrc(ppm, &ack);
     if(s != UcsiPpmStatusOk) {
-        UCSI_LOG_W(ppm, "goodcrc id=%u not staged: %d", (unsigned)msg_id, (int)s);
+        // Debug, not a warning: the chip refuses every FIFO write for a while
+        // after the power-role flip, and this is tried again on every tick.
+        UCSI_LOG_D(ppm, "goodcrc id=%u not staged: %d", (unsigned)msg_id, (int)s);
         return;
     }
     UCSI_LOG_D(ppm, "goodcrc id=%u staged", (unsigned)msg_id);
