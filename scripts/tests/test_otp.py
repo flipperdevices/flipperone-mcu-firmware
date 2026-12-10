@@ -13,11 +13,11 @@ MACS = [bytes([0x02, 0, 0, 0, 0, i]) for i in range(1, 9)]
 
 
 def make_otp1():
-    return otp.Otp1(1, 1, 2, 1, 1, CHIP_ID)
+    return otp.Otp1(1, 1, 2, 1, 1, 1, CHIP_ID)
 
 
 def make_otp2(timestamp=2):
-    return otp.Otp2(timestamp, MACS, "Test", "Flipper One", 1, "EU", bytes(16), 8, 256, 1)
+    return otp.Otp2(timestamp, MACS, "Test", "Flipper One", 1, "EU", bytes(16), 8, 256)
 
 
 def run(*argv):
@@ -76,6 +76,23 @@ def otp2_with_bytes_after_name():
     data[-2:] = otp.struct.pack("<H", otp.crc16(bytes(data[4:-2])))
     assert otp.Otp2.from_bytes(bytes(data)).to_bytes() != data
     return bytes(data)
+
+
+def test_color_and_display_by_name_or_number():
+    assert otp.parse_code(otp.COLORS)("Black") == otp.parse_code(otp.COLORS)("1") == 1
+    assert otp.parse_code(otp.DISPLAYS)("default") == 1
+    for bad in ("0", "2", "white", ""):
+        with pytest.raises(Exception):
+            otp.parse_code(otp.COLORS)(bad)
+    assert dict(make_otp2().describe())["color"] == "1 (black)"
+    assert dict(make_otp1().describe())["display"] == "1 (default)"
+
+
+def test_color_and_display_codes_match_the_firmware():
+    source = (ROOT / "targets/f1/furi_hal/furi_hal_version.h").read_text()
+    for prefix, table in (("FuriHalVersionColor", otp.COLORS), ("FuriHalVersionDisplay", otp.DISPLAYS)):
+        codes = {name.lower(): int(code, 16) for name, code in re.findall(prefix + r"(\w+) = (0x[0-9a-fA-F]+)", source)}
+        assert codes == {"unknown": 0, **table}, prefix
 
 
 def test_region_is_two_letters_or_world():
@@ -157,7 +174,7 @@ def test_blocks_are_signed_byte_for_byte(signed):
     key.verify(der, CHIP_ID + b"-otp2-" + otp2, ec.ECDSA(hashes.SHA256()))
 
 
-OTP1_ARGS = ("create-otp1", "--hw-version", 1, "--target", 2, "--body", 1, "--connect", 1, "--chip-id", CHIP_ID.hex())
+OTP1_ARGS = ("create-otp1", "--hw-version", 1, "--target", 2, "--body", 1, "--connect", 1, "--display", 1, "--chip-id", CHIP_ID.hex())
 
 
 @pytest.mark.parametrize("option", ["--hw-version", "--timestamp"])
@@ -168,7 +185,7 @@ def test_out_of_range_numbers_are_a_bad_command_line(option, value):
 
 def test_bad_block_input_fails(tmp_path):
     assert run("load", "abc") == 1
-    assert run("load", "00" * 34) == 1
+    assert run("load", "00" * 36) == 1
     assert run("load", tmp_path / "missing.bin") == 1
     assert run("load", make_otp1().to_bytes().hex()) == 0
 

@@ -4,7 +4,7 @@
 A block is printed with its raw hex (only the hex with --hex), or saved to a
 file with -o, and written on the device with `otp program OTP<n> <hex>`:
 
-    otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --chip-id <rp2350_hardware_uid> -o otp1.bin
+    otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --display default --chip-id <rp2350_hardware_uid> -o otp1.bin
     otp.py create-otp2 --eth0 ... --name ... -o otp2.bin
     otp.py create-otp3 --private-key key.pem --key-id 0 --otp1 <hex or file> --otp2 <hex or file> -o otp3.bin
     otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file>
@@ -42,6 +42,10 @@ HEADER = "<IHHQ"  # magic, index, version, timestamp
 MAC_NAMES = ["eth0", "eth1", "usb", "wifi_2g4_sta", "wifi_5g_sta", "wifi_2g4_ap", "wifi_5g_ap", "bt"]
 CURVE_SECP256R1 = 1
 KEY_SIZE = 64  # X || Y
+# Codes of the color and display fields, as furi_hal_version.h has them; 0 is unknown
+COLORS = {"black": 1}
+DISPLAYS = {"default": 1}
+CODE_TABLES = {"color": COLORS, "display": DISPLAYS}
 KEYS_HEADER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "targets", "f1", "furi_hal", "furi_hal_otp_keys.h")
 HEX_ARGUMENT = re.compile(r"[0-9a-fA-F\s]+")
 
@@ -111,7 +115,11 @@ class Block:
         """(name, text) of each field, for printing"""
         for field in fields(self):
             value = getattr(self, field.name)
-            yield field.name, value.hex() if isinstance(value, bytes) else str(value)
+            if field.name in CODE_TABLES:
+                names = {code: name for name, code in CODE_TABLES[field.name].items()}
+                yield field.name, f"{value} ({names.get(value, 'unknown')})"
+            else:
+                yield field.name, value.hex() if isinstance(value, bytes) else str(value)
 
 
 @dataclass
@@ -119,17 +127,18 @@ class Otp1(Block):
     """The board"""
 
     INDEX = 1
-    FORMAT = "<HHHH8s"
-    SIZE = 34
+    FORMAT = "<HHHHH8s"
+    SIZE = 36
 
     hw_version: int
     target: int
     body: int
     connect: int
+    display: int
     chip_id: bytes
 
     def values(self):
-        return self.hw_version, self.target, self.body, self.connect, self.chip_id
+        return self.hw_version, self.target, self.body, self.connect, self.display, self.chip_id
 
     @classmethod
     def from_values(cls, timestamp, values):
@@ -141,8 +150,8 @@ class Otp2(Block):
     """The device"""
 
     INDEX = 2
-    FORMAT = "<48s32s32sH2s16sIIH"
-    SIZE = 160
+    FORMAT = "<48s32s32sH2s16sII"
+    SIZE = 158
 
     macs: list  # 6 bytes each, in MAC_NAMES order
     name: str
@@ -152,7 +161,6 @@ class Otp2(Block):
     cpu_id: bytes
     ram_gb: int
     ufs_gb: int
-    display: int
 
     def values(self):
         return (
@@ -164,14 +172,13 @@ class Otp2(Block):
             self.cpu_id,
             self.ram_gb,
             self.ufs_gb,
-            self.display,
         )
 
     @classmethod
     def from_values(cls, timestamp, values):
-        macs, name, model, color, region, cpu_id, ram_gb, ufs_gb, display = values
+        macs, name, model, color, region, cpu_id, ram_gb, ufs_gb = values
         macs = [macs[i * 6 : i * 6 + 6] for i in range(len(MAC_NAMES))]
-        return cls(timestamp, macs, c_string(name), c_string(model), color, region.decode("ascii"), cpu_id, ram_gb, ufs_gb, display)
+        return cls(timestamp, macs, c_string(name), c_string(model), color, region.decode("ascii"), cpu_id, ram_gb, ufs_gb)
 
     def describe(self):
         for name, text in super().describe():
@@ -345,12 +352,12 @@ def cmd_generate_key(args):
 
 
 def cmd_create_otp1(args):
-    show(Otp1(args.timestamp, args.hw_version, args.target, args.body, args.connect, args.chip_id), args.output, args.hex)
+    show(Otp1(args.timestamp, args.hw_version, args.target, args.body, args.connect, args.display, args.chip_id), args.output, args.hex)
 
 
 def cmd_create_otp2(args):
     macs = [getattr(args, name) for name in MAC_NAMES]
-    block = Otp2(args.timestamp, macs, args.name, args.model, args.color, args.region, args.cpu_id, args.ram_gb, args.ufs_gb, args.display)
+    block = Otp2(args.timestamp, macs, args.name, args.model, args.color, args.region, args.cpu_id, args.ram_gb, args.ufs_gb)
     show(block, args.output, args.hex)
 
 
@@ -425,6 +432,21 @@ def parse_region(text: str) -> str:
     return region
 
 
+def parse_code(table: dict):
+    """A code of table, by its name (any case) or its number"""
+
+    def parse(text: str) -> int:
+        code = table.get(text.lower())
+        if code is None and text.isdigit() and int(text) in table.values():
+            code = int(text)
+        if code is None:
+            raise argparse.ArgumentTypeError(f"{text}: one of " + ", ".join(f"{name} ({code})" for name, code in table.items()))
+        return code
+
+    parse.__name__ = "code"
+    return parse
+
+
 def parse_uint(bits: int):
     def parse(text: str) -> int:
         value = int(text)
@@ -468,6 +490,7 @@ def main(argv=None):
     s.add_argument("--target", type=parse_uint(16), required=True, help="FW_TARGET number: f2 is 2")
     s.add_argument("--body", type=parse_uint(16), required=True)
     s.add_argument("--connect", type=parse_uint(16), required=True)
+    s.add_argument("--display", type=parse_code(DISPLAYS), required=True, help="name or number: " + ", ".join(f"{n} ({c})" for n, c in DISPLAYS.items()))
     s.add_argument("--chip-id", type=parse_hex(8), required=True, help="rp2350_hardware_uid, as `device_info` prints it")
     s.set_defaults(func=cmd_create_otp1)
 
@@ -477,12 +500,11 @@ def main(argv=None):
         s.add_argument(f"--{name.replace('_', '-')}", dest=name, type=parse_mac, required=True)
     s.add_argument("--name", type=parse_str, required=True)
     s.add_argument("--model", type=parse_str, required=True)
-    s.add_argument("--color", type=parse_uint(16), required=True)
+    s.add_argument("--color", type=parse_code(COLORS), required=True, help="name or number: " + ", ".join(f"{n} ({c})" for n, c in COLORS.items()))
     s.add_argument("--region", type=parse_region, required=True, help="ISO 3166-1 alpha-2, 00 for the whole world; any case")
     s.add_argument("--cpu-id", type=parse_hex(16), required=True)
     s.add_argument("--ram-gb", type=parse_uint(32), required=True)
     s.add_argument("--ufs-gb", type=parse_uint(32), required=True)
-    s.add_argument("--display", type=parse_uint(16), required=True)
     s.set_defaults(func=cmd_create_otp2)
 
     s = sub.add_parser("create-otp3", help="OTP3, the signatures of OTP1 and OTP2")
