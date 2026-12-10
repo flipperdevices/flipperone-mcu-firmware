@@ -94,21 +94,6 @@ const uint8_t* furi_hal_version_get_mac(FuriHalOtpMac mac) {
     return device ? device->mac[mac] : NULL;
 }
 
-const uint8_t* furi_hal_version_get_cpu_id(void) {
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->cpu_id : NULL;
-}
-
-uint32_t furi_hal_version_get_ram_gb(void) {
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->ram_gb : 0;
-}
-
-uint32_t furi_hal_version_get_ufs_gb(void) {
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->ufs_gb : 0;
-}
-
 FuriHalVersionColor furi_hal_version_get_hw_color(void) {
     const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
     return device ? device->color : FuriHalVersionColorUnknown;
@@ -123,26 +108,27 @@ const char* furi_hal_version_get_hw_color_name(void) {
     }
 }
 
-FuriHalVersionDisplay furi_hal_version_get_hw_display(void) {
-    const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
-    return board ? board->display : FuriHalVersionDisplayUnknown;
-}
-
-const char* furi_hal_version_get_hw_display_name(void) {
-    switch(furi_hal_version_get_hw_display()) {
-    case FuriHalVersionDisplayDefault:
-        return "Default";
-    default:
-        return "Unknown";
-    }
-}
-
 const char* furi_hal_version_get_hw_region_name(void) {
     static char region[3];
     const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
     if(!device) return "Unknown";
     memcpy(region, device->region, 2);
     return region;
+}
+
+const uint8_t* furi_hal_version_get_cpu_id(void) {
+    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
+    return device ? device->cpu_id : NULL;
+}
+
+uint32_t furi_hal_version_get_ram_gb(void) {
+    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
+    return device ? device->ram_gb : 0;
+}
+
+uint32_t furi_hal_version_get_ufs_gb(void) {
+    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
+    return device ? device->ufs_gb : 0;
 }
 
 const char* furi_hal_version_get_model_ptr(void) {
@@ -207,6 +193,20 @@ uint16_t furi_hal_version_get_hw_body(void) {
 uint16_t furi_hal_version_get_hw_connect(void) {
     const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
     return board ? board->connect : 0;
+}
+
+FuriHalVersionDisplay furi_hal_version_get_hw_display(void) {
+    const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
+    return board ? board->display : FuriHalVersionDisplayUnknown;
+}
+
+const char* furi_hal_version_get_hw_display_name(void) {
+    switch(furi_hal_version_get_hw_display()) {
+    case FuriHalVersionDisplayDefault:
+        return "Default";
+    default:
+        return "Unknown";
+    }
 }
 
 uint64_t furi_hal_version_get_hw_timestamp(void) {

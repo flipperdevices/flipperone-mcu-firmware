@@ -78,19 +78,19 @@ def otp2_with_bytes_after_name():
     return bytes(data)
 
 
-def test_color_and_display_by_name_or_number():
-    assert otp.parse_code(otp.COLORS)("Black") == otp.parse_code(otp.COLORS)("1") == 1
-    assert otp.parse_code(otp.DISPLAYS)("default") == 1
+def test_display_and_color_by_name_or_number():
+    assert otp.parse_code(otp.DISPLAYS)("Default") == otp.parse_code(otp.DISPLAYS)("1") == 1
+    assert otp.parse_code(otp.COLORS)("black") == 1
     for bad in ("0", "2", "white", ""):
         with pytest.raises(Exception):
             otp.parse_code(otp.COLORS)(bad)
-    assert dict(make_otp2().describe())["color"] == "1 (black)"
     assert dict(make_otp1().describe())["display"] == "1 (default)"
+    assert dict(make_otp2().describe())["color"] == "1 (black)"
 
 
-def test_color_and_display_codes_match_the_firmware():
+def test_display_and_color_codes_match_the_firmware():
     source = (ROOT / "targets/f1/furi_hal/furi_hal_version.h").read_text()
-    for prefix, table in (("FuriHalVersionColor", otp.COLORS), ("FuriHalVersionDisplay", otp.DISPLAYS)):
+    for prefix, table in (("FuriHalVersionDisplay", otp.DISPLAYS), ("FuriHalVersionColor", otp.COLORS)):
         codes = {name.lower(): int(code, 16) for name, code in re.findall(prefix + r"(\w+) = (0x[0-9a-fA-F]+)", source)}
         assert codes == {"unknown": 0, **table}, prefix
 
