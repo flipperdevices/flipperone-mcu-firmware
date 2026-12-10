@@ -4,6 +4,7 @@
 #include <furi_hal_gpio.h>
 #include <furi_hal_i2c.h>
 #include <furi_hal_i2c_config.h>
+#include <pico/time.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -16,12 +17,26 @@
 #define USB_PD_LOG_LINE_MAX         160u
 
 /* Custom event bits delivered to the worker event loop. */
+/* IRQ wake-up latency and tick duration worth a log line. */
+#define USB_PD_IRQ_LATE_US  1000u
+#define USB_PD_TICK_LONG_US 8000u
+
+/* Lines the core logs during a tick, held until the tick is over. */
+#define USB_PD_LOG_RING 32u
+
+typedef struct {
+    UcsiPpmLogLevel level;
+    const char* module;
+    char text[USB_PD_LOG_LINE_MAX];
+} UsbPdLogLine;
+
 typedef enum {
     UsbPdLoopEventPhyIrq = (1u << 0),
     UsbPdLoopEventPowerReady = (1u << 1),
     UsbPdLoopEventUcsiControl = (1u << 2),
     UsbPdLoopEventReset = (1u << 3),
     UsbPdLoopEventStop = (1u << 4),
+    UsbPdLoopEventTick = (1u << 5), /* the core asked for a tick right away */
 } UsbPdLoopEvent;
 
 /* Init handshake bits on init_flag. */
@@ -62,6 +77,27 @@ struct UsbPd {
 
     /* Set by the PPM alert callback, consumed in the worker epilogue. */
     bool alert_pending;
+
+    /* When INT_N fell while the worker was asleep in its loop, so the worker
+     * can tell how long waking up took. Edges that land mid-tick are served
+     * by the tick's own pin check and are not timed. */
+    volatile bool in_tick;
+    volatile bool irq_pending;
+    volatile uint32_t irq_at_us;
+
+    /* Where a tick's time goes, reset at its start: waiting for the I2C bus
+     * and on it. Worker thread only. */
+    uint32_t tick_i2c_wait_us;
+    uint32_t tick_i2c_busy_us;
+    uint32_t tick_i2c_txns;
+
+    /* What the core logged, written out once the tick is over: a log line
+     * costs the better part of a millisecond in the sinks, and the GoodCRC
+     * the chip leaves to us has 1.1 ms in total. Worker thread only. */
+    UsbPdLogLine log_ring[USB_PD_LOG_RING];
+    uint8_t log_head;
+    uint8_t log_count;
+    uint32_t log_dropped;
 
     /* Snapshots guarded by critical sections for cross-thread getters. */
     UcsiPpmConnectorState state_snapshot;
@@ -104,6 +140,10 @@ static inline void usb_pd_ucsi_unlock(UsbPd* instance, UsbPdUcsiLockState state)
  * than trusting one edge to mean one event. */
 static void __isr __not_in_flash_func(usb_pd_fusb302_isr)(void* context) {
     UsbPd* instance = context;
+    if(!instance->in_tick && !instance->irq_pending) {
+        instance->irq_at_us = time_us_32();
+        instance->irq_pending = true;
+    }
     furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventPhyIrq);
 }
 
@@ -112,6 +152,13 @@ static void __isr __not_in_flash_func(usb_pd_fusb302_isr)(void* context) {
 static uint32_t usb_pd_hal_time_ms(void* context) {
     UNUSED(context);
     return furi_get_tick();
+}
+
+/* Age of the edge this pass is serving; 0 once a pass was already running
+ * when it came, which the pin check inside the pass handles. */
+static uint32_t usb_pd_hal_irq_age_us(void* context) {
+    UsbPd* instance = context;
+    return instance->irq_pending ? time_us_32() - instance->irq_at_us : 0u;
 }
 
 /* INT_N is active low, so a high level means the chip has nothing pending. */
@@ -127,9 +174,14 @@ static void usb_pd_hal_alert(void* context) {
 
 static UcsiPpmStatus usb_pd_hal_i2c_write(void* context, uint8_t addr, const uint8_t* data, size_t len) {
     UsbPd* instance = context;
+    const uint32_t t0 = time_us_32();
     furi_hal_i2c_acquire(instance->config.i2c_bus);
+    const uint32_t t1 = time_us_32();
     const int rc = furi_hal_i2c_master_tx_blocking(instance->config.i2c_bus, addr, data, len, FURI_HAL_I2C_TIMEOUT_US);
     furi_hal_i2c_release(instance->config.i2c_bus);
+    instance->tick_i2c_wait_us += t1 - t0;
+    instance->tick_i2c_busy_us += time_us_32() - t1;
+    instance->tick_i2c_txns++;
     if(rc < 0) {
         FURI_LOG_W(TAG, "i2c write failed: addr=0x%02X len=%u rc=%d", addr, (unsigned)len, rc);
         return UcsiPpmStatusHalError;
@@ -139,9 +191,14 @@ static UcsiPpmStatus usb_pd_hal_i2c_write(void* context, uint8_t addr, const uin
 
 static UcsiPpmStatus usb_pd_hal_i2c_read(void* context, uint8_t addr, uint8_t* data, size_t len) {
     UsbPd* instance = context;
+    const uint32_t t0 = time_us_32();
     furi_hal_i2c_acquire(instance->config.i2c_bus);
+    const uint32_t t1 = time_us_32();
     const int rc = furi_hal_i2c_master_rx_blocking(instance->config.i2c_bus, addr, data, len, FURI_HAL_I2C_TIMEOUT_US);
     furi_hal_i2c_release(instance->config.i2c_bus);
+    instance->tick_i2c_wait_us += t1 - t0;
+    instance->tick_i2c_busy_us += time_us_32() - t1;
+    instance->tick_i2c_txns++;
     if(rc < 0) {
         FURI_LOG_W(TAG, "i2c read failed: addr=0x%02X len=%u rc=%d", addr, (unsigned)len, rc);
         return UcsiPpmStatusHalError;
@@ -151,9 +208,14 @@ static UcsiPpmStatus usb_pd_hal_i2c_read(void* context, uint8_t addr, uint8_t* d
 
 static UcsiPpmStatus usb_pd_hal_i2c_write_read(void* context, uint8_t addr, const uint8_t* tx, size_t tx_len, uint8_t* rx, size_t rx_len) {
     UsbPd* instance = context;
+    const uint32_t t0 = time_us_32();
     furi_hal_i2c_acquire(instance->config.i2c_bus);
+    const uint32_t t1 = time_us_32();
     const int rc = furi_hal_i2c_master_trx_blocking(instance->config.i2c_bus, addr, tx, tx_len, rx, rx_len, FURI_HAL_I2C_TIMEOUT_US);
     furi_hal_i2c_release(instance->config.i2c_bus);
+    instance->tick_i2c_wait_us += t1 - t0;
+    instance->tick_i2c_busy_us += time_us_32() - t1;
+    instance->tick_i2c_txns++;
     if(rc < 0) {
         FURI_LOG_W(TAG, "i2c trx failed: addr=0x%02X tx=%u rx=%u rc=%d", addr, (unsigned)tx_len, (unsigned)rx_len, rc);
         return UcsiPpmStatusHalError;
@@ -195,26 +257,63 @@ static bool usb_pd_hal_has_alt_power(void* context) {
     return instance->config.has_alt_power(instance->config.callback_context);
 }
 
-static void usb_pd_hal_log(void* context, UcsiPpmLogLevel level, const char* module, const char* fmt, va_list args) {
-    UNUSED(context);
-    char buf[USB_PD_LOG_LINE_MAX];
-    vsnprintf(buf, sizeof(buf), fmt, args);
+static FuriLogLevel usb_pd_furi_log_level(UcsiPpmLogLevel level) {
     switch(level) {
     case UcsiPpmLogLevelError:
-        FURI_LOG_E(module, "%s", buf);
-        break;
+        return FuriLogLevelError;
     case UcsiPpmLogLevelWarn:
-        FURI_LOG_W(module, "%s", buf);
-        break;
+        return FuriLogLevelWarn;
     case UcsiPpmLogLevelInfo:
-        FURI_LOG_I(module, "%s", buf);
-        break;
+        return FuriLogLevelInfo;
     case UcsiPpmLogLevelDebug:
-        FURI_LOG_D(module, "%s", buf);
-        break;
+        return FuriLogLevelDebug;
     case UcsiPpmLogLevelTrace:
-        FURI_LOG_T(module, "%s", buf);
-        break;
+    default:
+        return FuriLogLevelTrace;
+    }
+}
+
+static void usb_pd_log_push(UsbPd* instance, UcsiPpmLogLevel level, const char* module, const char* fmt, va_list args) {
+    if(usb_pd_furi_log_level(level) > furi_log_get_level()) {
+        return;
+    }
+    if(instance->log_count >= USB_PD_LOG_RING) {
+        instance->log_dropped++;
+        return;
+    }
+    UsbPdLogLine* line = &instance->log_ring[(instance->log_head + instance->log_count) % USB_PD_LOG_RING];
+    line->level = level;
+    line->module = module;
+    vsnprintf(line->text, sizeof(line->text), fmt, args);
+    instance->log_count++;
+}
+
+static void usb_pd_log_pushf(UsbPd* instance, UcsiPpmLogLevel level, const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    usb_pd_log_push(instance, level, TAG, fmt, args);
+    va_end(args);
+}
+
+static void usb_pd_hal_log(void* context, UcsiPpmLogLevel level, const char* module, const char* fmt, va_list args) {
+    usb_pd_log_push(context, level, module, fmt, args);
+}
+
+/* Writes out what the tick logged. Stops as soon as INT_N is low again: the
+ * chip comes first, the rest of the lines wait for the next tick. */
+static void usb_pd_log_flush(UsbPd* instance) {
+    while(instance->log_count > 0u) {
+        if(instance->config.irq_gpio && !furi_hal_gpio_read(instance->config.irq_gpio)) {
+            return;
+        }
+        const UsbPdLogLine* line = &instance->log_ring[instance->log_head];
+        furi_log_print_format(usb_pd_furi_log_level(line->level), line->module, "%s", line->text);
+        instance->log_head = (uint8_t)((instance->log_head + 1u) % USB_PD_LOG_RING);
+        instance->log_count--;
+    }
+    if(instance->log_dropped) {
+        FURI_LOG_W(TAG, "%lu log lines dropped", (unsigned long)instance->log_dropped);
+        instance->log_dropped = 0u;
     }
 }
 
@@ -224,6 +323,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
 
     out->hal_ctx = instance;
     out->time_ms = usb_pd_hal_time_ms;
+    out->irq_age_us = usb_pd_hal_irq_age_us;
     out->alert = usb_pd_hal_alert;
     out->i2c_read = usb_pd_hal_i2c_read;
     out->i2c_write = usb_pd_hal_i2c_write;
@@ -339,15 +439,47 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
     const uint32_t next_ms = ucsi_ppm_next_timeout_ms(instance->ppm);
     if(next_ms == UCSI_PPM_NO_TIMEOUT) {
         furi_event_loop_timer_stop(instance->sm_timer);
+    } else if(next_ms == 0u) {
+        /* Work is already due (the core left INT_N for the next pass, or a
+         * notify flag is unconsumed): a tick on the next loop iteration, not
+         * a timer that rounds up to the tick after this one. */
+        furi_event_loop_timer_stop(instance->sm_timer);
+        furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventTick);
     } else {
-        furi_event_loop_timer_start(instance->sm_timer, next_ms ? next_ms : 1u);
+        furi_event_loop_timer_start(instance->sm_timer, next_ms);
     }
+}
+
+/* One pass of the core, timed, then the epilogue and the lines it logged. */
+static void usb_pd_worker_run_tick(UsbPd* instance) {
+    instance->in_tick = true;
+    const uint32_t tick_start_us = time_us_32();
+    instance->tick_i2c_wait_us = 0u;
+    instance->tick_i2c_busy_us = 0u;
+    instance->tick_i2c_txns = 0u;
+
+    ucsi_ppm_tick(instance->ppm);
+
+    const uint32_t tick_us = time_us_32() - tick_start_us;
+    if(tick_us > USB_PD_TICK_LONG_US) {
+        usb_pd_log_pushf(
+            instance,
+            UcsiPpmLogLevelWarn,
+            "tick took %lu us: i2c %lu txn, %lu us on the bus, %lu us waiting for it",
+            (unsigned long)tick_us,
+            (unsigned long)instance->tick_i2c_txns,
+            (unsigned long)instance->tick_i2c_busy_us,
+            (unsigned long)instance->tick_i2c_wait_us);
+    }
+    usb_pd_worker_epilogue(instance);
+    instance->irq_pending = false;
+    instance->in_tick = false;
+    usb_pd_log_flush(instance);
 }
 
 static void usb_pd_worker_sm_timer_callback(void* context) {
     UsbPd* instance = context;
-    ucsi_ppm_tick(instance->ppm);
-    usb_pd_worker_epilogue(instance);
+    usb_pd_worker_run_tick(instance);
 }
 
 static void usb_pd_worker_phy_poll_callback(void* context) {
@@ -355,8 +487,7 @@ static void usb_pd_worker_phy_poll_callback(void* context) {
     /* Lost-IRQ safety net: force an interrupt register pump. The PHY layer
      * only emits events on real changes, so a quiet chip stays quiet. */
     ucsi_ppm_notify_fusb302_irq(instance->ppm);
-    ucsi_ppm_tick(instance->ppm);
-    usb_pd_worker_epilogue(instance);
+    usb_pd_worker_run_tick(instance);
 }
 
 static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) {
@@ -368,6 +499,15 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     }
 
     if(events & UsbPdLoopEventPhyIrq) {
+        /* The partner's tReceive is 1.1 ms; anything we lose before the
+         * first register read comes straight out of it. Logged after the
+         * fact so the line itself costs the GoodCRC nothing. */
+        if(instance->irq_pending) {
+            const uint32_t late_us = time_us_32() - instance->irq_at_us;
+            if(late_us > USB_PD_IRQ_LATE_US) {
+                usb_pd_log_pushf(instance, UcsiPpmLogLevelWarn, "irq served %lu us late", (unsigned long)late_us);
+            }
+        }
         ucsi_ppm_notify_fusb302_irq(instance->ppm);
     }
     if(events & UsbPdLoopEventPowerReady) {
@@ -382,8 +522,7 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     if(events & UsbPdLoopEventUcsiControl) {
         usb_pd_worker_ucsi_control(instance);
     }
-    ucsi_ppm_tick(instance->ppm);
-    usb_pd_worker_epilogue(instance);
+    usb_pd_worker_run_tick(instance);
 }
 
 /* UCSI doorbell: the OPM has finished writing CONTROL. Push the staged image
@@ -524,6 +663,10 @@ UsbPd* usb_pd_alloc(const UsbPdConfig* config) {
     instance->init_flag = furi_event_flag_alloc();
 
     instance->thread = furi_thread_alloc_ex("UsbPd", instance->config.thread_stack_size, usb_pd_worker, instance);
+    /* PD runs on millisecond deadlines (tReceive 1.1 ms for the GoodCRC the
+     * chip leaves to us); at Normal the worker waits out the time slices of
+     * whichever services are busy. */
+    furi_thread_set_priority(instance->thread, FuriThreadPriorityHigh);
     furi_thread_start(instance->thread);
 
     furi_event_flag_wait(instance->init_flag, USB_PD_INIT_FLAG_DONE, FuriFlagWaitAny, FuriWaitForever);
