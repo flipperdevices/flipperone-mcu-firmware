@@ -354,7 +354,7 @@ explicit-контрактом.
 **События**:
 - `PRL: MessageReceived(Accept)` → отменить timer → `PE_SNK_Transition_Sink`.
 - `PRL: MessageReceived(Source_Capabilities)` → `PE_SNK_Evaluate_Capability` (§8.3.3.3.4): Source повторил рекламу, значит нашего Request он не слышал — чаще всего потому, что они столкнулись. Строится новый Request от новых PDO, столкнувшийся выбрасывается (`ucsi_ppm_prl_discard_retry`, см. [`prl-sm.md`](prl-sm.md) §13.1).
-- `PRL: MessageReceived(Reject)` → отменить timer → если был explicit contract → `PE_SNK_Ready` (keeping old); если нет — `PE_SNK_Wait_For_Capabilities` (но обычно spec считает это hard reset).
+- `PRL: MessageReceived(Reject)` → отменить timer → если был explicit contract → `PE_SNK_Ready` (keeping old); если нет — `PE_SNK_Wait_For_Capabilities` с перезапуском SinkWaitCapTimer: Hard Reset придёт по нему, не сразу (§8.3.3.3.4).
 - `PRL: MessageReceived(Wait)` → отменить timer → `PE_SNK_Ready` (keeping old); запустить `SinkRequestTimer` (tSinkRequest, ≥100 мс) для retry.
 - `SenderResponseTimer expired` → `PE_SNK_Hard_Reset` (или Send_Soft_Reset как промежуточный).
 - `PRL: HardResetReceived` → `PE_SNK_Hard_Reset_Received`.

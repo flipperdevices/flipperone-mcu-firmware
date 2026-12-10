@@ -1,6 +1,7 @@
 #include <furi.h>
 #include "ucsi_ppm_prl.h"
 #include "ucsi_ppm_pe.h"
+#include "ucsi_ppm_tc.h"
 
 #define TAG "UcsiPrl"
 
@@ -75,6 +76,7 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
     ppm->prl_tx_inflight_valid = false;
     ppm->prl_tx_retry_pending = false;
     ppm->prl_tx_collisions = 0u;
+    ppm->prl_tx_goodcrc_recent = false;
     ppm->prl_messages_delivered = 0u;
     return UcsiPpmStatusOk;
 }
@@ -86,6 +88,62 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
 // resynchronises faster than another round. Three mirrors nRetryCount, the
 // budget the chip itself spends on a frame that draws no GoodCRC.
 #define PRL_COLLISION_RETRY_MAX 3u
+
+// A frame handed to the chip draws a verdict — I_TXSENT, I_RETRYFAIL or
+// I_COLLISION — within about 10 ms at the worst: AUTO_RETRY's three repeats of
+// a 1.4 ms frame, each followed by tReceive. Past this the verdict was lost
+// (an interrupt that never reached us) and waiting on it any longer would only
+// hold the next frame hostage.
+#define PRL_TX_VERDICT_MAX_MS 15u
+
+// A GoodCRC we write ourselves draws no verdict at all — measured on the chip
+// (2026-12-10): no I_TXSENT, no retry, no I_RETRYFAIL. Its time on the wire,
+// ~0.5 ms plus the I2C write, is all there is to wait for before the next
+// frame may be written into the one transmit FIFO.
+#define PRL_GOODCRC_WIRE_MS 2u
+
+static uint32_t prl_now_ms(const UcsiPpm* ppm) {
+    return ppm->config.time_ms(ppm->config.hal_ctx);
+}
+
+// True while a software GoodCRC may still be on the wire.
+static bool prl_goodcrc_on_wire(UcsiPpm* ppm) {
+    if(!ppm->prl_tx_goodcrc_recent) {
+        return false;
+    }
+    if((uint32_t)(prl_now_ms(ppm) - ppm->prl_tx_goodcrc_at_ms) < PRL_GOODCRC_WIRE_MS) {
+        return true;
+    }
+    ppm->prl_tx_goodcrc_recent = false;
+    return false;
+}
+
+// True while a frame handed to the chip still awaits its verdict. A verdict
+// overdue by PRL_TX_VERDICT_MAX_MS is presumed lost and the frame sent.
+static bool prl_frame_in_flight(UcsiPpm* ppm) {
+    if(!ppm->prl_tx_inflight_valid) {
+        return false;
+    }
+    if((uint32_t)(prl_now_ms(ppm) - ppm->prl_tx_inflight_at_ms) < PRL_TX_VERDICT_MAX_MS) {
+        return true;
+    }
+    UCSI_LOG_W(
+        ppm,
+        "no verdict on type=0x%02X id=%u in %u ms, presumed sent",
+        (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
+        (unsigned)((ppm->prl_tx_inflight_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u),
+        (unsigned)PRL_TX_VERDICT_MAX_MS);
+    ppm->prl_tx_inflight_valid = false;
+    return false;
+}
+
+// Whether the chip's one transmit FIFO may take another frame. A second frame
+// written while the first is being clocked out corrupts both.
+static void prl_stage_goodcrc(UcsiPpm* ppm);
+
+static bool prl_tx_busy(UcsiPpm* ppm) {
+    return prl_frame_in_flight(ppm) || prl_goodcrc_on_wire(ppm);
+}
 
 // Hands one message to the PHY, stamping the MessageID as it goes.
 static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
@@ -112,6 +170,7 @@ static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     // this copy into the retry.
     ppm->prl_tx_inflight_msg = *msg;
     ppm->prl_tx_inflight_valid = true;
+    ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -135,6 +194,7 @@ static void prl_retransmit(UcsiPpm* ppm) {
     }
     ppm->prl_tx_inflight_msg = ppm->prl_tx_retry_msg;
     ppm->prl_tx_inflight_valid = true;
+    ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
     // The response timer PE armed measured from a transmission that never
     // happened; this is the one the partner will actually answer.
     ucsi_ppm_pe_on_tx_retried(ppm);
@@ -163,11 +223,20 @@ void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm) {
 UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     if(!msg) return UcsiPpmStatusInvalidArg;
 
-    // Two answers out of one drain: put the first on the wire now rather than
-    // drop it. That is the old behaviour, so this path is no worse than before.
+    // Two answers out of one drain. One slot: the first goes on the wire now
+    // if the chip can take it, and is dropped otherwise — the newer one speaks
+    // for the state PE is in now, the older for a state it has left.
     if(ppm->prl_tx_pending) {
+        if(prl_tx_busy(ppm)) {
+            UCSI_LOG_W(
+                ppm,
+                "queued type=0x%02X dropped for type=0x%02X, chip busy",
+                (unsigned)(ppm->prl_tx_msg.header & MSG_HDR_MSG_TYPE_MASK),
+                (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK));
+        } else {
+            (void)prl_transmit(ppm, &ppm->prl_tx_msg);
+        }
         ppm->prl_tx_pending = false;
-        (void)prl_transmit(ppm, &ppm->prl_tx_msg);
     }
 
     ppm->prl_tx_msg = *msg;
@@ -175,71 +244,182 @@ UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     return UcsiPpmStatusOk;
 }
 
+uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
+    if(!ppm->prl_tx_pending && !ppm->prl_tx_retry_pending) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    // Something waits for the chip: come back when the wait is over, even if
+    // the verdict interrupt never arrives.
+    const uint32_t now = prl_now_ms(ppm);
+    uint32_t wait = UCSI_PPM_NO_TIMEOUT;
+    if(ppm->prl_tx_inflight_valid) {
+        const uint32_t age = (uint32_t)(now - ppm->prl_tx_inflight_at_ms);
+        wait = age < PRL_TX_VERDICT_MAX_MS ? PRL_TX_VERDICT_MAX_MS - age : 0u;
+    }
+    if(ppm->prl_tx_goodcrc_recent) {
+        const uint32_t age = (uint32_t)(now - ppm->prl_tx_goodcrc_at_ms);
+        const uint32_t w = age < PRL_GOODCRC_WIRE_MS ? PRL_GOODCRC_WIRE_MS - age : 0u;
+        if(w < wait) {
+            wait = w;
+        }
+    }
+    return wait;
+}
+
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
+    // INT_N low means the chip has something to say first: a frame coming
+    // in, a verdict, a collision. A frame written before that is read goes
+    // out blind, and a collision read afterwards gets pinned on it, though
+    // it hit a GoodCRC sent milliseconds earlier. Pump first; the flag has
+    // the tick come straight back here.
+    if(ucsi_ppm_phy_int_asserted(ppm)) {
+        ppm->pending_flags |= UCSI_PPM_PENDING_PHY_IRQ;
+        return;
+    }
+    if(!ppm->prl_tx_pending && !ppm->prl_tx_retry_pending) {
+        // Nothing to send and nothing on its way: the FIFO is free for the
+        // acknowledgement of whatever comes next.
+        if(!prl_tx_busy(ppm)) {
+            prl_stage_goodcrc(ppm);
+        }
+        return;
+    }
+    // Never behind a frame still awaiting its verdict, nor behind a GoodCRC
+    // of ours still on the wire: the chip has one transmit FIFO, and a second
+    // frame written while the first is being clocked out corrupts both. The
+    // flush after the next pump — the verdict's own interrupt, or the tick
+    // ucsi_ppm_prl_next_timeout_ms asks for — puts the frame out.
+    if(prl_tx_busy(ppm)) {
+        return;
+    }
     if(ppm->prl_tx_pending) {
         // What PE queued goes first. If it is an answer inside the partner's
         // AMS, that AMS has to finish before the collided first message of our
-        // own may follow (PD R3.2 §7.2) — and the retry below waits for this
-        // frame's I_TXSENT anyway.
+        // own may follow (PD R3.2 §7.2).
         ppm->prl_tx_pending = false;
         (void)prl_transmit(ppm, &ppm->prl_tx_msg);
         return;
     }
-    if(!ppm->prl_tx_retry_pending) return;
-    // Never behind a frame still awaiting its verdict: the chip has one
-    // transmit FIFO, and a second frame written while the first is being
-    // clocked out corrupts both.
-    if(ppm->prl_tx_inflight_valid) return;
     prl_retransmit(ppm);
 }
 
-// Highest Message Type the chip's AUTO_CRC acknowledges on its own.
+// The one Message Type the chip's AUTO_CRC does not acknowledge.
 //
-// Measured on a CY4500 across two captures: 137 of 137 received frames with a
-// type at or below 0x0D got a GoodCRC from us, and 0 of 90 above it did — every
-// single Get_Source_Cap_Extended went unacknowledged. The partner then retried
-// three times at ~1.5 ms (tReceive), reported a transmission error to its policy
-// engine and Soft_Reset, in a loop. A perfectly type-correlated failure cannot
-// be a bus or timing race; the chip decides on the frame's contents. FUSB302B
-// predates PD 3.0, where 0x0E..0x1F were Reserved, and its datasheet documents
-// no such filter — so treat it as hardware that only knows the older set.
-#define PRL_HW_GOODCRC_MAX_MSG_TYPE 0x0Du
+// Measured on a CY4500. Two early captures: 137 of 137 frames with a type at or
+// below 0x0D got a GoodCRC from us, 0 of 90 above it did — and all 90 were
+// Get_Source_Cap_Extended, which is where the "above 0x0D" reading came from.
+// A capture with an iPhone (2026-12-10) separated the two: Vendor_Defined 0x0F,
+// Get_Status 0x12, Get_Sink_Cap_Extended 0x16, Get_Source_Info 0x17,
+// Get_Revision 0x18 and the extended Get_Battery_Cap and Get_Manufacturer_Info
+// were all acknowledged by the chip 80 us after the frame; Get_Source_Cap_Extended
+// never was, in either round of three retries, with a header that differed from
+// the acknowledged Get_Sink_Cap_Extended in the type field alone. The datasheet
+// documents no such filter. Without our acknowledgement the partner retries
+// three times at tReceive, reports a transmission error to its policy engine
+// and Soft_Resets, in a loop.
+#define PRL_HW_GOODCRC_SKIPPED_MSG_TYPE 0x11u
 
-// Acknowledges a frame the chip declined to. Nothing else in the receive path
-// may run first: the partner starts CRCReceiveTimer (tReceive, 1.1 ms max) the
-// moment it stops driving CC, and a GoodCRC that misses that window counts for
-// nothing. At 400 kHz the twelve bytes of this frame take ~270 us, so the budget
-// holds as long as we do not stop to parse or log on the way.
-static void prl_software_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* rx) {
-    if(rx->sop_type != UcsiPpmPhySopTypeSop) return;
-    if(rx->header & MSG_HDR_EXTENDED_MASK) return;
-    const uint8_t msg_type = (uint8_t)(rx->header & MSG_HDR_MSG_TYPE_MASK);
-    if(msg_type <= PRL_HW_GOODCRC_MAX_MSG_TYPE) return;
-
-    // GoodCRC carries the MessageID of the frame being acknowledged, not one
-    // from our own counter — so this deliberately bypasses prl_transmit and
-    // leaves prl_next_tx_msg_id alone (PD R3.0 §6.3.1).
-    //
-    // Revision R2.0 to match the GoodCRC the chip builds for every other frame;
-    // partners do the same, sending R2.0 acknowledgements for R3.0 messages.
+// The GoodCRC we send for a frame with MessageID `msg_id`. It carries the ID
+// of the frame being acknowledged, not one from our own counter, so it never
+// goes through prl_transmit and leaves prl_next_tx_msg_id alone (PD R3.0
+// §6.3.1). Revision R2.0 to match the GoodCRC the chip builds for every
+// other frame; partners do the same, sending R2.0 acknowledgements for R3.0
+// messages.
+static UcsiPpmPhyPdMsg prl_goodcrc_for(const UcsiPpm* ppm, uint8_t msg_id) {
     uint16_t hdr = (uint16_t)PD_MSG_TYPE_GOODCRC;
-    if(ppm->pe_data_role_is_dfp) hdr |= (uint16_t)(1u << 5);
+    if(ppm->pe_data_role_is_dfp) {
+        hdr |= (uint16_t)(1u << 5);
+    }
     hdr |= (uint16_t)((uint32_t)UCSI_PPM_SPEC_REV_2_0 << MSG_HDR_SPEC_REV_SHIFT);
-    if(ppm->tc_role_is_src) hdr |= (uint16_t)(1u << 8);
-    hdr |= (uint16_t)(((uint32_t)(rx->header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u) << MSG_HDR_MSG_ID_SHIFT);
-
-    UcsiPpmPhyPdMsg ack = {
+    if(ppm->tc_role_is_src) {
+        hdr |= (uint16_t)(1u << 8);
+    }
+    hdr |= (uint16_t)(((uint32_t)msg_id & 0x07u) << MSG_HDR_MSG_ID_SHIFT);
+    const UcsiPpmPhyPdMsg ack = {
         .sop_type = UcsiPpmPhySopTypeSop,
         .header = hdr,
         .object_count = 0u,
     };
-    const UcsiPpmStatus s = ucsi_ppm_phy_send_message(ppm, &ack);
+    return ack;
+}
+
+// The MessageID the partner's next frame will carry: one past the last, or 0
+// after a reset of the counters.
+static uint8_t prl_expected_rx_msg_id(const UcsiPpm* ppm) {
+    return ppm->prl_last_rx_valid ? (uint8_t)((ppm->prl_last_rx_msg_id + 1u) % PRL_MSG_ID_WRAP) : 0u;
+}
+
+// Acknowledges a frame the chip declined to. Runs from inside the receive, the
+// moment the header is in: the partner starts CRCReceiveTimer (tReceive,
+// 1.1 ms max) when it stops driving CC, and a GoodCRC that misses that window
+// counts for nothing. Reaching this point costs the wake-up, the pump's burst
+// read and the three FIFO bytes; what it costs from here depends on whether
+// the GoodCRC was staged in the TX FIFO beforehand with the right MessageID —
+// then one two-byte write starts it — or has to be written in full.
+static void prl_on_rx_head(void* ctx, const UcsiPpmPhyPdMsg* rx) {
+    UcsiPpm* ppm = (UcsiPpm*)ctx;
+    if(rx->sop_type != UcsiPpmPhySopTypeSop) {
+        return;
+    }
+    if(rx->header & MSG_HDR_EXTENDED_MASK) {
+        return;
+    }
+    const uint8_t msg_type = (uint8_t)(rx->header & MSG_HDR_MSG_TYPE_MASK);
+    if(msg_type != PRL_HW_GOODCRC_SKIPPED_MSG_TYPE) {
+        return;
+    }
+    const uint8_t msg_id = (uint8_t)((rx->header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u);
+
+    UcsiPpmStatus s;
+    bool staged = false;
+    if(ppm->phy_tx_staged && ppm->phy_tx_staged_msg_id == msg_id) {
+        staged = true;
+        s = ucsi_ppm_phy_tx_start(ppm);
+    } else {
+        const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
+        s = ucsi_ppm_phy_send_message(ppm, &ack);
+    }
     // Logged after the frame is on its way, never before.
     if(s != UcsiPpmStatusOk) {
         UCSI_LOG_W(ppm, "sw goodcrc for type=0x%02X failed: %d", (unsigned)msg_type, (int)s);
-    } else {
-        UCSI_LOG_I(ppm, "sw goodcrc type=0x%02X", (unsigned)msg_type);
+        return;
     }
+    // Nothing will report this frame done (PRL_GOODCRC_WIRE_MS), so the clock
+    // starts here; the answer PE is about to queue waits for it.
+    ppm->prl_tx_goodcrc_recent = true;
+    ppm->prl_tx_goodcrc_at_ms = prl_now_ms(ppm);
+    // The whole budget is tReceive, 1.1 ms from the end of the frame; the
+    // edge is a little before that end for a frame announced by BC_LVL.
+    const uint32_t irq_age_us = ppm->config.irq_age_us ? ppm->config.irq_age_us(ppm->config.hal_ctx) : 0u;
+    UCSI_LOG_I(
+        ppm,
+        "sw goodcrc type=0x%02X id=%u%s, %lu us after irq",
+        (unsigned)msg_type,
+        (unsigned)msg_id,
+        staged ? " (staged)" : "",
+        (unsigned long)irq_age_us);
+}
+
+// Puts the GoodCRC for the partner's next frame into the TX FIFO while
+// nothing else needs it, so that prl_on_rx_head has only TX_START to write.
+// The chip's own AUTO_CRC leaves the FIFO alone; anything we send flushes the
+// staged frame first and this stages it again. Only while attached: before
+// that the FIFO is reset along with the PD block.
+static void prl_stage_goodcrc(UcsiPpm* ppm) {
+    if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc && ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) {
+        return;
+    }
+    const uint8_t msg_id = prl_expected_rx_msg_id(ppm);
+    if(ppm->phy_tx_staged && ppm->phy_tx_staged_msg_id == msg_id) {
+        return;
+    }
+    const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
+    const UcsiPpmStatus s = ucsi_ppm_phy_stage_goodcrc(ppm, &ack);
+    if(s != UcsiPpmStatusOk) {
+        UCSI_LOG_W(ppm, "goodcrc id=%u not staged: %d", (unsigned)msg_id, (int)s);
+        return;
+    }
+    UCSI_LOG_D(ppm, "goodcrc id=%u staged", (unsigned)msg_id);
 }
 
 // Drains every pending PD message from the RX FIFO, applies SOP duplicate
@@ -248,7 +428,12 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
     while(1) {
         UcsiPpmPhyPdMsg msg = {0};
         bool received = false;
-        const UcsiPpmStatus s = ucsi_ppm_phy_recv_message(ppm, &msg, &received);
+        // The acknowledgement the chip leaves to us goes out from inside the
+        // receive, before dedup, before PE, before the spec-revision check:
+        // it is on a 1.1 ms clock and everything else here can wait. A
+        // duplicate still needs its acknowledgement, which is why that runs
+        // even for frames we are about to discard.
+        const UcsiPpmStatus s = ucsi_ppm_phy_recv_message_ex(ppm, &msg, &received, prl_on_rx_head, ppm);
         if(s != UcsiPpmStatusOk) {
             // The PHY resynchronizes the FIFO itself where it can; say so
             // either way, because a silent failure here looks exactly like
@@ -258,11 +443,14 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         }
         if(!received) break;
 
-        // Before dedup, before PE, before the spec-revision check: acknowledging
-        // is on a 1.1 ms clock and everything else here can wait. A duplicate
-        // still needs its acknowledgement, which is why this runs even for
-        // frames we are about to discard.
-        prl_software_goodcrc(ppm, &msg);
+        // The bus is half duplex: a frame from the partner means ours is off the
+        // wire — acknowledged, with the I_TXSENT still on its way (it and
+        // I_GCRCSENT come in either order), or lost. A collision would have
+        // been reported before this drain, the pump reads INTERRUPT first.
+        if(ppm->prl_tx_inflight_valid) {
+            UCSI_LOG_D(ppm, "rx with type=0x%02X in flight: presumed sent", (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK));
+            ppm->prl_tx_inflight_valid = false;
+        }
 
         // Soft_Reset frames reset PRL state before dedup (PD R3.0 §6.8.1.2).
         // The partner's MessageIDCounter has just rolled back to 0, so our
@@ -297,6 +485,13 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
             // the previous numbering into the new one.
             ppm->prl_tx_retry_pending = false;
             ppm->prl_tx_collisions = 0u;
+            // An answer queued earlier in this drain belongs to the exchange
+            // the partner just abandoned; after the Accept it would carry a
+            // MessageID the partner expects on the Accept.
+            if(ppm->prl_tx_pending) {
+                UCSI_LOG_I(ppm, "soft reset: queued type=0x%02X dropped", (unsigned)(ppm->prl_tx_msg.header & MSG_HDR_MSG_TYPE_MASK));
+                ppm->prl_tx_pending = false;
+            }
         }
 
         // SOP duplicate detection (PD R3.0 §6.8.1.1). SOP'/SOP'' aren't in
@@ -387,8 +582,16 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // before INTERRUPTB). PD 2.0 PHYs are expected to wait for an idle bus
         // and then transmit (§5.7); the FUSB302 aborts and raises this instead,
         // so the wait-and-retry is ours to do — prl-sm.md §13.1.
-        if(!ppm->prl_tx_inflight_valid) {
-            UCSI_LOG_W(ppm, "collision with nothing in flight");
+        if(!prl_frame_in_flight(ppm)) {
+            // Not a message of ours, so a GoodCRC: the partner started its
+            // retransmission before ours got out, did not see it, and will
+            // send the frame again for the drain to acknowledge once more.
+            // Nothing to retry. What the chip kept of the aborted frame must
+            // not end up in front of the next one, and the staged
+            // acknowledgement, if that is what collided, is spent.
+            UCSI_LOG_I(ppm, "collision with no message in flight: a goodcrc, flushed");
+            (void)ucsi_ppm_phy_flush_tx(ppm);
+            ppm->prl_tx_goodcrc_recent = false;
             break;
         }
         // The datasheet says only that the transmit "is not done"; whether the

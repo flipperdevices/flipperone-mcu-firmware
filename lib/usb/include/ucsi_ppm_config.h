@@ -57,6 +57,7 @@ typedef struct {
     void* hal_ctx;
 
     UcsiPpmTimeMsFn time_ms;
+    UcsiPpmIrqAgeUsFn irq_age_us;
     UcsiPpmAlertFn alert;
     UcsiPpmI2cReadFn i2c_read;
     UcsiPpmI2cWriteFn i2c_write;

@@ -216,6 +216,25 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
 // paths in v1) returns Internal as a "chip in unexpected state" signal.
 UcsiPpmStatus ucsi_ppm_phy_recv_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, bool* out_received);
 
+// Called from inside a receive the moment the SOP token and the header are
+// in, before the objects and the CRC are read out: `head` has sop_type and
+// header, nothing else. A GoodCRC needs no more than that, and the partner's
+// tReceive clock is running.
+typedef void (*UcsiPpmPhyRxHeadFn)(void* ctx, const UcsiPpmPhyPdMsg* head);
+
+// ucsi_ppm_phy_recv_message with the header callback; NULL for none.
+UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, bool* out_received, UcsiPpmPhyRxHeadFn on_head, void* ctx);
+
+// Writes a GoodCRC into the TX FIFO without starting the transmitter: it
+// goes out when ucsi_ppm_phy_tx_start is written, one two-byte I2C
+// transaction instead of the twelve-byte frame. A frame already staged is
+// flushed first. ucsi_ppm_phy_send_message, the flushes and the resets drop
+// the staged frame (phy_tx_staged); the caller re-stages when idle.
+UcsiPpmStatus ucsi_ppm_phy_stage_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* ack);
+
+// CONTROL0.TX_START: sends what the TX FIFO holds.
+UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm);
+
 // --- Measurements (MDAC + BC_LVL) ------------------------------------------
 
 // One-shot VBUS threshold check. Programs MEASURE with MEAS_VBUS=1 and the
@@ -258,6 +277,10 @@ UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl);
 // The sink callback is invoked synchronously from this function; it must
 // not call back into ucsi_ppm public API (api.md §8 reentrancy rules).
 UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* sink_ctx);
+
+// True while the chip holds INT_N low: an interrupt register has a bit the
+// pump has not read yet. False when there is no pin to read.
+bool ucsi_ppm_phy_int_asserted(const UcsiPpm* ppm);
 
 #ifdef __cplusplus
 }

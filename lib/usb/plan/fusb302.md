@@ -90,6 +90,52 @@ GoodCRC отправлен — это наш способ узнать "сооб
 приёма. Не нужно ни заголовок собирать, ни TX-FIFO нагружать в ответ на
 RX.
 
+#### 1.2.1 Чего AUTO_CRC не делает: Get_Source_Cap_Extended
+
+Измерено на стенде (CY4500 + лог MCU, 2026-12-10): чип подтверждает все
+типы SOP, включая extended, кроме control 0x11 `Get_Source_Cap_Extended`.
+На него нет ни GoodCRC, ни `I_GCRCSENT`; приходит только `I_CRC_CHK`.
+Партнёр ждёт GoodCRC tReceive (1.1 мс) и повторяет кадр. GoodCRC,
+записанный в TX FIFO, чип не повторяет и `I_TXSENT` на него не даёт.
+
+Поэтому программный GoodCRC в PRL (`ucsi_ppm_prl.c`):
+
+- `I_CRC_CHK` открыт в `MASK`: он объявляет кадр сам, без `I_GCRCSENT`.
+- В простое PRL заранее кладёт в TX FIFO GoodCRC для следующего кадра
+  партнёра (MessageID = последний принятый + 1, без `TXON`). Если
+  пришёл 0x11 с этим MessageID, в ответ уходит одна запись
+  `CONTROL0.TX_START`; иначе FIFO сбрасывается и GoodCRC пишется целиком.
+  Решение принимается по трём байтам заголовка, до чтения остатка кадра.
+- Насос читает `INTERRUPTA..INTERRUPT` (0x3E..0x42, со STATUS0/1 между
+  ними) одним burst-чтением.
+- Любая наша передача сначала сбрасывает TX FIFO (`TX_FLUSH`): там может
+  лежать заготовленный GoodCRC или остаток кадра после коллизии.
+- Пока `INT_N` низкий, PRL ничего не передаёт: сначала насос. Иначе
+  коллизия, случившаяся с GoodCRC, засчитывается кадру, записанному позже.
+- Ответ на такой кадр ждёт 2 мс после GoodCRC (`PRL_GOODCRC_WIRE_MS`):
+  вердикта от чипа на него не будет.
+
+На эмуляторе от конца кадра до `TX_START` ~0.5 мс. На стенде с айфоном
+(CY4500, 2026-12-10) 0.45–0.9 мс после конца кадра, по одной копии кадра.
+
+Что для этого сделано в сервисе (`lib/usb_v2/src/usb_pd.c`):
+
+- Поток `UsbPd` на `FuriThreadPriorityHigh`: сроки PD миллисекундные, на
+  `Normal` воркер ждёт квантов занятых сервисов.
+- Строки лога ядра копятся в кольце и выдаются после тика: строка уровня
+  info стоит ~0.7 мс в приёмниках (PIO UART блокирующий), а на тик с
+  передачей таких строк две-три. Выдача прерывается, пока `INT_N` низкий.
+- Диагностика в dmesg: `irq served N us late` (фронт пришёл в спящий
+  воркер и ждал больше 1 мс), `tick took N us: i2c …` (тик дольше 8 мс, с
+  раскладкой на транзакции I2C, время на шине и ожидание шины), и в самой
+  строке `sw goodcrc … N us after irq` время от фронта до `TX_START`.
+- Тик «сейчас» (`ucsi_ppm_next_timeout_ms` = 0) ставится событием цикла, не
+  таймером на 1 мс.
+
+Цена тика с передачей на стенде: ~8 транзакций I2C по ~250 мкс (из них
+60–90 мкс в `furi_hal_i2c_acquire`), итого 2.5–3.5 мс. `log debug`
+добавляет ~1 мс на строку и для замеров таймингов непригоден.
+
 ### 1.3 Авто-retry на TX
 
 Регистры: `CONTROL3.AUTO_RETRY`, `CONTROL3.N_RETRIES`.
@@ -334,7 +380,7 @@ I²C-адрес: `0x22` (`USB_PD_DEFAULT_FUSB302_ADDR` в `lib/usb_v2/src/usb_pd
 | I_COLLISION     | INTERRUPT  | 0     | ✅          | TX attempt пока партнёр шлёт нам → PRL retry.                        |
 | I_WAKE          | INTERRUPT  | 1     | ❌          | Wake-detect — не используем (всегда in active mode).                  |
 | I_ALERT         | INTERRUPT  | 1     | ❌          | TX_FULL/RX_FULL — не должно быть в нормальной работе, мы flushим.    |
-| I_CRC_CHK       | INTERRUPT  | 1     | ❌          | CRC valid — auto-GoodCRC сам реагирует; нам важно I_GCRCSENT.        |
+| I_CRC_CHK       | INTERRUPT  | 0     | ✅          | Кадр с верным CRC в FIFO. Нужен, потому что I_GCRCSENT не приходит на Get_Source_Cap_Extended (чип его не подтверждает), а программный GoodCRC должен уйти за tReceive. |
 | I_COMP_CHNG     | INTERRUPT  | 0     | ✅          | CC voltage threshold пересечён — detach detection.                   |
 | I_ACTIVITY      | INTERRUPT  | 1     | ❌          | Транзишены на CC — слишком noisy.                                    |
 | I_VBUSOK        | INTERRUPT  | 0     | ✅          | VBUS прошёл vVBUSthr — sink wake, source-detach.                     |

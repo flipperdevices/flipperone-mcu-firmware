@@ -91,6 +91,9 @@
 #define UCSI_PPM_PE_SENDER_RESPONSE_MS 500u // tSenderResponse max
 #define UCSI_PPM_PE_PS_TRANSITION_MS   500u // tPSTransition SPR nominal
 #define UCSI_PPM_PE_SOURCE_CAP_MS      150u // tTypeCSendSourceCap nominal
+// PD R3.2 §6.6.4: a Sink told to Wait sends its Request again no sooner than
+// tSinkRequest (100 ms min) after the Wait.
+#define UCSI_PPM_PE_SINK_REQUEST_MS    100u
 #define UCSI_PPM_PE_CAPS_COUNT_MAX     50u // nCapsCount
 #define UCSI_PPM_PE_HARD_RESET_MAX     2u // nHardResetCount (PD R3.0 Table 7.12)
 #define UCSI_PPM_PE_PS_SOURCE_OFF_MS   750u // tPSSourceOff (PR_Swap §6.6.x)
@@ -138,7 +141,11 @@ typedef enum {
     PeDeferredAmsDrSwap,
     PeDeferredAmsPrSwapToSource,
     PeDeferredAmsPrSwapToSink,
+    PeDeferredAmsRequestRetry, // the Request a Wait put off, see pe_snk_retry_request
 } PeDeferredAms;
+
+static bool pe_ams_start_allowed(const UcsiPpm* ppm);
+static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp);
 
 // --- helpers ---------------------------------------------------------------
 
@@ -624,6 +631,30 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
     return best_pos;
 }
 
+// PE_SNK_Select_Capability: puts a Request for `rdo` on the wire, arms the
+// SenderResponseTimer. The object position the RDO names becomes the one on
+// record; the contract itself changes only with the partner's PS_RDY. Returns
+// false when the PRL refused the message.
+static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo) {
+    UcsiPpmPhyPdMsg msg = {
+        .sop_type = UcsiPpmPhySopTypeSop,
+        .header = pe_make_header(ppm, PD_MSG_TYPE_REQUEST_DATA, 1u),
+        .object_count = 1u,
+    };
+    msg.objects[0] = rdo;
+    if(ucsi_ppm_prl_send_message(ppm, &msg) != UcsiPpmStatusOk) {
+        return false;
+    }
+
+    ppm->pe_requested_pdo_index = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
+    ppm->pe_current_rdo = rdo;
+    // Whatever Wait we were serving out is overtaken by this Request.
+    ppm->pe_snk_request_retry_pending = false;
+    pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForAccept);
+    pe_arm_timer(ppm);
+    return true;
+}
+
 // Picks the best offered PDO, builds a matching RDO, transmits Request, arms
 // SenderResponseTimer.
 static void pe_send_request(UcsiPpm* ppm) {
@@ -653,40 +684,53 @@ static void pe_send_request(UcsiPpm* ppm) {
         (unsigned long)pdo,
         (unsigned long)rdo);
 
-    UcsiPpmPhyPdMsg msg = {
-        .sop_type = UcsiPpmPhySopTypeSop,
-        .header = pe_make_header(ppm, PD_MSG_TYPE_REQUEST_DATA, 1u),
-        .object_count = 1u,
-    };
-    msg.objects[0] = rdo;
-
     // A Request that collided with the advertisement we are now answering is
     // obsolete: it was built from the previous one, and the Source is waiting
     // for exactly one Request.
     ucsi_ppm_prl_discard_retry(ppm);
-    const UcsiPpmStatus s = ucsi_ppm_prl_send_message(ppm, &msg);
-    if(s != UcsiPpmStatusOk) {
+    if(!pe_transmit_request(ppm, rdo)) {
         pe_to_error(ppm);
-        return;
     }
-    ppm->pe_requested_pdo_index = pos;
-    ppm->pe_current_rdo = rdo;
-    pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForAccept);
-    pe_arm_timer(ppm);
 }
 
-// Source-side: partner sent a Request RDO. Validate the object position,
-// send Accept, kick off PSU voltage transition.
+// The Request the Source answered with Wait, sent again once tSinkRequest has
+// passed (PD R3.2 §8.3.3.3.4). Like every AMS we open from Ready it waits for
+// the Source's SinkTxOk first.
+static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
+    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    if(!pe_ams_start_allowed(ppm)) {
+        return pe_defer_ams(ppm, PeDeferredAmsRequestRetry, 0u, false);
+    }
+    UCSI_LOG_I(ppm, "request again after wait (rdo=%08lX)", (unsigned long)ppm->pe_snk_request_retry_rdo);
+    if(!pe_transmit_request(ppm, ppm->pe_snk_request_retry_rdo)) {
+        pe_to_error(ppm);
+        return UcsiPpmStatusHalError;
+    }
+    ucsi_ppm_prl_flush_tx(ppm);
+    return UcsiPpmStatusOk;
+}
+
+// PE_SRC_Negotiate_Capability: the partner sent a Request, from
+// SrcSendCapabilities for its first contract or from SrcReady to change it.
+// Validate the object position, send Accept, kick off the PSU transition.
+//
+// A Request we cannot serve gets Reject and leaves us where we were
+// (PE_SRC_Capability_Response): in SrcReady the old contract stands, in
+// SrcSendCapabilities there is none and the Sink's SinkWaitCapTimer decides
+// what happens next. Not an error state of ours either way — a partner must
+// not be able to park the port with one bad message.
 static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if(msg->object_count != 1u) return; // malformed — ignore in v1
 
     const uint32_t rdo = msg->objects[0];
     const uint8_t obj_pos = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
     if(obj_pos == 0u || obj_pos > ppm->config.source_caps.count) {
-        // Out of range — Reject and bail to error (v1; spec-rich version would
-        // stay in SrcSendCapabilities and continue advertising).
-        (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
-        pe_to_error(ppm);
+        UCSI_LOG_W(ppm, "request for pdo%u, we advertise %u: reject", (unsigned)obj_pos, (unsigned)ppm->config.source_caps.count);
+        if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
+            pe_to_error(ppm);
+        }
         return;
     }
 
@@ -733,6 +777,8 @@ static void pe_commit_contract(UcsiPpm* ppm) {
     ppm->pe_negotiated_voltage_mv = pdo_fixed_voltage_mv(pdo);
     const uint16_t op_units = (uint16_t)((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu);
     ppm->pe_negotiated_current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
+    ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
+    ppm->pe_contract_rdo = ppm->pe_current_rdo;
     pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
     ppm->pe_hard_reset_counter = 0u; // clean contract — fresh budget
     // Let OPM observe the new PD contract via GET_CONNECTOR_STATUS.
@@ -864,8 +910,10 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         return;
     }
 
-    // Request arriving at source-side SrcSendCapabilities.
-    if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities && type == PD_MSG_TYPE_REQUEST_DATA) {
+    // Request arriving at the source side: the first one in SrcSendCapabilities,
+    // a renegotiation in SrcReady. In between (supply in transition, a swap
+    // under way) the Sink has no business sending one.
+    if((ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities || ppm->pe_state == (int)UcsiPpmPeSrcReady) && type == PD_MSG_TYPE_REQUEST_DATA) {
         pe_src_handle_request(ppm, msg);
         return;
     }
@@ -1059,9 +1107,31 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForPsRdy);
             pe_arm_timer(ppm);
         } else if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT) {
-            // Reject / Wait: per PD §8.3.3.3 sink falls into PE_SNK_Hard_Reset.
-            // A spec-rich PE would defer-and-retry on Wait; v1 collapses both.
-            pe_request_hard_reset(ppm);
+            // PD R3.2 §8.3.3.3.4. Without an Explicit Contract there is
+            // nothing to fall back on: PE_SNK_Wait_for_Capabilities, where the
+            // SinkWaitCapTimer Hard Resets unless the Source advertises again.
+            if(ppm->pe_negotiated_voltage_mv == 0u) {
+                UCSI_LOG_I(ppm, "%s without a contract, waiting for capabilities", type == PD_MSG_TYPE_WAIT ? "wait" : "reject");
+                ppm->pe_requested_pdo_index = 0u;
+                ppm->pe_current_rdo = 0u;
+                pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
+                pe_arm_timer(ppm);
+                break;
+            }
+            // With one, it stands: back to Ready on the old terms. Wait also
+            // means "ask again": the same Request goes out after tSinkRequest.
+            const uint32_t asked_rdo = ppm->pe_current_rdo;
+            ppm->pe_requested_pdo_index = ppm->pe_contract_pdo_index;
+            ppm->pe_current_rdo = ppm->pe_contract_rdo;
+            pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
+            if(type == PD_MSG_TYPE_WAIT) {
+                UCSI_LOG_I(ppm, "wait: request again in %u ms", (unsigned)UCSI_PPM_PE_SINK_REQUEST_MS);
+                ppm->pe_snk_request_retry_pending = true;
+                ppm->pe_snk_request_retry_rdo = asked_rdo;
+                pe_arm_timer(ppm);
+            } else {
+                UCSI_LOG_I(ppm, "reject: contract stays at %u mV %u mA", (unsigned)ppm->pe_negotiated_voltage_mv, (unsigned)ppm->pe_negotiated_current_ma);
+            }
         }
         break;
     case(int)UcsiPpmPeSnkWaitForPsRdy:
@@ -1127,6 +1197,8 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             ppm->pe_received_pdo_count = 0u;
             ppm->pe_requested_pdo_index = 0u;
             ppm->pe_current_rdo = 0u;
+            ppm->pe_contract_pdo_index = 0u;
+            ppm->pe_contract_rdo = 0u;
             ppm->pe_negotiated_voltage_mv = 0u;
             ppm->pe_negotiated_current_ma = 0u;
             ucsi_ppm_tc_apply_source_rp(ppm);
@@ -1184,6 +1256,10 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_caps_counter = 0u;
     ppm->pe_current_rdo = 0u;
+    ppm->pe_contract_pdo_index = 0u;
+    ppm->pe_contract_rdo = 0u;
+    ppm->pe_snk_request_retry_pending = false;
+    ppm->pe_snk_request_retry_rdo = 0u;
     ppm->pe_hard_reset_counter = 0u;
     ppm->pe_typec_only = false;
     ppm->pe_pr_swap_notify_pending = false;
@@ -1256,6 +1332,8 @@ void ucsi_ppm_pe_on_power_supply_ready(UcsiPpm* ppm) {
         pe_to_error(ppm);
         return;
     }
+    ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
+    ppm->pe_contract_rdo = ppm->pe_current_rdo;
     pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
     ppm->pe_hard_reset_counter = 0u;
     ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE | pe_take_pr_swap_notify_bits(ppm));
@@ -1317,6 +1395,9 @@ static void pe_restart_after_hard_reset(UcsiPpm* ppm) {
     // Drop any half-formed contract details — partner state is wiped.
     ppm->pe_requested_pdo_index = 0u;
     ppm->pe_current_rdo = 0u;
+    ppm->pe_contract_pdo_index = 0u;
+    ppm->pe_contract_rdo = 0u;
+    ppm->pe_snk_request_retry_pending = false;
     ppm->pe_negotiated_voltage_mv = 0u;
     ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_received_pdo_count = 0u;
@@ -1423,6 +1504,9 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsPrSwapToSink:
         status = ucsi_ppm_pe_request_pr_swap_to_sink(ppm);
         break;
+    case PeDeferredAmsRequestRetry:
+        status = pe_snk_retry_request(ppm);
+        break;
     case PeDeferredAmsNone:
         break;
     }
@@ -1456,20 +1540,10 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     const uint16_t req_ma = operating_current_ma > max_ma ? max_ma : operating_current_ma;
 
     const uint32_t rdo = pe_build_rdo(pos, req_ma, true);
-    UcsiPpmPhyPdMsg msg = {
-        .sop_type = UcsiPpmPhySopTypeSop,
-        .header = pe_make_header(ppm, PD_MSG_TYPE_REQUEST_DATA, 1u),
-        .object_count = 1u,
-    };
-    msg.objects[0] = rdo;
-
-    if(ucsi_ppm_prl_send_message(ppm, &msg) != UcsiPpmStatusOk) {
+    if(!pe_transmit_request(ppm, rdo)) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
     }
-    ppm->pe_current_rdo = rdo;
-    pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForAccept);
-    pe_arm_timer(ppm);
     // We start this exchange rather than answer one, so there is no receive in
     // progress to wait for: the message goes out before we return, and the
     // SenderResponseTimer just armed measures from the wire, not from a queue.
@@ -1635,6 +1709,13 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         break;
     case(int)UcsiPpmPeSnkWaitForAccept:
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        break;
+    case(int)UcsiPpmPeSnkReady:
+        // SinkRequestTimer: the Request a Wait put off goes out again.
+        if(ppm->pe_snk_request_retry_pending && pe_timer_expired(ppm, UCSI_PPM_PE_SINK_REQUEST_MS)) {
+            ppm->pe_snk_request_retry_pending = false;
+            (void)pe_snk_retry_request(ppm);
+        }
         break;
     case(int)UcsiPpmPeWaitForSoftResetAccept:
         // SenderResponseTimer also gates Soft_Reset Accept (PD §8.3.3.4).
@@ -1809,6 +1890,11 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeWaitForDrSwapResponse:
     case(int)UcsiPpmPePrSwapSnkSendSwap:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
+    case(int)UcsiPpmPeSnkReady:
+        if(!ppm->pe_snk_request_retry_pending) {
+            return UCSI_PPM_NO_TIMEOUT;
+        }
+        return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_OFF_MS);
     case(int)UcsiPpmPePrSwapSnkSourceOn: {

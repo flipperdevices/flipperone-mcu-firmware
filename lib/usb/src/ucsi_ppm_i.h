@@ -166,6 +166,23 @@ struct UcsiPpm {
     // explicit barriers). Swap to FuriEventFlag if SMP is added.
     volatile uint32_t pending_flags;
 
+    // L4 PHY (ucsi_ppm_phy.c).
+    //   phy_control0            — CONTROL0 as last written, without its
+    //                             self-clearing bits. TX_FLUSH and TX_START
+    //                             are single writes on top of it instead of a
+    //                             read-modify-write: they sit on the path that
+    //                             has to beat the partner's tReceive.
+    //   phy_rx_nonempty_hint    — the pump's burst saw STATUS1.RX_EMPTY clear,
+    //                             so the next receive skips its own read of it.
+    //   phy_tx_staged / phy_tx_staged_msg_id
+    //                           — a GoodCRC sits in the TX FIFO, to go out on
+    //                             TX_START alone. Anything else written to the
+    //                             FIFO flushes it first.
+    uint8_t phy_control0;
+    bool phy_rx_nonempty_hint;
+    bool phy_tx_staged;
+    uint8_t phy_tx_staged_msg_id;
+
     // L3 Type-C state machine (ucsi_ppm_tc.c). Defined inline to avoid an
     // extra forward declaration / pointer chase.
     //   tc_state                 — current Type-C SM state (UcsiPpmTcState).
@@ -236,11 +253,18 @@ struct UcsiPpm {
     //                             inside the RX drain and the PHY is half
     //                             duplex, so the answer waits here until the
     //                             receive FIFO is empty.
-    //   prl_tx_inflight_valid / prl_tx_inflight_msg
+    //   prl_tx_inflight_valid / prl_tx_inflight_msg / prl_tx_inflight_at_ms
     //                           — the frame last handed to the chip, MessageID
     //                             already stamped, until the chip reports its
-    //                             fate (I_TXSENT, I_RETRYFAIL or I_COLLISION).
-    //                             A collision turns it into the retry below.
+    //                             fate (I_TXSENT, I_RETRYFAIL or I_COLLISION),
+    //                             a frame from the partner shows the wire is
+    //                             free, or the verdict is overdue. A collision
+    //                             turns it into the retry below.
+    //   prl_tx_goodcrc_recent / prl_tx_goodcrc_at_ms
+    //                           — a software GoodCRC was written at this time.
+    //                             The chip never reports one done, so the next
+    //                             frame waits a fixed while, and a collision in
+    //                             that window is the GoodCRC's, not a retry.
     //   prl_tx_retry_pending / prl_tx_retry_msg / prl_tx_collisions
     //                           — a frame the chip refused to put on the wire
     //                             because the partner was transmitting. Goes
@@ -256,6 +280,9 @@ struct UcsiPpm {
     UcsiPpmPhyPdMsg prl_tx_msg;
     bool prl_tx_inflight_valid;
     UcsiPpmPhyPdMsg prl_tx_inflight_msg;
+    uint32_t prl_tx_inflight_at_ms;
+    bool prl_tx_goodcrc_recent;
+    uint32_t prl_tx_goodcrc_at_ms;
     bool prl_tx_retry_pending;
     UcsiPpmPhyPdMsg prl_tx_retry_msg;
     uint8_t prl_tx_collisions;
@@ -276,6 +303,17 @@ struct UcsiPpm {
     uint8_t pe_requested_pdo_index;
     uint16_t pe_negotiated_voltage_mv;
     uint16_t pe_negotiated_current_ma;
+    // The Request behind the contract in place, as it was when PS_RDY sealed
+    // it: pe_requested_pdo_index / pe_current_rdo describe the Request on the
+    // wire and move ahead of the contract while a renegotiation is out; when
+    // the Source Rejects or Waits, these restore them to the standing terms.
+    uint8_t pe_contract_pdo_index;
+    uint32_t pe_contract_rdo;
+    // A Wait answered our Request (PD R3.2 §8.3.3.3.4): the same RDO goes out
+    // again once tSinkRequest has passed, measured by pe_timer_start_ms while
+    // the PE sits in SnkReady.
+    bool pe_snk_request_retry_pending;
+    uint32_t pe_snk_request_retry_rdo;
     // Source-side: counts retransmissions of Source_Capabilities while waiting
     // for partner's Request. Bounded by nCapsCount (PD R3.0 §7.10.4) — exceeding
     // it means partner is Type-C only / non-PD-capable.

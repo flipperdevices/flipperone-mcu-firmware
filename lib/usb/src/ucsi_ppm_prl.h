@@ -31,6 +31,12 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm);
  * verdict. */
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm);
 
+/** Milliseconds until a frame PRL holds back may go out — a queued answer
+ * or a retry waiting for the chip's verdict on the frame in flight, or for a
+ * software GoodCRC to clear the wire. UCSI_PPM_NO_TIMEOUT when nothing waits.
+ * The verdict normally arrives as an interrupt; this is the fallback tick. */
+uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm);
+
 /** Drops a frame parked for retry after a collision. For PE to call when the
  * message that just arrived made that frame obsolete — a Source that
  * re-advertised its capabilities will get a fresh Request, not the one that

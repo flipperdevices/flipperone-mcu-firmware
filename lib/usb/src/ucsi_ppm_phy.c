@@ -61,9 +61,36 @@ static UcsiPpmStatus phy_read_reg(UcsiPpm* ppm, uint8_t reg, uint8_t* out_value)
     return ppm->config.i2c_read(ppm->config.hal_ctx, addr, out_value, 1);
 }
 
+// CONTROL0 bits that clear themselves once the chip has acted on them.
+#define CONTROL0_TX_START    (1u << 0)
+#define CONTROL0_TX_FLUSH    (1u << 6)
+// CONTROL0 after a reset: HOST_CUR=01b, INT_MASK=1 (datasheet reset value 0x24).
+#define CONTROL0_RESET_VALUE 0x24u
+// RESET register: SW_RES resets the whole chip, PD_RESET only the PD logic.
+#define RESET_SW_RES         (1u << 0)
+#define RESET_PD_RESET       (1u << 1)
+
 static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
     const uint8_t buf[2] = {reg, value};
-    return ppm->config.i2c_write(ppm->config.hal_ctx, ppm->config.fusb302_i2c_addr, buf, 2);
+    const UcsiPpmStatus s = ppm->config.i2c_write(ppm->config.hal_ctx, ppm->config.fusb302_i2c_addr, buf, 2);
+    if(s != UcsiPpmStatusOk) {
+        return s;
+    }
+    // Keep the shadow of CONTROL0 (its self-clearing bits never stay), and
+    // forget what a reset took out of the chip with it: either kind empties
+    // the FIFOs, only SW_RES puts CONTROL0 back to its reset value. Treating
+    // PD_RESET the same would rewrite INT_MASK with the next flush and leave
+    // INT_N silent.
+    if(reg == Fusb302RegControl0) {
+        ppm->phy_control0 = (uint8_t)(value & ~(CONTROL0_TX_START | CONTROL0_TX_FLUSH));
+    } else if(reg == Fusb302RegReset) {
+        if(value & RESET_SW_RES) {
+            ppm->phy_control0 = CONTROL0_RESET_VALUE;
+        }
+        ppm->phy_tx_staged = false;
+        ppm->phy_rx_nonempty_hint = false;
+    }
+    return UcsiPpmStatusOk;
 }
 
 // Reads three consecutive registers in one burst (auto-increment).
@@ -93,9 +120,15 @@ static UcsiPpmStatus phy_rmw_reg(UcsiPpm* ppm, uint8_t reg, uint8_t mask, uint8_
 // Default mask set per plan/fusb302.md §4.1.
 // "Mask=0" means "interrupt fires", "Mask=1" means "masked off".
 //
-// INTERRUPT: open BC_LVL, COLLISION, COMP_CHNG, VBUSOK. Mask WAKE, ALERT,
-// CRC_CHK (auto-GoodCRC handles), ACTIVITY.
-#define DEFAULT_MASK_VAL ((1u << 2 /* WAKE */) | (1u << 3 /* ALERT */) | (1u << 4 /* CRC_CHK */) | (1u << 6 /* ACTIVITY */))
+// INTERRUPT: open BC_LVL, COLLISION, CRC_CHK, COMP_CHNG, VBUSOK. Mask WAKE,
+// ALERT, ACTIVITY.
+//
+// CRC_CHK is open because I_GCRCSENT is not raised for every frame: the chip
+// does not acknowledge Get_Source_Cap_Extended (ucsi_ppm_prl.c,
+// PRL_HW_GOODCRC_SKIPPED_MSG_TYPE), and the software GoodCRC for it has 1.1 ms
+// (tReceive). With only the GoodCRC interrupt that frame was found by chance,
+// off the BC_LVL noise a frame makes, after the partner's third retry.
+#define DEFAULT_MASK_VAL ((1u << 2 /* WAKE */) | (1u << 3 /* ALERT */) | (1u << 6 /* ACTIVITY */))
 
 // INTERRUPTA: open HARDRST, TXSENT, HARDSENT, RETRYFAIL, TOGDONE.
 // Mask SOFTRST (we detect via RX FIFO), SOFTFAIL (we don't use AUTO_SOFTRESET),
@@ -151,12 +184,12 @@ static uint8_t rp_current_to_field(UcsiPpmRpCurrent c) {
 
 UcsiPpmStatus ucsi_ppm_phy_sw_reset(UcsiPpm* ppm) {
     // RESET.SW_RESET self-clears in hardware.
-    return phy_write_reg(ppm, Fusb302RegReset, 0x01u);
+    return phy_write_reg(ppm, Fusb302RegReset, RESET_SW_RES);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_pd_reset(UcsiPpm* ppm) {
     // RESET.PD_RESET self-clears.
-    return phy_write_reg(ppm, Fusb302RegReset, 0x02u);
+    return phy_write_reg(ppm, Fusb302RegReset, RESET_PD_RESET);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm) {
@@ -412,9 +445,16 @@ UcsiPpmStatus ucsi_ppm_phy_send_hard_reset(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_phy_flush_tx(UcsiPpm* ppm) {
-    // CONTROL0.TX_FLUSH = 1 (self-clearing). No blocking wait — caller
+    // CONTROL0.TX_FLUSH = 1 (self-clearing), written over the shadow rather
+    // than read back first: one transaction. No blocking wait — caller
     // observes via STATUS1.TX_EMPTY if needed. plan/fusb302.md §8.2 fix #1.
-    return phy_rmw_reg(ppm, Fusb302RegControl0, 1u << 6, 1u << 6);
+    ppm->phy_tx_staged = false;
+    return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | CONTROL0_TX_FLUSH));
+}
+
+UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm) {
+    ppm->phy_tx_staged = false;
+    return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | CONTROL0_TX_START));
 }
 
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
@@ -460,16 +500,13 @@ static void emit_sop_tokens(uint8_t* buf, UcsiPpmPhySopType sop_type) {
     }
 }
 
-UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
-    if(!msg) return UcsiPpmStatusInvalidArg;
-    if(msg->object_count > UCSI_PPM_PHY_MAX_OBJECTS) return UcsiPpmStatusInvalidArg;
-    if(msg->sop_type != UcsiPpmPhySopTypeSop && msg->sop_type != UcsiPpmPhySopTypeSopPrime && msg->sop_type != UcsiPpmPhySopTypeSopDoublePrime) {
-        return UcsiPpmStatusInvalidArg;
-    }
+// [reg_addr] + 4 SOP + 1 PACKSYM + 2 header + 4*N objects + 4 trailing.
+// Max: 1 + 11 + 4*7 = 40 bytes.
+#define PHY_TX_FRAME_MAX (1u + 4u + 1u + 2u + 4u * UCSI_PPM_PHY_MAX_OBJECTS + 4u)
 
-    // [reg_addr] + 4 SOP + 1 PACKSYM + 2 header + 4*N objects + 4 trailing.
-    // Max: 1 + 11 + 4*7 = 40 bytes.
-    uint8_t buf[1u + 4u + 1u + 2u + 4u * UCSI_PPM_PHY_MAX_OBJECTS + 4u];
+// Lays the frame out as the FIFOS burst write; without `start` the TXON
+// token is left off and the frame waits in the FIFO for TX_START.
+static size_t phy_build_frame(uint8_t* buf, const UcsiPpmPhyPdMsg* msg, bool start) {
     size_t len = 0u;
 
     buf[len++] = Fusb302RegFifos;
@@ -497,7 +534,58 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
     buf[len++] = FUSB302_TX_TOKEN_JAMCRC;
     buf[len++] = FUSB302_TX_TOKEN_EOP;
     buf[len++] = FUSB302_TX_TOKEN_TXOFF;
-    buf[len++] = FUSB302_TX_TOKEN_TXON;
+    if(start) {
+        buf[len++] = FUSB302_TX_TOKEN_TXON;
+    }
+    return len;
+}
+
+static bool phy_msg_is_sendable(const UcsiPpmPhyPdMsg* msg) {
+    if(!msg) {
+        return false;
+    }
+    if(msg->object_count > UCSI_PPM_PHY_MAX_OBJECTS) {
+        return false;
+    }
+    return msg->sop_type == UcsiPpmPhySopTypeSop || msg->sop_type == UcsiPpmPhySopTypeSopPrime || msg->sop_type == UcsiPpmPhySopTypeSopDoublePrime;
+}
+
+UcsiPpmStatus ucsi_ppm_phy_stage_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* ack) {
+    if(!phy_msg_is_sendable(ack)) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    if(ppm->phy_tx_staged) {
+        const UcsiPpmStatus s = ucsi_ppm_phy_flush_tx(ppm);
+        if(s != UcsiPpmStatusOk) {
+            return s;
+        }
+    }
+    uint8_t buf[PHY_TX_FRAME_MAX];
+    const size_t len = phy_build_frame(buf, ack, false);
+    const UcsiPpmStatus s = ppm->config.i2c_write(ppm->config.hal_ctx, ppm->config.fusb302_i2c_addr, buf, len);
+    if(s != UcsiPpmStatusOk) {
+        return s;
+    }
+    ppm->phy_tx_staged = true;
+    ppm->phy_tx_staged_msg_id = (uint8_t)((ack->header >> 9) & 0x07u);
+    return UcsiPpmStatusOk;
+}
+
+UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    if(!phy_msg_is_sendable(msg)) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    // Whatever the FIFO holds would go out in front of this frame as one
+    // corrupt transmission: a staged GoodCRC, or what a collision left of a
+    // frame the chip does not retry. The flush costs one register write and
+    // makes the FIFO's state irrelevant.
+    const UcsiPpmStatus fs = ucsi_ppm_phy_flush_tx(ppm);
+    if(fs != UcsiPpmStatusOk) {
+        return fs;
+    }
+
+    uint8_t buf[PHY_TX_FRAME_MAX];
+    const size_t len = phy_build_frame(buf, msg, true);
 
     // Extended messages only — rare enough not to flood, and the one case where
     // what we believe we built and what reaches the wire have to be compared
@@ -523,17 +611,26 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
 #define RX_CRC_BYTES 4u
 
 UcsiPpmStatus ucsi_ppm_phy_recv_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, bool* out_received) {
+    return ucsi_ppm_phy_recv_message_ex(ppm, out, out_received, NULL, NULL);
+}
+
+UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, bool* out_received, UcsiPpmPhyRxHeadFn on_head, void* ctx) {
     if(!out || !out_received) return UcsiPpmStatusInvalidArg;
     *out_received = false;
 
     // STATUS1.RX_EMPTY tells us whether to bother reading FIFOS at all —
     // a stray read would dequeue an undefined byte and corrupt the next
-    // message boundary.
-    uint8_t status1;
-    UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegStatus1, &status1);
-    if(s != UcsiPpmStatusOk) return s;
-    const Fusb302Status1RegBits s1_bits = *((const Fusb302Status1RegBits*)&status1);
-    if(s1_bits.rx_empty) return UcsiPpmStatusOk;
+    // message boundary. The pump's burst may have read it already.
+    UcsiPpmStatus s;
+    if(ppm->phy_rx_nonempty_hint) {
+        ppm->phy_rx_nonempty_hint = false;
+    } else {
+        uint8_t status1;
+        s = phy_read_reg(ppm, Fusb302RegStatus1, &status1);
+        if(s != UcsiPpmStatusOk) return s;
+        const Fusb302Status1RegBits s1_bits = *((const Fusb302Status1RegBits*)&status1);
+        if(s1_bits.rx_empty) return UcsiPpmStatusOk;
+    }
 
     // SOP token + header (3 bytes from FIFOS).
     uint8_t head[3];
@@ -568,6 +665,12 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, bool
 
     out->header = (uint16_t)(head[1] | ((uint16_t)head[2] << 8));
     out->object_count = (uint8_t)((out->header >> 12) & 0x07u);
+
+    // The acknowledgement, if the chip left it to us, goes out from here:
+    // the rest of the frame can be read behind it.
+    if(on_head) {
+        on_head(ctx, out);
+    }
 
     // Objects + trailing CRC32 (drained but ignored).
     uint8_t tail[UCSI_PPM_PHY_MAX_OBJECTS * 4u + RX_CRC_BYTES];
@@ -668,36 +771,39 @@ static void emit(UcsiPpmPhyEventSink sink, void* ctx, UcsiPpmPhyEventKind kind) 
     sink(ctx, &ev);
 }
 
+bool ucsi_ppm_phy_int_asserted(const UcsiPpm* ppm) {
+    if(!ppm->config.gpio_read_fusb302_int) {
+        return false;
+    }
+    // Active low.
+    return !ppm->config.gpio_read_fusb302_int(ppm->config.hal_ctx);
+}
+
 UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* sink_ctx) {
     if(!sink) return UcsiPpmStatusInvalidArg;
 
-    // Read the three interrupt registers in one burst. They are adjacent
-    // (INTERRUPTA = 0x3E, INTERRUPTB = 0x3F, INTERRUPT = 0x42) but not
-    // contiguous, so we issue two reads: A+B together, then INTERRUPT.
     // Sampled before the reads clear anything, so it says whether the chip was
     // actually asking for service. A pump that finds flags set while the pin
     // reads high means the edge was lost between chip and CPU; flags with the
     // pin low mean we simply did not come when called.
-    const bool int_asserted = ppm->config.gpio_read_fusb302_int ?
-                                  !ppm->config.gpio_read_fusb302_int(ppm->config.hal_ctx) :
-                                  false;
+    const bool int_asserted = ucsi_ppm_phy_int_asserted(ppm);
 
-    uint8_t inta_intb[2];
-    UcsiPpmStatus s = phy_read_regs(ppm, Fusb302RegInterruptA, inta_intb, 2);
+    // INTERRUPTA, INTERRUPTB, STATUS0, STATUS1 and INTERRUPT are 0x3E..0x42:
+    // one burst instead of a read per register. Every I2C start and address
+    // here is on the path from a frame the chip does not acknowledge to the
+    // GoodCRC we owe for it within tReceive.
+    uint8_t block[5];
+    UcsiPpmStatus s = phy_read_regs(ppm, Fusb302RegInterruptA, block, sizeof(block));
     if(s != UcsiPpmStatusOk) return s;
-    const uint8_t inta = inta_intb[0];
-    const uint8_t intb = inta_intb[1];
+    const uint8_t inta = block[0];
+    const uint8_t intb = block[1];
+    const uint8_t status0 = block[2];
+    const uint8_t status1 = block[3];
+    const uint8_t intr = block[4];
 
-    uint8_t intr;
-    s = phy_read_reg(ppm, Fusb302RegInterrupt, &intr);
-    if(s != UcsiPpmStatusOk) return s;
-
-    // Ground truth for anything the chip tells us. Also dump STATUS0 —
-    // several handlers below re-read it and act on the level, so seeing the
-    // level next to the edge that reported it is what makes traces readable.
+    // Ground truth for anything the chip tells us, with STATUS0 next to the
+    // edges that reported it: the handlers below act on its levels.
     if(intr || inta || intb) {
-        uint8_t status0 = 0xFFu;
-        (void)phy_read_reg(ppm, Fusb302RegStatus0, &status0);
         UCSI_LOG_D(
             ppm,
             "irq int=%02X a=%02X b=%02X sts0=%02X n=%u",
@@ -711,41 +817,32 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     // INTERRUPT bits (datasheet Fusb302InterruptRegBits but unused — we go
     // by raw bit positions per fusb302.md §4.1).
     if(intr & (1u << 0)) { // I_BC_LVL
-        uint8_t status0;
-        if(phy_read_reg(ppm, Fusb302RegStatus0, &status0) == UcsiPpmStatusOk) {
-            UcsiPpmPhyEvent ev = {
-                .kind = UcsiPpmPhyEventBcLvlChanged,
-                .u.bc_lvl =
-                    {
-                        .level = (uint8_t)(status0 & 0x03u),
-                        .cc_busy = (status0 & (1u << 6)) != 0u, // STATUS0.ACTIVITY
-                    },
-            };
-            sink(sink_ctx, &ev);
-        }
+        UcsiPpmPhyEvent ev = {
+            .kind = UcsiPpmPhyEventBcLvlChanged,
+            .u.bc_lvl =
+                {
+                    .level = (uint8_t)(status0 & 0x03u),
+                    .cc_busy = (status0 & (1u << 6)) != 0u, // STATUS0.ACTIVITY
+                },
+        };
+        sink(sink_ctx, &ev);
     }
     if(intr & (1u << 1)) { // I_COLLISION
         emit(sink, sink_ctx, UcsiPpmPhyEventCollision);
     }
     if(intr & (1u << 5)) { // I_COMP_CHNG
-        uint8_t status0;
-        if(phy_read_reg(ppm, Fusb302RegStatus0, &status0) == UcsiPpmStatusOk) {
-            UcsiPpmPhyEvent ev = {
-                .kind = UcsiPpmPhyEventCompChanged,
-                .u.comp_above = ((status0 & (1u << 5)) != 0u), // STATUS0.COMP
-            };
-            sink(sink_ctx, &ev);
-        }
+        UcsiPpmPhyEvent ev = {
+            .kind = UcsiPpmPhyEventCompChanged,
+            .u.comp_above = ((status0 & (1u << 5)) != 0u), // STATUS0.COMP
+        };
+        sink(sink_ctx, &ev);
     }
     if(intr & (1u << 7)) { // I_VBUSOK
-        uint8_t status0;
-        if(phy_read_reg(ppm, Fusb302RegStatus0, &status0) == UcsiPpmStatusOk) {
-            UcsiPpmPhyEvent ev = {
-                .kind = UcsiPpmPhyEventVbusChanged,
-                .u.vbus_ok = ((status0 & (1u << 7)) != 0u), // STATUS0.VBUSOK
-            };
-            sink(sink_ctx, &ev);
-        }
+        UcsiPpmPhyEvent ev = {
+            .kind = UcsiPpmPhyEventVbusChanged,
+            .u.vbus_ok = ((status0 & (1u << 7)) != 0u), // STATUS0.VBUSOK
+        };
+        sink(sink_ctx, &ev);
     }
 
     // INTERRUPTA bits (Fusb302InterruptARegBits).
@@ -765,26 +862,27 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
 
     // INTERRUPTB bit 0 == I_GCRCSENT — auto-GoodCRC fired in response to a
     // good incoming packet. Treat as "RX has a message" so PRL pulls it.
-    bool rx_pending = (intb & (1u << 0)) != 0u;
+    // INTERRUPT bit 4 == I_CRC_CHK — a frame with a good CRC is in the FIFO,
+    // acknowledged by the chip or not; this one comes first and for every
+    // frame, the partner's GoodCRC to ours included.
+    bool rx_pending = ((intb & (1u << 0)) != 0u) || ((intr & (1u << 4)) != 0u);
 
-    // GCRCSENT is not the only way a frame reaches the FIFO: anything that
+    // Interrupts are not the only way a frame reaches the FIFO: anything that
     // landed while AUTO_CRC was still off (the window between attach and
     // enable_pd) is sitting there with no interrupt to announce it. Draining
     // only on the interrupt leaves it at the head of the FIFO forever, where
-    // it shadows every later message. Ask the chip directly instead.
-    if(!rx_pending) {
-        uint8_t status1;
-        if(phy_read_reg(ppm, Fusb302RegStatus1, &status1) == UcsiPpmStatusOk) {
-            const bool rx_empty = (status1 & (1u << 5)) != 0u; // STATUS1.RX_EMPTY
-            if(!rx_empty) {
-                UCSI_LOG_D(ppm, "rx fifo not empty without gcrcsent (sts1=%02X)", (unsigned)status1);
-                rx_pending = true;
-            }
-        }
+    // it shadows every later message. STATUS1 came with the burst.
+    const bool rx_empty = (status1 & (1u << 5)) != 0u; // STATUS1.RX_EMPTY
+    if(!rx_pending && !rx_empty) {
+        UCSI_LOG_D(ppm, "rx fifo not empty without an interrupt (sts1=%02X)", (unsigned)status1);
+        rx_pending = true;
     }
 
     if(rx_pending) {
+        // The receive need not read STATUS1 again before its first frame.
+        ppm->phy_rx_nonempty_hint = !rx_empty;
         emit(sink, sink_ctx, UcsiPpmPhyEventMessageRx);
+        ppm->phy_rx_nonempty_hint = false;
     }
 
     return UcsiPpmStatusOk;

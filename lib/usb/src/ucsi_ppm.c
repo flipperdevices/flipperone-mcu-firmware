@@ -260,11 +260,12 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
             // is free: now is when an answer PE queued while we were reading may
             // go out. Between passes rather than after the loop, so a partner
             // that keeps talking cannot hold our reply past SenderResponse.
+            // The flush itself looks at the pin and defers to the next pass
+            // while the chip has more to tell.
             ucsi_ppm_prl_flush_tx(ppm);
-            // No pin to read: the caller polls, one pump is all we can do.
-            if(!ppm->config.gpio_read_fusb302_int) drained = true;
-            // Active low — true means deasserted, nothing left to service.
-            else if(ppm->config.gpio_read_fusb302_int(ppm->config.hal_ctx)) drained = true;
+            // Nothing left to service, or no pin to read: the caller polls,
+            // one pump is all we can do.
+            drained = !ucsi_ppm_phy_int_asserted(ppm);
         }
         if(!drained) UCSI_LOG_W(ppm, "int still asserted after %u pumps", (unsigned)UCSI_PPM_PHY_IRQ_DRAIN_LIMIT);
     }
@@ -306,7 +307,9 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
 
     const uint32_t tc = ucsi_ppm_tc_next_timeout_ms(ppm);
     const uint32_t pe = ucsi_ppm_pe_next_timeout_ms(ppm);
-    return tc < pe ? tc : pe;
+    const uint32_t prl = ucsi_ppm_prl_next_timeout_ms(ppm);
+    uint32_t next = tc < pe ? tc : pe;
+    return prl < next ? prl : next;
 }
 
 UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm) {
