@@ -112,7 +112,7 @@
    - Сконструировать Source_Capabilities (наши 4 PDO).
    - `set_sink_tx_pretend_ng` → `CONTROL0.HOST_CUR = 10b` (1.5 А — SinkTxNG).
    - `prl.tx_request(msg)`.
-   - Запускает `SenderResponseTimer` (300 мс).
+   - Запускает `SenderResponseTimer` (27–33 мс, от GoodCRC партнёра).
 9. **PRL** (`PE_SRC_Send_Capabilities` → `PRL_Tx.CONSTRUCTING`):
    - Заполняет MessageID = 0 (tx_message_id_counter = 0 после reset).
    - Header: NDO=4, msg_type=0x01 (Source_Capabilities), PowerRole=1, DataRole=1, SpecRev=01b.
@@ -194,7 +194,7 @@
    - RDO = построен.
 9. **PE** → `PE_SNK_Select_Capability`:
    - tx Request → PRL → FUSB302 TX.
-   - SenderResponseTimer (300 мс).
+   - SenderResponseTimer (27–33 мс).
 10. **L4**: tx → GoodCRC → `I_TXSENT`. PRL: inc counter, notify PE.
 11. **PE**: получает MessageSent. Ждёт Accept от source.
 12. **L4**: partner отправляет Accept → `I_GCRCSENT` → MessageRx.
@@ -226,7 +226,7 @@
 2. **L2 PPM-core**: парсит → отправляет в L3 (PE): `pe_internal: send_pr_swap_request(target=Sink)`.
 3. **PE**: проверяет — мы в `PE_SRC_Ready`? Да → → `PE_PRS_SRC_SNK_Send_Swap`:
    - tx `PR_Swap` (control msg 0x0A) → PRL.
-   - SenderResponseTimer (300 мс).
+   - SenderResponseTimer (27–33 мс).
 4. **L4**: TX → GoodCRC → `I_TXSENT`.
 5. **PRL**: inc counter, notify PE.
 6. **L4**: partner отвечает Accept → MessageRx → PE.

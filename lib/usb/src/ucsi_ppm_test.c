@@ -4186,6 +4186,78 @@ static bool test_pe_snk_sender_response_timeout_triggers_hard_reset(void) {
     return true;
 }
 
+// PD R3.2 §6.6.2: tSenderResponse is 27..33 ms, not the 500 ms this used to
+// be. A source whose Accept takes 40 ms is in Protocol Error; one that
+// answers in 20 ms is not.
+static bool test_pe_snk_accept_at_20ms_is_in_time(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &pdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    simulate_tx_success(ppm);
+
+    g_mock_time_ms += 20;
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_snk_accept_at_40ms_is_a_hard_reset(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &pdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    simulate_tx_success(ppm);
+
+    g_mock_time_ms += 40;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The timer runs from the partner's GoodCRC, not from the moment PE queued
+// the frame: PRL may hold the frame for a while (here: INT_N stays low), and
+// the partner cannot answer what it has not received.
+static bool test_pe_sender_response_runs_from_the_goodcrc(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    mock_txns_reset();
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+
+    // The chip keeps INT_N low: the Request PE answers with stays queued.
+    g_mock_int_n_low = true;
+    simulate_pd_message(ppm, 0x01u, &pdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x02u /* Request */) < 0);
+    TEST_ASSERT(ppm->prl_tx_pending);
+
+    // 25 ms later the frame goes out and draws its GoodCRC.
+    g_mock_time_ms += 25;
+    g_mock_int_n_low = false;
+    g_mock_regs[Fusb302RegInterrupt] = 0;
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x02u) >= 0);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_timer_start_ms == g_mock_time_ms);
+
+    // 20 ms after the GoodCRC, 45 ms after the queueing: still waiting.
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+
+    g_mock_time_ms += 15;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_snk_ps_transition_timeout_triggers_hard_reset(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
@@ -6160,7 +6232,7 @@ static bool test_pe_soft_reset_timeout_escalates_to_hard_reset(void) {
     simulate_tx_retry_fail(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
 
-    // SenderResponseTimer = 500 ms — no Accept within the window → Hard Reset.
+    // SenderResponseTimer — no Accept within the window → Hard Reset.
     g_mock_time_ms += 600;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
@@ -8312,6 +8384,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_new_capabilities_cancel_wait_retry),
     TEST_ENTRY(test_pe_snk_wait_cap_timeout_triggers_hard_reset),
     TEST_ENTRY(test_pe_snk_sender_response_timeout_triggers_hard_reset),
+    TEST_ENTRY(test_pe_snk_accept_at_20ms_is_in_time),
+    TEST_ENTRY(test_pe_snk_accept_at_40ms_is_a_hard_reset),
+    TEST_ENTRY(test_pe_sender_response_runs_from_the_goodcrc),
     TEST_ENTRY(test_pe_snk_ps_transition_timeout_triggers_hard_reset),
     TEST_ENTRY(test_pe_snk_ready_ignores_late_accept),
     TEST_ENTRY(test_pe_snk_detach_returns_to_idle),

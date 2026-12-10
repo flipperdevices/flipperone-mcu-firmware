@@ -124,7 +124,7 @@ explicit-контрактом.
 1. Сконструировать `Source_Capabilities` message из наших PDOs (см. §8); учесть SET_POWER_LEVEL target (§8.4).
 2. `HOST_CUR` трогать не нужно: до Explicit Contract он держит честный Type-C Current, а не SinkTx-сигнал (см. [`prl-sm.md`](prl-sm.md) §7.2).
 3. Отправить через `prl.tx_request(msg)`.
-4. Запустить `SenderResponseTimer` (tSenderResponse, ~300 мс).
+4. Запустить `SenderResponseTimer` (tSenderResponse, 27–33 мс, отсчёт от GoodCRC партнёра на наш кадр — PE перевзводит его по `TxSuccess`).
 5. Inc `CapsCounter`.
 6. `HOST_CUR` поднимается в `11b` (SinkTxOk) не здесь, а на входе в `PE_SRC_Ready` — то есть после PS_RDY, когда Explicit Contract уже есть. Делает это `ucsi_ppm_tc_update_source_rp()` по `pe_state`, отдельного уведомления от PE не нужно.
 

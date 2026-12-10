@@ -350,7 +350,7 @@ hardware: регистр `Control1.BIST_MODE2`).
 
 | Timer                         | Параметр              | Min   | Nom   | Max   | Реализуем | Назначение                                                                                  |
 |:------------------------------|:----------------------|:------|:------|:------|:----------|:--------------------------------------------------------------------------------------------|
-| **SenderResponseTimer**       | tSenderResponse       | 271   |       | 501 ms| ✅        | Базовый timeout ожидания ответа на отправленное request-message (Source_Caps→Request, и т.д.) |
+| **SenderResponseTimer**       | tSenderResponse       | 27    | 30    | 33  ms| ✅        | Базовый timeout ожидания ответа на отправленное request-message (Source_Caps→Request, и т.д.) |
 | **SinkWaitCapTimer**          | tTypeCSinkWaitCap     | 310   | 465   | 620 ms| ✅        | Sink: ждать Source_Capabilities после attach. Expire → Hard Reset.                          |
 | **SourceCapabilityTimer**     | tTypeCSendSourceCap   | 100   | 150   | 200 ms| ✅        | Source: интервал между отправками Source_Capabilities до первого Request.                   |
 | **NoResponseTimer**           | tNoResponse           | 4.5   | 5.0   | 5.5  s| ✅        | Если Hard Reset не помог nHardResetCount раз → partner unresponsive, выйти из PD.           |

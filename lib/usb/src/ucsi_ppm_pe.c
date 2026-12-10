@@ -88,7 +88,11 @@
 // --- Timers (PD R3.0 §7.9) -------------------------------------------------
 
 #define UCSI_PPM_PE_SINK_WAIT_CAP_MS   465u // tTypeCSinkWaitCap nominal
-#define UCSI_PPM_PE_SENDER_RESPONSE_MS 500u // tSenderResponse max
+// tSenderResponse, 27..33 ms (PD R3.2 §6.6.2), measured from the GoodCRC the
+// partner answers our frame with — see UcsiPpmPhyEventTxSuccess below. The
+// partner has tReceiverResponse (15 ms) to reply, so the window already holds
+// the slack; a reply later than this is a Protocol Error and a Hard Reset.
+#define UCSI_PPM_PE_SENDER_RESPONSE_MS 30u
 #define UCSI_PPM_PE_PS_TRANSITION_MS   500u // tPSTransition SPR nominal
 #define UCSI_PPM_PE_SOURCE_CAP_MS      150u // tTypeCSendSourceCap nominal
 // PD R3.2 §6.6.4: a Sink told to Wait sends its Request again no sooner than
@@ -1627,6 +1631,26 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // send it); just restart the flow.
         if(ppm->pe_state != (int)UcsiPpmPeStateIdle && ppm->pe_state != (int)UcsiPpmPeStateError) {
             pe_restart_after_hard_reset(ppm);
+        }
+        break;
+    case UcsiPpmPhyEventTxSuccess:
+        // SenderResponseTimer runs from the GoodCRC of our frame (PD R3.2
+        // §6.6.2), and the frame left the slot later than PE queued it: PRL
+        // holds it behind a verdict, a receive, a write the chip refused.
+        // The timer was armed at the queueing so a frame that never gets a
+        // verdict still times out; this moves its start to where the spec
+        // puts it. Only the states that wait for an answer to our frame —
+        // a PS_RDY or a VBUS the partner owes on its own clock is not moved.
+        switch(ppm->pe_state) {
+        case(int)UcsiPpmPeSnkWaitForAccept:
+        case(int)UcsiPpmPeWaitForSoftResetAccept:
+        case(int)UcsiPpmPeWaitForDrSwapResponse:
+        case(int)UcsiPpmPePrSwapSnkSendSwap:
+        case(int)UcsiPpmPePrSwapSrcSendSwap:
+            pe_arm_timer(ppm);
+            break;
+        default:
+            break;
         }
         break;
     case UcsiPpmPhyEventTxRetryFail:
