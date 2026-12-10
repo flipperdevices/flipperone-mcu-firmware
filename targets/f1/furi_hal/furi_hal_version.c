@@ -109,14 +109,32 @@ uint32_t furi_hal_version_get_ufs_gb(void) {
     return device ? device->ufs_gb : 0;
 }
 
-uint16_t furi_hal_version_get_hw_color(void) {
+FuriHalVersionColor furi_hal_version_get_hw_color(void) {
     const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->color : 0;
+    return device ? device->color : FuriHalVersionColorUnknown;
 }
 
-uint16_t furi_hal_version_get_hw_display(void) {
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->display : 0;
+const char* furi_hal_version_get_hw_color_name(void) {
+    switch(furi_hal_version_get_hw_color()) {
+    case FuriHalVersionColorBlack:
+        return "Black";
+    default:
+        return "Unknown";
+    }
+}
+
+FuriHalVersionDisplay furi_hal_version_get_hw_display(void) {
+    const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
+    return board ? board->display : FuriHalVersionDisplayUnknown;
+}
+
+const char* furi_hal_version_get_hw_display_name(void) {
+    switch(furi_hal_version_get_hw_display()) {
+    case FuriHalVersionDisplayDefault:
+        return "Default";
+    default:
+        return "Unknown";
+    }
 }
 
 const char* furi_hal_version_get_hw_region_name(void) {

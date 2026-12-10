@@ -43,6 +43,7 @@ typedef struct __attribute__((packed)) {
     uint16_t target; /* FW_TARGET number: f2 is 2 */
     uint16_t body;
     uint16_t connect;
+    uint16_t display;
     uint8_t chip_id[FURI_HAL_OTP_CHIP_ID_SIZE]; /* must be this chip's */
     uint16_t crc;
 } FuriHalOtpBlock1Data;
@@ -70,7 +71,6 @@ typedef struct __attribute__((packed)) {
     uint8_t cpu_id[16];
     uint32_t ram_gb;
     uint32_t ufs_gb;
-    uint16_t display;
     uint16_t crc;
 } FuriHalOtpBlock2Data;
 

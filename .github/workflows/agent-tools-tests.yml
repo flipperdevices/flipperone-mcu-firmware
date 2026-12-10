@@ -20,6 +20,7 @@ on:
       - 'scripts/otp.py'
       - 'targets/f1/furi_hal/furi_hal_otp.c'
       - 'targets/f1/furi_hal/furi_hal_otp_keys.h'
+      - 'targets/f1/furi_hal/furi_hal_version.h'
   push:
     branches: [dev]
     paths:
@@ -35,6 +36,7 @@ on:
       - 'scripts/otp.py'
       - 'targets/f1/furi_hal/furi_hal_otp.c'
       - 'targets/f1/furi_hal/furi_hal_otp_keys.h'
+      - 'targets/f1/furi_hal/furi_hal_version.h'
   workflow_dispatch:
 
 permissions:

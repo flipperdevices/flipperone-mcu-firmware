@@ -30,6 +30,18 @@ typedef enum {
     FuriHalVersionOtpVersionUnknown = 0xFFFFFFFF,
 } FuriHalVersionOtpVersion;
 
+/** Device colors, as OTP block 2 holds them (docs/OTP.md) */
+typedef enum {
+    FuriHalVersionColorUnknown = 0x00,
+    FuriHalVersionColorBlack = 0x01,
+} FuriHalVersionColor;
+
+/** Displays, as OTP block 1 holds them (docs/OTP.md) */
+typedef enum {
+    FuriHalVersionDisplayUnknown = 0x00,
+    FuriHalVersionDisplayDefault = 0x01,
+} FuriHalVersionDisplay;
+
 /** Init flipper version
  */
 void furi_hal_version_init(void);
@@ -108,9 +120,15 @@ uint16_t furi_hal_version_get_hw_body(void);
 
 /** Get hardware body color, as OTP block 2 holds it
  *
- * @return     Hardware Color, 0 if unknown
+ * @return     Hardware Color, FuriHalVersionColorUnknown if not written
  */
-uint16_t furi_hal_version_get_hw_color(void);
+FuriHalVersionColor furi_hal_version_get_hw_color(void);
+
+/** Get hardware body color name
+ *
+ * @return     Color name, "Unknown" if not written or not known
+ */
+const char* furi_hal_version_get_hw_color_name(void);
 
 /** Get hardware connect
  *
@@ -124,11 +142,17 @@ uint16_t furi_hal_version_get_hw_connect(void);
  */
 const char* furi_hal_version_get_hw_region_name(void);
 
-/** Get hardware display id, as OTP block 2 holds it
+/** Get hardware display id, as OTP block 1 holds it
  *
- * @return     Display id, 0 if unknown
+ * @return     Display id, FuriHalVersionDisplayUnknown if not written
  */
-uint16_t furi_hal_version_get_hw_display(void);
+FuriHalVersionDisplay furi_hal_version_get_hw_display(void);
+
+/** Get hardware display name
+ *
+ * @return     Display name, "Unknown" if not written or not known
+ */
+const char* furi_hal_version_get_hw_display_name(void);
 
 /** Whether an OTP block is written whole, of a known version, with a right CRC */
 bool furi_hal_version_is_otp_valid(FuriHalOtpBlock block);

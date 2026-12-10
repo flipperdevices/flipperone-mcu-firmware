@@ -109,11 +109,11 @@ void furi_hal_otp_init(void) {
     furi_hal_otp_mutex = furi_mutex_alloc(FuriMutexTypeRecursive);
 
     if(!furi_hal_otp_usb_white_label_valid()) {
-        FURI_LOG_E(TAG, "USB white label is not valid");
+        FURI_LOG_W(TAG, "USB white label is not valid");
     }
 
     if(furi_hal_otp_bootsel_led_supported() && !furi_hal_otp_bootsel_led_valid()) {
-        FURI_LOG_E(TAG, "BOOTSEL LED is not valid");
+        FURI_LOG_W(TAG, "BOOTSEL LED is not valid");
     }
 }
 
@@ -536,8 +536,8 @@ static const FuriHalOtpBlockLayout furi_hal_otp_blocks[FuriHalOtpBlockCount + 1]
 };
 
 static_assert(sizeof(FuriHalOtpHeader) == 16, "OTP header size");
-static_assert(sizeof(FuriHalOtpBlock1Data) == 34, "OTP block 1 size");
-static_assert(sizeof(FuriHalOtpBlock2Data) == 160, "OTP block 2 size");
+static_assert(sizeof(FuriHalOtpBlock1Data) == 36, "OTP block 1 size");
+static_assert(sizeof(FuriHalOtpBlock2Data) == 158, "OTP block 2 size");
 static_assert(sizeof(FuriHalOtpBlock3Data) == 214, "OTP block 3 size");
 static_assert(0x0C0 + sizeof(FuriHalOtpBlock1Data) / 2 <= 0x100, "OTP block 1 outgrows page 3");
 static_assert(0x100 + sizeof(FuriHalOtpBlock2Data) / 2 <= 0x180, "OTP block 2 outgrows pages 4..5");

@@ -61,6 +61,8 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_uint(ctx, "otp1", "target", furi_hal_version_get_hw_target());
     property_out_uint(ctx, "otp1", "body", furi_hal_version_get_hw_body());
     property_out_uint(ctx, "otp1", "connect", furi_hal_version_get_hw_connect());
+    property_out_uint(ctx, "otp1", "display", furi_hal_version_get_hw_display());
+    property_out_str(ctx, "otp1", "display_name", furi_hal_version_get_hw_display_name());
     property_out_str(ctx, "otp1", "version_code", furi_hal_version_get_hw_version_code());
     property_out_hex(ctx, temp, "otp1", "chip_id", furi_hal_version_get_otp_chip_id(), FURI_HAL_OTP_CHIP_ID_SIZE);
     property_out_long(ctx, "otp1", "timestamp", furi_hal_version_get_otp_timestamp(FuriHalOtpBlock1));
@@ -72,11 +74,11 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_str(ctx, "otp2", "name", furi_hal_version_get_name_ptr());
     property_out_str(ctx, "otp2", "model", furi_hal_version_get_model_ptr());
     property_out_uint(ctx, "otp2", "color", furi_hal_version_get_hw_color());
+    property_out_str(ctx, "otp2", "color_name", furi_hal_version_get_hw_color_name());
     property_out_str(ctx, "otp2", "region", furi_hal_version_get_hw_region_name());
     property_out_hex(ctx, temp, "otp2", "cpu_id", furi_hal_version_get_cpu_id(), sizeof(((FuriHalOtpBlock2Data*)0)->cpu_id));
     property_out_uint(ctx, "otp2", "ram_gb", furi_hal_version_get_ram_gb());
     property_out_uint(ctx, "otp2", "ufs_gb", furi_hal_version_get_ufs_gb());
-    property_out_uint(ctx, "otp2", "display", furi_hal_version_get_hw_display());
     property_out_long(ctx, "otp2", "timestamp", furi_hal_version_get_otp_timestamp(FuriHalOtpBlock2));
 
     property_out_bool(ctx, "otp3", "valid", furi_hal_version_is_otp_valid(FuriHalOtpBlock3));

@@ -13,8 +13,8 @@ The RP2350 OTP is 4096 rows of 24 bits, in 64 pages of 64 rows.
 | `0x000..0x03F` | 0 | Factory: chip id, random id, calibration |
 | `0x040..0x07F` | 1 | Boot configuration the bootrom reads. Ours in it: `BOOTSEL_LED_CFG` (`0x056`), `BOOT_FLAGS0.ENABLE_BOOTSEL_LED`, `USB_BOOT_FLAGS` (`0x059..0x05B`), `USB_WHITE_LABEL_ADDR` (`0x05C`) |
 | `0x080..0x0BF` | 2 | Boot keys |
-| `0x0C0..0x0D0` | 3 | Block 1, the board |
-| `0x100..0x14F` | 4..5 | Block 2, the device |
+| `0x0C0..0x0D1` | 3 | Block 1, the board |
+| `0x100..0x14E` | 4..5 | Block 2, the device |
 | `0x180..0x1EA` | 6..7 | Block 3, the signatures |
 | `0x400..0x467` | 16..17 | USB white label, written with block 1 |
 | `0xF40..0xF7F` | 61 | Hardware keys |
@@ -37,7 +37,7 @@ Every block is a run of ECC rows, 16 data bits each, little endian. It starts wi
 
 A block the firmware reads is one whose magic, index, version and CRC are right. ECC corrects one bit in a row and does not report a row it cannot correct; the CRC does.
 
-### Block 1, the board (34 bytes)
+### Block 1, the board (36 bytes)
 
 | Field | Type | |
 | --- | --- | --- |
@@ -45,21 +45,37 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 | `target` | u16 | `FW_TARGET` number: `f2` is 2 |
 | `body` | u16 | |
 | `connect` | u16 | |
+| `display` | u16 | See [Codes](#codes) |
 | `chip_id` | u8[8] | RP2350 CHIPID (`rp2350_hardware_uid` in `device_info`). The device refuses a block 1 made for another chip |
 
-### Block 2, the device (160 bytes)
+### Block 2, the device (158 bytes)
 
 | Field | Type | |
 | --- | --- | --- |
 | `mac` | u8[8][6] | eth0, eth1, usb, wifi 2.4 GHz station, wifi 5 GHz station, wifi 2.4 GHz AP, wifi 5 GHz AP, bt |
 | `name` | char[32] | NUL terminated |
 | `model` | char[32] | NUL terminated |
-| `color` | u16 | |
+| `color` | u16 | See [Codes](#codes) |
 | `region` | char[2] | ISO 3166-1 alpha-2 in upper case, `00` for the whole world; no NUL. `otp.py` checks the form, not the list; the firmware checks nothing |
 | `cpu_id` | u8[16] | |
 | `ram_gb` | u32 | |
 | `ufs_gb` | u32 | |
-| `display` | u16 | |
+
+### Codes
+
+`color` and `display` hold codes from these tables; `FuriHalVersionColor` and `FuriHalVersionDisplay` in `furi_hal_version.h` and `COLORS` and `DISPLAYS` in `otp.py` follow them. 0 means not known. `device_info` prints the code and its name (`rp2350_otp2_color`, `rp2350_otp2_color_name`, `rp2350_otp1_display`, `rp2350_otp1_display_name`); a code this firmware does not know is named `Unknown`.
+
+| `color` | Name |
+| --- | --- |
+| 0 | Unknown |
+| 1 | Black |
+
+| `display` | Name |
+| --- | --- |
+| 0 | Unknown |
+| 1 | Default |
+
+A new code goes into all three places together. `otp.py` takes only codes of its tables, by name (any case) or number.
 
 ### Block 3, the signatures (214 bytes)
 
@@ -122,8 +138,8 @@ Block 1 writes it after the white label, active high (active low is broken in th
 
 ```sh
 otp.py generate-key --private-key key.pem --public-key key.pub
-otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --chip-id <rp2350_hardware_uid> --hex
-otp.py create-otp2 --eth0 ... --name ... --hex
+otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --display default --chip-id <rp2350_hardware_uid> --hex
+otp.py create-otp2 --eth0 ... --name ... --color black ... --hex
 otp.py create-otp3 --private-key key.pem --key-id 0 --otp1 <otp dump OTP1> --otp2 <otp dump OTP2> --hex
 otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file> [--public-key key.pub]
 otp.py load <hex or file>
