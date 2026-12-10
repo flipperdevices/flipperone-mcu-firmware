@@ -6,7 +6,6 @@
 #include <cli/cli_ansi.h>
 #include <cli/cli_status.h>
 
-#include <pico/stdio.h>
 
 #define TAG "LoadImageTest"
 
@@ -202,7 +201,7 @@ void load_image_test_command_cli(PipeSide* pipe, FuriString* args, void* context
         "Press CTRL+C to stop.\r\n"
         "(auto-exits if no data arrives within %lu s)\r\n> ",
         (unsigned long)(LOAD_IMAGE_TEST_STALL_TIMEOUT_MS / 1000));
-    stdio_flush();
+    fflush(stdout);
 
     size_t hex_chars = 0;
     uint32_t read_start = furi_get_tick();

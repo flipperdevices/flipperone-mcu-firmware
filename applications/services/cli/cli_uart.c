@@ -12,7 +12,6 @@
 #define UART_BAUD_RATE        1500000UL
 #define UART_SERIAL_ID        FuriHalSerialIdUart1
 #define TRANSFER_BATCH_SIZE   32UL
-#define CLI_UART_SHELL_PROMPT "control"
 #define UART_MESSAGE_Q_LEN    5
 
 //#define CLI_UART_TRACE_ENABLE
@@ -46,6 +45,12 @@ struct CliUart {
     uint8_t tx_buffer[TRANSFER_BATCH_SIZE];
     size_t tx_buffer_pos;
     size_t tx_buffer_len;
+};
+
+static const CliShellConfig uart_shell_config = {
+    .flags = CliShellFlagNonExitable,
+    .setup = cli_main_setup,
+    .prompt = CLI_MAIN_PROMPT,
 };
 
 // ================
@@ -120,9 +125,8 @@ static void cli_uart_message_received(FuriEventLoopObject* object, void* context
         cli_uart->own_pipe = pipes.alices_side; // the UART interrupt sees the pipe once it is set up
 
         cli_uart->registry = furi_record_open(RECORD_CLI);
-        cli_uart->cli_shell = cli_shell_alloc(cli_main_motd, NULL, pipes.bobs_side, cli_uart->registry, NULL);
+        cli_uart->cli_shell = cli_shell_alloc(&uart_shell_config, NULL, pipes.bobs_side);
         cli_shell_free_pipe_on_exit(cli_uart->cli_shell);
-        cli_shell_set_prompt(cli_uart->cli_shell, CLI_UART_SHELL_PROMPT);
         cli_shell_start(cli_uart->cli_shell);
         break;
 

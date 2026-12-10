@@ -13,3 +13,4 @@ void cli_command_clock_out(PipeSide* pipe, FuriString* args, void* context);
 void cli_command_otp(PipeSide* pipe, FuriString* args, void* context);
 void cli_command_nvm(PipeSide* pipe, FuriString* args, void* context);
 void cli_command_crash(PipeSide* pipe, FuriString* args, void* context);
+void cli_command_key_combo_test(PipeSide* pipe, FuriString* args, void* context);

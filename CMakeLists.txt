@@ -221,9 +221,8 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/drivers/i2c_master_pio)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/freertos)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/pico-kvstore)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/rtt)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/supplemental_stdio_wrap)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/assets)
-add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/cli)
-add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/containers)
 
 # Add the standard library to the build
 # TODO: add to targets system
@@ -244,6 +243,8 @@ target_link_libraries(${PROJECT_NAME}
     tinyusb_device
     cli
     containers
+    strint
+    supplemental_stdio_wrap
     ws2812
     pio_get_frame
     pio_i2c
