@@ -40,6 +40,7 @@ void* cli_main_setup(CliShell* shell, void* initial_context) {
 
     CliRegistry* main_registry = furi_record_open(RECORD_CLI);
     cli_shell_add_registry(shell, main_registry);
+    furi_record_close(RECORD_CLI);
 
     return NULL;
 }
