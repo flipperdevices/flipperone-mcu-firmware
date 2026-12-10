@@ -899,10 +899,31 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // partner Soft_Reset us mid-contract; the third is the everyday collision:
     // our Request went out just as the Source repeated its advertisement, so
     // it never heard the Request and the fresh one below is the answer.
+    //
+    // A Source may also re-advertise while a swap of ours is on the wire —
+    // the everyday case is its advertisement repeated just as our DR_Swap or
+    // PR_Swap went out, so it never heard the swap. The Source's AMS wins (PD
+    // R3.2 §6.9 / §8.3.3.3.3: Source_Capabilities in any sink state with a
+    // contract leads to Evaluate_Capability); ours is parked and replayed from
+    // Ready once the new contract is in place, see pe_run_deferred_ams.
+    // Answering Not_Supported here, as this used to, leaves the Source
+    // without the Request it is waiting for and ends in its Soft_Reset.
+    const bool our_snk_swap_in_flight =
+        !ppm->tc_role_is_src && (ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse ||
+                                 ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
     if((ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities ||
         ppm->pe_state == (int)UcsiPpmPeSnkReady ||
-        ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept) &&
+        ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept || our_snk_swap_in_flight) &&
        type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
+        if(our_snk_swap_in_flight) {
+            const bool dr_swap = ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse;
+            UCSI_LOG_I(ppm, "source re-advertised during our %s, swap parked until the new contract", dr_swap ? "DR_Swap" : "PR_Swap");
+            if(dr_swap) {
+                (void)pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, !ppm->pe_data_role_is_dfp);
+            } else {
+                (void)pe_defer_ams(ppm, PeDeferredAmsPrSwapToSource, 0u, false);
+            }
+        }
         ppm->pe_received_pdo_count = (uint8_t)(msg->object_count <= UCSI_PPM_MAX_PDOS ? msg->object_count : UCSI_PPM_MAX_PDOS);
         for(uint8_t i = 0; i < ppm->pe_received_pdo_count; ++i) {
             ppm->pe_received_pdos[i] = msg->objects[i];
@@ -1404,7 +1425,13 @@ static void pe_restart_after_hard_reset(UcsiPpm* ppm) {
         pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
         pe_arm_timer(ppm);
     }
-    // Drop any half-formed contract details — partner state is wiped.
+    // Drop any half-formed contract details — partner state is wiped. An AMS
+    // of ours parked for after the contract goes with it: the OPM will see
+    // the connector change and ask again if it still wants the swap.
+    if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone) {
+        UCSI_LOG_I(ppm, "deferred ams %u dropped by the hard reset", (unsigned)ppm->pe_deferred_ams);
+        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    }
     ppm->pe_requested_pdo_index = 0u;
     ppm->pe_current_rdo = 0u;
     ppm->pe_contract_pdo_index = 0u;
@@ -1477,6 +1504,12 @@ static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t cur
 static void pe_run_deferred_ams(UcsiPpm* ppm) {
     const PeDeferredAms kind = (PeDeferredAms)ppm->pe_deferred_ams;
     if(kind == PeDeferredAmsNone) return;
+
+    // Parked from Ready, or from a swap of ours the Source interrupted with
+    // Source_Capabilities: the replay waits for the contract that is being
+    // negotiated. The initiators below refuse any other state, and the
+    // record would be lost to that refusal.
+    if(!pe_in_ready(ppm)) return;
 
     if(!pe_ams_start_allowed(ppm)) {
         // Sink-side only in practice: the Source's own wait always ends.

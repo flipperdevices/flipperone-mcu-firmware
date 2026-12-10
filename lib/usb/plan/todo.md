@@ -37,9 +37,6 @@
 - [ ] **Source-side SET_POWER_LEVEL** — сейчас отвергается с Invalid Params
       («PE-5»). Нужна переотправка Source_Capabilities из SrcReady; это наша
       source-AMS — через гейт и `src_ams_in_progress`.
-- [ ] **Source_Capabilities во время нашей DR_Swap / PR_Swap** — уходят в
-      Not_Supported. Правильно — отменить свою AMS и пойти в Evaluate.
-      Редко, но при коллизии с повтором Source_Caps воспроизводимо.
 - [ ] 🟢 **Back-off Hard Reset после сброса порта источником.** Если detach
       случился в SnkWaitForCaps без единого кадра от источника, на следующих
       аттачах в окне ~10 с не слать Hard Reset по SinkWaitCapTimer, а сразу

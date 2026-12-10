@@ -7456,6 +7456,63 @@ static bool test_pe_dr_swap_initiated_via_set_uor(void) {
     return true;
 }
 
+// A Source that repeats its advertisement just as our swap goes out never
+// heard the swap, and its Source_Capabilities is an AMS that takes
+// precedence over ours (PD R3.2 §6.9). Not_Supported, the old answer, left it
+// without the Request it waited for. Now the swap is parked, the contract is
+// renegotiated, and the swap goes out again from Ready.
+static unsigned count_fifo_bursts_by_msg_type(uint8_t msg_type);
+
+static bool test_pe_source_caps_during_our_dr_swap_parks_the_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u /* DR_Swap */) == 1u);
+
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x10u /* Not_Supported */) == 0u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x02u /* Request */) >= 0);
+
+    // Not yet: the contract is still being negotiated.
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u) == 1u);
+
+    // With the contract in place the swap goes out again.
+    simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u) == 2u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_source_caps_during_our_pr_swap_parks_the_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
+
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x10u /* Not_Supported */) == 0u);
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x0Au /* PR_Swap */) == 2u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_dr_swap_initiator_accept_flips_role(void) {
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
@@ -8634,6 +8691,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_set_pdr_swap_to_sink_initiates),
     TEST_ENTRY(test_pe_vconn_swap_always_rejected_in_v1),
     TEST_ENTRY(test_pe_dr_swap_initiated_via_set_uor),
+    TEST_ENTRY(test_pe_source_caps_during_our_dr_swap_parks_the_swap),
+    TEST_ENTRY(test_pe_source_caps_during_our_pr_swap_parks_the_swap),
     TEST_ENTRY(test_pe_dr_swap_initiator_accept_flips_role),
     TEST_ENTRY(test_pe_dr_swap_initiator_reject_keeps_role),
     TEST_ENTRY(test_pe_dr_swap_initiator_wait_keeps_role),

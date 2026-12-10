@@ -695,6 +695,12 @@ back to PE_SRC_Ready / PE_SNK_Ready
 
 Если Reject / Wait / timeout — остаёмся с прежним data role.
 
+Если вместо ответа приходит `Source_Capabilities` (мы sink, источник повторил
+объявление, не услышав наш DR_Swap), его AMS главнее (PD R3.2 §6.9): наш swap
+паркуется как deferred AMS, идём в `PE_SNK_Evaluate_Capability`, и после
+нового контракта swap уходит заново из Ready. То же для PR_Swap из
+`PE_PRS_SNK_SRC_Send_Swap`.
+
 ### 5.2 Responder
 
 ```
