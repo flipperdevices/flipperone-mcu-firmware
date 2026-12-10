@@ -30,17 +30,17 @@ typedef enum {
     FuriHalVersionOtpVersionUnknown = 0xFFFFFFFF,
 } FuriHalVersionOtpVersion;
 
-/** Device colors, as OTP block 2 holds them (docs/OTP.md) */
-typedef enum {
-    FuriHalVersionColorUnknown = 0x00,
-    FuriHalVersionColorBlack = 0x01,
-} FuriHalVersionColor;
-
 /** Displays, as OTP block 1 holds them (docs/OTP.md) */
 typedef enum {
     FuriHalVersionDisplayUnknown = 0x00,
     FuriHalVersionDisplayDefault = 0x01,
 } FuriHalVersionDisplay;
+
+/** Device colors, as OTP block 2 holds them (docs/OTP.md) */
+typedef enum {
+    FuriHalVersionColorUnknown = 0x00,
+    FuriHalVersionColorBlack = 0x01,
+} FuriHalVersionColor;
 
 /** Init flipper version
  */
@@ -118,29 +118,11 @@ uint16_t furi_hal_version_get_hw_target(void);
  */
 uint16_t furi_hal_version_get_hw_body(void);
 
-/** Get hardware body color, as OTP block 2 holds it
- *
- * @return     Hardware Color, FuriHalVersionColorUnknown if not written
- */
-FuriHalVersionColor furi_hal_version_get_hw_color(void);
-
-/** Get hardware body color name
- *
- * @return     Color name, "Unknown" if not written or not known
- */
-const char* furi_hal_version_get_hw_color_name(void);
-
 /** Get hardware connect
  *
  * @return     Hardware Interconnect
  */
 uint16_t furi_hal_version_get_hw_connect(void);
-
-/** Get hardware region name, two letters as OTP block 2 holds them
- *
- * @return     Hardware Region name, "Unknown" if unknown
- */
-const char* furi_hal_version_get_hw_region_name(void);
 
 /** Get hardware display id, as OTP block 1 holds it
  *
@@ -171,6 +153,24 @@ const uint8_t* furi_hal_version_get_otp_chip_id(void);
 
 /** A MAC address OTP block 2 holds, NULL if not written */
 const uint8_t* furi_hal_version_get_mac(FuriHalOtpMac mac);
+
+/** Get hardware body color, as OTP block 2 holds it
+ *
+ * @return     Hardware Color, FuriHalVersionColorUnknown if not written
+ */
+FuriHalVersionColor furi_hal_version_get_hw_color(void);
+
+/** Get hardware body color name
+ *
+ * @return     Color name, "Unknown" if not written or not known
+ */
+const char* furi_hal_version_get_hw_color_name(void);
+
+/** Get hardware region name, two letters as OTP block 2 holds them
+ *
+ * @return     Hardware Region name, "Unknown" if unknown
+ */
+const char* furi_hal_version_get_hw_region_name(void);
 
 /** CPU id OTP block 2 holds, NULL if not written */
 const uint8_t* furi_hal_version_get_cpu_id(void);

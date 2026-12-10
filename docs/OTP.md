@@ -63,17 +63,17 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 
 ### Codes
 
-`color` and `display` hold codes from these tables; `FuriHalVersionColor` and `FuriHalVersionDisplay` in `furi_hal_version.h` and `COLORS` and `DISPLAYS` in `otp.py` follow them. 0 means not known. `device_info` prints the code and its name (`rp2350_otp2_color`, `rp2350_otp2_color_name`, `rp2350_otp1_display`, `rp2350_otp1_display_name`); a code this firmware does not know is named `Unknown`.
-
-| `color` | Name |
-| --- | --- |
-| 0 | Unknown |
-| 1 | Black |
+`display` (block 1) and `color` (block 2) hold codes from these tables; `FuriHalVersionDisplay` and `FuriHalVersionColor` in `furi_hal_version.h` and `DISPLAYS` and `COLORS` in `otp.py` follow them. 0 means not known. `device_info` prints the code and its name (`rp2350_otp1_display`, `rp2350_otp1_display_name`, `rp2350_otp2_color`, `rp2350_otp2_color_name`); a code this firmware does not know is named `Unknown`.
 
 | `display` | Name |
 | --- | --- |
 | 0 | Unknown |
 | 1 | Default |
+
+| `color` | Name |
+| --- | --- |
+| 0 | Unknown |
+| 1 | Black |
 
 A new code goes into all three places together. `otp.py` takes only codes of its tables, by name (any case) or number.
 

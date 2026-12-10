@@ -42,10 +42,10 @@ HEADER = "<IHHQ"  # magic, index, version, timestamp
 MAC_NAMES = ["eth0", "eth1", "usb", "wifi_2g4_sta", "wifi_5g_sta", "wifi_2g4_ap", "wifi_5g_ap", "bt"]
 CURVE_SECP256R1 = 1
 KEY_SIZE = 64  # X || Y
-# Codes of the color and display fields, as furi_hal_version.h has them; 0 is unknown
-COLORS = {"black": 1}
+# Codes of the display and color fields, as furi_hal_version.h has them; 0 is unknown
 DISPLAYS = {"default": 1}
-CODE_TABLES = {"color": COLORS, "display": DISPLAYS}
+COLORS = {"black": 1}
+CODE_TABLES = {"display": DISPLAYS, "color": COLORS}
 KEYS_HEADER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "targets", "f1", "furi_hal", "furi_hal_otp_keys.h")
 HEX_ARGUMENT = re.compile(r"[0-9a-fA-F\s]+")
 
