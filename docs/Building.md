@@ -38,9 +38,20 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 
 `cmake --workflow --preset <name>` configures and builds in one command. CI ships the release presets for a tag and the debug ones for everything else, with the same flags. A pull request and `dev` also build the release presets and throw the output away: a release preset that stops compiling fails on the pull request that broke it, not at the next tag. Every non-fork run publishes its build to the update server: under the branch name for a branch, under the tag name for a tag, `-rcN` tags included. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
 
-Every build with the pinned toolchain also produces `recovery.uf2` next to it: the partition table and the same firmware in one UF2, with the try-before-you-buy bit of the image type cleared by `scripts/mcu_recovery_image.py`, so the image boots on a plain reset. It is the same tree compiled once; the bit is the only difference.
+Every build with the pinned toolchain also produces `recovery.uf2` next to it: the partition table and the same firmware in one UF2, with the try-before-you-buy bit of the image type cleared by `scripts/mcu_recovery_image.py`, so the image boots on a plain reset. It is the same tree compiled once; the bit is the only difference in the image. The UF2 also erases the header of slot B, so B cannot outrank the recovered slot A.
 
 `build/current` links to the preset configured or built last (a junction on Windows). clangd, the VSCode configurations and `scripts/isr_ram_check.py` use it.
+
+## Versions
+
+The firmware's version comes from git, at build time:
+
+- A clean tree whose HEAD carries a tag `X.Y.Z` or `X.Y.Z-rcN` is that version; with several, the highest. Major, minor and patch are 0–255 and N is 1–254, or the build fails. `0.0.x` is refused too, so a zero `major << 8 | minor` always means an untagged build.
+- A tag on HEAD that starts like a version (`N.N.N`) but is neither form, such as `1.0.0-beta1` or `0.2.0-rc0`, fails the build.
+- Anything else, other tags included, is `<branch>-<commit count>-g<commit>`, with `-dirty` for uncommitted changes. The branch is `unknown` on a detached HEAD, and the whole version without git. A shallow clone counts only the commits it has. CI refuses to build a tag of another shape ([Releasing.md](Releasing.md)).
+- The image's picobin version item, which the bootrom compares between slots, holds `major << 8 | minor` and `patch << 8 | stage`: the stage is N for `-rcN` and `0xFF` for a release, so versions order as semver does. Untagged builds hold 0 in both, below every release: installing one over a release erases the release from the other slot once it accepts itself ([Flashing.md](Flashing.md#slots)).
+
+`DIST_SUFFIX`, when set, replaces the version string: CI sets it to its artifact suffix, `<branch>-<DDMMYYYY>-<commit>` for a branch and the tag name for a tag. A `DIST_SUFFIX` that starts like a version must be the version of the build, a clean tree at that tag, or the build fails: a release name on an untagged image would rank below the release it claims to be. Which commits get tagged: [Releasing.md](Releasing.md).
 
 ## Reproducible builds
 

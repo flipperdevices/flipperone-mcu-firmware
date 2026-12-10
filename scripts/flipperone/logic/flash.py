@@ -82,8 +82,9 @@ def wait_for_buy(plan, timeout=STAGE_TIMEOUT):
                 raise
         if time.monotonic() >= deadline:
             raise RuntimeError(
-                f"Slot {plan['slot']} still holds an unbought image after {timeout:.0f}s: the staged boot did not run. "
-                "Reset the MCU ('f1.py swd reset') and try again, and check 'f1.py log' for the bootrom's verdict"
+                f"Slot {plan['slot']} still holds an unbought image after {timeout:.0f}s: the staged boot did not run, "
+                "or the image crashed or hung before accepting itself (the other slot, if bootable, runs instead). "
+                "Check 'f1.py log' and 'f1.py status', then reset the MCU ('f1.py swd reset') and try again"
             )
         time.sleep(2.0)
 

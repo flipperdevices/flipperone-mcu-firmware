@@ -6,6 +6,7 @@
 | [Building](Building.md) | The toolchain, presets, the toolchain check, updating the pin |
 | [VSCode](VSCode.md) | Editor setup: clangd, tasks, debug configurations |
 | [Flashing](Flashing.md) | Putting firmware on a device or board, slots, recovery |
+| [Releasing](Releasing.md) | Release branches, tags and what CI checks on them |
 | [Debugging](Debugging.md) | Logs, the debugger, crash reports |
 | [Testing](Testing.md) | On-device unit tests and host tests |
 | [Targets](Targets.md) | Board descriptors, inheritance, adding a board |

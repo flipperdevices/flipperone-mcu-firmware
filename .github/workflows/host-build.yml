@@ -26,7 +26,7 @@ jobs:
         shell: bash
 
     steps:
-      # The version comes from the newest semver tag
+      # The version string reads the tag on HEAD and counts the commits
       - uses: actions/checkout@v6
         with:
           submodules: recursive

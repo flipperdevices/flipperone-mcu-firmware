@@ -20,7 +20,7 @@ The updater registers of the [host I²C interface](HostI2C.md), at `0xF000`, plu
 
 The intercom version register covers this protocol too ([HostI2C.md](HostI2C.md#versioning)).
 
-Firmware versions are reported as two registers: `major << 8 | minor`, and the patch. The patch registers read 0 on RP2350 B3 silicon: the image field that would carry the patch must stay 0 there ([`fw_version.cmake`](../../cmake/fw_version.cmake)).
+Firmware versions are reported as two registers, the two halves of the image's version item: `major << 8 | minor`, and `patch << 8 | stage`. The stage is N for `X.Y.Z-rcN`, `0xFF` for a release; an untagged build reads 0 in both ([Building.md](../Building.md#versions)). As 32-bit numbers, versions order as the bootrom orders them.
 
 ## The image
 
@@ -38,8 +38,8 @@ Firmware versions are reported as two registers: `major << 8 | minor`, and the p
 | `0xF002` | Running firmware version, `major << 8 \| minor` | read |
 | `0xF004` | Command: 1 start, 2 abort | write |
 | `0xF006` | Boot status: low byte active slot (`'A'` or `'B'`), high byte boot type | read |
-| `0xF008`, `0xF00C` | Version and patch of the image staged since this MCU start; 0 before one is staged | read |
-| `0xF00A` | Running firmware patch, 0 on B3 | read |
+| `0xF008`, `0xF00C` | Version and `patch << 8 \| stage` of the image staged since this MCU start; 0 before one is staged | read |
+| `0xF00A` | Running firmware `patch << 8 \| stage` | read |
 | `0xF020` | CRC of the whole padded image | write |
 | `0xF022` | Number of blocks | write |
 | `0xF040` | Block data: 256 bytes, block index, block CRC | write |
