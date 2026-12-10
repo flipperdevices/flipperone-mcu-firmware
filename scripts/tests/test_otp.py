@@ -95,6 +95,16 @@ def test_display_and_color_codes_match_the_firmware():
         assert codes == {"unknown": 0, **table}, prefix
 
 
+def test_docs_list_every_programming_error():
+    """docs/OTP.md tells the station, for each reason `otp program` gives, what was written and how to retry"""
+    source = (ROOT / "targets/f1/furi_hal/furi_hal_otp.c").read_text()
+    switch = source[source.index("furi_hal_otp_error_to_string(FuriHalOtpError error) {") :]
+    reasons = set(re.findall(r'case FuriHalOtpError(?!None)\w+:\s*return "([^"]+)";', switch))
+    docs = (ROOT / "docs/OTP.md").read_text()
+    table = docs[docs.index("### Errors") :]
+    assert reasons and reasons == set(re.findall(r"^\| `([^`]+)` \|", table[: table.index("\n\n", table.index("| Reason"))], re.M))
+
+
 def test_region_is_two_letters_or_world():
     assert otp.parse_region("eu") == "EU"
     assert otp.parse_region("00") == "00"

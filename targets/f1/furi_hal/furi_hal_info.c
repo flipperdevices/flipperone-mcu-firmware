@@ -57,6 +57,7 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     static const char* const mac_names[FuriHalOtpMacCount] = {"eth0", "eth1", "usb", "wifi_2g4_sta", "wifi_5g_sta", "wifi_2g4_ap", "wifi_5g_ap", "bt"};
 
     property_out_bool(ctx, "otp1", "valid", furi_hal_version_is_otp_valid(FuriHalOtpBlock1));
+    property_out_bool(ctx, "otp1", "locked", furi_hal_otp_block_locked(FuriHalOtpBlock1));
     property_out_uint(ctx, "otp1", "version", furi_hal_version_get_hw_version());
     property_out_uint(ctx, "otp1", "target", furi_hal_version_get_hw_target());
     property_out_uint(ctx, "otp1", "body", furi_hal_version_get_hw_body());
@@ -68,6 +69,7 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_long(ctx, "otp1", "timestamp", furi_hal_version_get_otp_timestamp(FuriHalOtpBlock1));
 
     property_out_bool(ctx, "otp2", "valid", furi_hal_version_is_otp_valid(FuriHalOtpBlock2));
+    property_out_bool(ctx, "otp2", "locked", furi_hal_otp_block_locked(FuriHalOtpBlock2));
     for(size_t i = 0; i < FuriHalOtpMacCount; i++) {
         property_out_mac(ctx, temp, mac_names[i], furi_hal_version_get_mac(i));
     }
@@ -82,6 +84,7 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_long(ctx, "otp2", "timestamp", furi_hal_version_get_otp_timestamp(FuriHalOtpBlock2));
 
     property_out_bool(ctx, "otp3", "valid", furi_hal_version_is_otp_valid(FuriHalOtpBlock3));
+    property_out_bool(ctx, "otp3", "locked", furi_hal_otp_block_locked(FuriHalOtpBlock3));
     property_out_uint(ctx, "otp3", "key_id", furi_hal_version_get_sign_key_id());
     property_out_uint(ctx, "otp3", "curve", furi_hal_version_get_sign_curve());
     property_out_hex(ctx, temp, "otp3", "public_key", furi_hal_version_get_sign_public_key(), FURI_HAL_OTP_PUBLIC_SIZE);
@@ -90,6 +93,9 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_long(ctx, "otp3", "timestamp", furi_hal_version_get_otp_timestamp(FuriHalOtpBlock3));
 
     property_out_bool(ctx, "otp", "white_label", furi_hal_version_is_usb_white_label_valid());
+    property_out_bool(ctx, "otp", "white_label_content", furi_hal_otp_usb_white_label_content_valid());
+    property_out_bool(ctx, "otp", "white_label_locked", furi_hal_otp_usb_white_label_locked());
+    property_out_bool(ctx, "otp", "bootsel_led_supported", furi_hal_otp_bootsel_led_supported());
     // False on a board without a BOOTSEL LED
     property_out_bool(ctx, "otp", "bootsel_led", furi_hal_otp_bootsel_led_valid());
 

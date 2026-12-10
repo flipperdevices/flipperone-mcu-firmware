@@ -93,7 +93,7 @@ The block names the key that made its signatures, but no key is trusted for bein
 
 ## Writing
 
-The device refuses a block that is not valid itself (size, magic, index, version, CRC) and a block 1 made for another chip. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 whose key the firmware does not carry, or whose signatures are wrong, is written all the same, and leaves `rp2350_otp_valid` false: until the firmware carries its key, or for good if a signature is wrong.
+The device refuses a block that is not valid itself (size, magic, index, version, CRC), a block whose rows hold other data, and a block 1 made for another chip or whose white label or BOOTSEL LED rows hold other data. Every check comes before the first write: a block refused leaves the OTP as it was. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 whose key the firmware does not carry, or whose signatures are wrong, is written all the same, and leaves `rp2350_otp_valid` false: until the firmware carries its key, or for good if a signature is wrong.
 
 Block 3 signs blocks 1 and 2 as the device holds them, so it is made after they are written: what `otp dump OTP1` and `otp dump OTP2` print goes to `otp.py create-otp3` as it is. Blocks 1 and 2 may be written in either order, on different stations.
 
@@ -104,9 +104,15 @@ A block is written in this order:
 3. The magic.
 4. The block's pages are locked, read only for Secure, Non-secure and bootloader access. The lock is permanent from the next reset; until then the firmware's software lock holds it.
 
-Block 1 also writes the USB white label (below), with the board id `F<target>B<body>C<connect>`, and locks its pages, then the BOOTSEL LED on a board that has one.
+Block 1 is written last in its group:
 
-A write cut short (power lost, a reset) is finished by sending the same block again, byte for byte. Each row is read raw to tell what it holds:
+1. The USB white label (below) with the board id `F<target>B<body>C<connect>`, read back, its pages locked.
+2. The BOOTSEL LED (below), on a board that has one.
+3. Block 1 itself, as above.
+
+Block 1's magic commits the group: **a valid block 1 means its white label and, on a board that has one, its BOOTSEL LED are written, and the white label locked.** Chips written before this order (a valid block 1, no white label) are finished by sending the same block 1 again.
+
+A write cut short (power lost, a reset) is finished by sending the same block again, byte for byte. While block 1's own rows are still blank, after the white label or the LED, any block 1 of the same board id finishes it, whatever its timestamp; one of another board id is refused, nothing written. Each row is read raw to tell what it holds:
 
 - the wanted value, as is or inverted (the bootrom's bit repair by polarity): done;
 - blank, or a part of the wanted value's bits, as is or inverted: a write cut short, written again;
@@ -114,23 +120,53 @@ A write cut short (power lost, a reset) is finished by sending the same block ag
 
 A block made anew differs from the one cut short, if only by its timestamp, so the writer keeps the hex of every block it sends until the device answers `Done`; `otp.py -o` never overwrites a file. If it is lost anyway: rows are written from the header on, so `otp dump` of the block cut short most likely still holds its timestamp (bytes 8..15). The same values with `otp.py --timestamp <that>` make the same block (block 3's signatures are deterministic), and the device checks every row against it before writing anything.
 
+Sending the same block again is safe at every stage: what is written is left as it is and what is missing is written.
+
+### Errors
+
+`otp program` answers `Done` or `Programming error: <reason>`:
+
+| Reason | Written | Retry |
+| --- | --- | --- |
+| `Not a valid block: size, magic, index, version or CRC` | nothing | a valid block |
+| `Block 1 is made for another chip` | nothing | a block 1 with this chip's id |
+| `Already written with other data` | nothing | none: the block holds another one for good |
+| `Holds other data from a write cut short` | nothing | the block that was cut short, byte for byte; any other can never be written there |
+| `The USB white label holds other data` | nothing | a block 1 of the board id the white label holds, if it holds one whole |
+| `The BOOTSEL LED config holds another pin` | nothing | none: block 1 can never be written on this chip |
+| `Write failed` | nothing, or part of the block's own rows | the same block |
+| `Written, but locking its pages failed` | the block (and for block 1 its group), its pages not locked | the same block |
+| `USB white label not written whole and locked; block 1 not written` | part of the white label, maybe all of it, unlocked | the same block 1, or one of the same board id |
+| `USB white label written, BOOTSEL LED failed; block 1 not written` | the white label, maybe part of the LED | the same block 1, or one of the same board id |
+
 A page lock row has three copies of the Secure, Non-secure and bootloader locks, each bit taken by two of three. The row is read only to the access its own page's lock denies, so the Non-secure and bootloader bits are written first and the Secure ones last: a lock cut short can always be finished by this Secure firmware.
 
 ## USB white label
 
 What the bootrom shows over USB in BOOTSEL mode: VID `0x37C1`, PID `0xF102`, manufacturer, product, the mass storage volume label and SCSI strings, the update page link, model and board id. The table and its strings live at `0x400`, `USB_WHITE_LABEL_ADDR` points to it and `USB_BOOT_FLAGS` marks each entry valid.
 
-Block 1 writes it after the block itself. Before writing block 1, every row of the white label is checked as above, so a white label that holds other data refuses block 1 with nothing written.
+Block 1 writes it before the block itself. Every row of the white label is checked as above first, so a white label that holds other data refuses block 1 with nothing written.
 
-`rp2350_otp_white_label` in `device_info` is true when the bootrom takes the white label: each flag of `USB_BOOT_FLAGS` by two of its three copies. It is not part of `rp2350_otp_valid`.
+In `device_info`, none of them part of `rp2350_otp_valid`:
+
+- `rp2350_otp_white_label`: the bootrom takes the white label: each flag of `USB_BOOT_FLAGS` by two of its three copies.
+- `rp2350_otp_white_label_content`: block 1 is valid and the white label holds what block 1 writes for its board id, every row, the address and the flags. False without a valid block 1.
+- `rp2350_otp_white_label_locked`: the white label's pages are locked (below).
 
 ## BOOTSEL LED
 
 The bootrom lights an LED in BOOTSEL mode when `BOOTSEL_LED_CFG` holds its pin and `BOOT_FLAGS0.ENABLE_BOOTSEL_LED` is set. Only a board whose `furi_hal_resources.h` defines `FURI_HAL_RESOURCES_BOOTSEL_LED` has one: f2, the blue DFU LED on GPIO 35. On f1 that pin is the CPU interrupt line, and a firmware built for f1 has no code to write it.
 
-Block 1 writes it after the white label, active high (active low is broken in the bootrom). A write cut short is finished the same way as the blocks; a config row that holds another pin fails block 1 with the block and the white label written. Page 1 is not locked: it holds the rest of the boot configuration.
+Block 1 writes it after the white label and before the block itself, active high (active low is broken in the bootrom). The enable flag is set only once the config row reads back right. A write cut short is finished the same way as the blocks; a config row that holds another pin refuses block 1 with nothing written. Page 1 is not locked: it holds the rest of the boot configuration.
 
-`rp2350_otp_bootsel_led` in `device_info` is true when both are written, false on a board without the LED. It is not part of `rp2350_otp_valid`.
+In `device_info`, neither part of `rp2350_otp_valid`:
+
+- `rp2350_otp_bootsel_led_supported`: this firmware's board has a BOOTSEL LED (f2).
+- `rp2350_otp_bootsel_led`: both are written; false on a board without the LED.
+
+## Locks
+
+`rp2350_otp1_locked`, `rp2350_otp2_locked`, `rp2350_otp3_locked` and `rp2350_otp_white_label_locked` in `device_info` are true when every page of the block or of the white label has its lock row read only for Secure, Non-secure and bootloader access, each bit by two of its three copies. That is the lock that holds from the next reset on: a block written but not locked (`Written, but locking its pages failed`) reads `rp2350_otpN_valid` true and `rp2350_otpN_locked` false until the same block is sent again.
 
 ## Tools
 

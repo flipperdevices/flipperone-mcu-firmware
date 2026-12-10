@@ -294,22 +294,31 @@ static bool furi_hal_otp_write_raw_copies(uint16_t row, uint32_t value) {
 
 // Page locks
 
-// Permanent from the next reset; SW_LOCKn holds it until then. A page's lock
-// row is read only to the access its own lock denies, so Secure goes last:
-// cut short before it, this Secure code can still finish the row.
-static bool furi_hal_otp_lock_page(uint32_t page) {
+static uint16_t furi_hal_otp_page_lock_row(uint32_t page) {
     furi_check(page < NUM_OTP_PAGES);
-    const uint16_t row = OTP_DATA_PAGE0_LOCK1_ROW + page * (OTP_DATA_PAGE1_LOCK1_ROW - OTP_DATA_PAGE0_LOCK1_ROW);
-    const bool written = furi_hal_otp_write_raw(row, OTP_COPIES(OTP_PAGE_LOCK1_NS_BL)) && furi_hal_otp_write_raw(row, OTP_COPIES(OTP_PAGE_LOCK1_READ_ONLY));
-    // The bootrom does not check what it wrote: each bit as two of its three copies
+    return OTP_DATA_PAGE0_LOCK1_ROW + page * (OTP_DATA_PAGE1_LOCK1_ROW - OTP_DATA_PAGE0_LOCK1_ROW);
+}
+
+// Whether a page's lock row makes it read only, or stricter, for Secure,
+// Non-secure and bootloader access: each bit as two of its three copies
+static bool furi_hal_otp_page_locked(uint32_t page) {
     uint32_t lock = 0;
-    if(!furi_hal_otp_read_raw(row, &lock)) {
+    if(!furi_hal_otp_read_raw(furi_hal_otp_page_lock_row(page), &lock)) {
         return false;
     }
     const uint32_t a = lock & 0xFF, b = (lock >> 8) & 0xFF, c = (lock >> 16) & 0xFF;
     const uint32_t vote = (a & b) | (a & c) | (b & c);
-    // Each lock read only or stricter (inaccessible)
-    if(!(vote & OTP_DATA_PAGE0_LOCK1_LOCK_S_BITS) || !(vote & OTP_DATA_PAGE0_LOCK1_LOCK_NS_BITS) || !(vote & OTP_DATA_PAGE0_LOCK1_LOCK_BL_BITS)) {
+    return (vote & OTP_DATA_PAGE0_LOCK1_LOCK_S_BITS) && (vote & OTP_DATA_PAGE0_LOCK1_LOCK_NS_BITS) && (vote & OTP_DATA_PAGE0_LOCK1_LOCK_BL_BITS);
+}
+
+// Permanent from the next reset; SW_LOCKn holds it until then. A page's lock
+// row is read only to the access its own lock denies, so Secure goes last:
+// cut short before it, this Secure code can still finish the row.
+static bool furi_hal_otp_lock_page(uint32_t page) {
+    const uint16_t row = furi_hal_otp_page_lock_row(page);
+    const bool written = furi_hal_otp_write_raw(row, OTP_COPIES(OTP_PAGE_LOCK1_NS_BL)) && furi_hal_otp_write_raw(row, OTP_COPIES(OTP_PAGE_LOCK1_READ_ONLY));
+    // The bootrom does not check what it wrote
+    if(!furi_hal_otp_page_locked(page)) {
         FURI_LOG_E(TAG, "OTP page %lu: lock row %s", page, written ? "reads back wrong" : "write failed");
         return false;
     }
@@ -317,13 +326,22 @@ static bool furi_hal_otp_lock_page(uint32_t page) {
     return true;
 }
 
-static bool furi_hal_otp_lock_rows(uint32_t first_row, uint32_t row_count) {
+// page_fn on each page the rows span, while it returns true
+static bool furi_hal_otp_rows_pages(uint32_t first_row, uint32_t row_count, bool (*page_fn)(uint32_t page)) {
     for(uint32_t page = first_row / NUM_OTP_PAGE_ROWS; page <= (first_row + row_count - 1) / NUM_OTP_PAGE_ROWS; page++) {
-        if(!furi_hal_otp_lock_page(page)) {
+        if(!page_fn(page)) {
             return false;
         }
     }
     return true;
+}
+
+static bool furi_hal_otp_lock_rows(uint32_t first_row, uint32_t row_count) {
+    return furi_hal_otp_rows_pages(first_row, row_count, furi_hal_otp_lock_page);
+}
+
+static bool furi_hal_otp_rows_locked(uint32_t first_row, uint32_t row_count) {
+    return furi_hal_otp_rows_pages(first_row, row_count, furi_hal_otp_page_locked);
 }
 
 // USB white label
@@ -447,6 +465,10 @@ static bool furi_hal_otp_wl_lock(void) {
     return furi_hal_otp_lock_rows(WL_BASE_ROW, WL_ROWS);
 }
 
+bool furi_hal_otp_usb_white_label_locked(void) {
+    return furi_hal_otp_rows_locked(WL_BASE_ROW, WL_ROWS);
+}
+
 // Written and locked; one already written is only finished and locked
 static bool furi_hal_otp_wl_write(const char* board_id) {
     if(!furi_hal_otp_wl_reads_back(board_id) &&
@@ -498,6 +520,13 @@ bool furi_hal_otp_bootsel_led_valid(void) {
 }
 
 #ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+// Whether the config row holds another pin. False if OTP cannot be read.
+static bool furi_hal_otp_bootsel_led_differs(bool* differs) {
+    const uint16_t led_cfg = furi_hal_otp_bootsel_led_cfg();
+    *differs = false;
+    return furi_hal_otp_rows_done(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1) || furi_hal_otp_rows_other(OTP_DATA_BOOTSEL_LED_CFG_ROW, &led_cfg, 1, differs);
+}
+
 // Written, or finished if cut short. Not locked: page 1 holds the rest of the
 // boot configuration. False if the config row holds another pin.
 static bool furi_hal_otp_bootsel_led_write(void) {
@@ -617,14 +646,35 @@ bool furi_hal_otp_block_read(FuriHalOtpBlock block, void* data, size_t size) {
     return true;
 }
 
-// Rows 2.. first, read back, then the magic (rows 0..1), then the locks. The
-// same call with the same block finishes one cut short, even inside a row.
-static FuriHalOtpError furi_hal_otp_block_write(uint16_t base_row, const uint16_t* want, size_t count) {
+bool furi_hal_otp_block_locked(FuriHalOtpBlock block) {
+    const FuriHalOtpBlockLayout* layout = furi_hal_otp_block_layout(block);
+    return furi_hal_otp_rows_locked(layout->base_row, layout->size / 2);
+}
+
+static void furi_hal_otp_board_id(const FuriHalOtpBlock1Data* b1, char board_id[OTP_BOARD_ID_SIZE]) {
+    snprintf(board_id, OTP_BOARD_ID_SIZE, OTP_BOARD_ID_FORMAT, (uint32_t)b1->target, (uint32_t)b1->body, (uint32_t)b1->connect);
+}
+
+bool furi_hal_otp_usb_white_label_content_valid(void) {
+    FuriHalOtpBlock1Data b1;
+    char board_id[OTP_BOARD_ID_SIZE];
+    furi_hal_otp_acquire();
+    bool valid = furi_hal_otp_block_read(FuriHalOtpBlock1, &b1, sizeof(b1));
+    if(valid) {
+        furi_hal_otp_board_id(&b1, board_id);
+        valid = furi_hal_otp_wl_reads_back(board_id);
+    }
+    furi_hal_otp_release();
+    return valid;
+}
+
+// Whether the block's rows can take it: blank, this block cut short, or this
+// block whole. Reads only.
+static FuriHalOtpError furi_hal_otp_block_writable(uint16_t base_row, const uint16_t* want, size_t count) {
     bool other = false;
     if(!furi_hal_otp_rows_other(base_row, want, count, &other)) {
         return FuriHalOtpErrorWriteFailed;
     }
-
     if(!furi_hal_otp_rows_done(base_row, want, count)) {
         if(furi_hal_otp_rows_done(base_row, want, 2)) {
             return FuriHalOtpErrorAlreadyWritten;
@@ -632,7 +682,15 @@ static FuriHalOtpError furi_hal_otp_block_write(uint16_t base_row, const uint16_
         if(other) {
             return FuriHalOtpErrorNotBlank;
         }
+    }
+    return FuriHalOtpErrorNone;
+}
 
+// Rows 2.. first, read back, then the magic (rows 0..1), then the locks, on
+// rows furi_hal_otp_block_writable() took. The same call with the same block
+// finishes one cut short, even inside a row.
+static FuriHalOtpError furi_hal_otp_block_write(uint16_t base_row, const uint16_t* want, size_t count) {
+    if(!furi_hal_otp_rows_done(base_row, want, count)) {
         if(!furi_hal_otp_write_ecc(base_row + 2, want + 2, count - 2)) {
             return FuriHalOtpErrorWriteFailed;
         }
@@ -737,6 +795,8 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
         return FuriHalOtpErrorInvalidBlock;
     }
 
+    // Every check before the first write: nothing is written for a block that
+    // is refused
     char board_id[OTP_BOARD_ID_SIZE];
     if(block == FuriHalOtpBlock1) {
         FuriHalOtpBlock1Data b1;
@@ -746,9 +806,13 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
         if(memcmp(b1.chip_id, chip_id, sizeof(chip_id))) {
             return FuriHalOtpErrorChipId;
         }
-        snprintf(board_id, sizeof(board_id), OTP_BOARD_ID_FORMAT, (uint32_t)b1.target, (uint32_t)b1.body, (uint32_t)b1.connect);
-        // The white label is written after the block, which is then locked:
-        // one that cannot take this board id is refused before anything
+        furi_hal_otp_board_id(&b1, board_id);
+    }
+    FuriHalOtpError error = furi_hal_otp_block_writable(layout->base_row, want, size / 2);
+    if(error != FuriHalOtpErrorNone) {
+        return error;
+    }
+    if(block == FuriHalOtpBlock1) {
         bool differs = false;
         if(!furi_hal_otp_wl_differs(board_id, &differs)) {
             return FuriHalOtpErrorWriteFailed;
@@ -756,23 +820,31 @@ static FuriHalOtpError furi_hal_otp_block_program_locked(FuriHalOtpBlock block, 
         if(differs) {
             return FuriHalOtpErrorWhiteLabelMismatch;
         }
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+        if(!furi_hal_otp_bootsel_led_differs(&differs)) {
+            return FuriHalOtpErrorWriteFailed;
+        }
+        if(differs) {
+            return FuriHalOtpErrorBootselLedMismatch;
+        }
+#endif
+
+        // Block 1 goes last: its magic commits the group, so a valid block 1
+        // means its white label and BOOTSEL LED are written and locked. Until
+        // then a block 1 for the same board id, whatever its timestamp,
+        // finishes them.
+        if(!furi_hal_otp_wl_write(board_id)) {
+            return FuriHalOtpErrorWhiteLabelFailed;
+        }
+#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
+        if(!furi_hal_otp_bootsel_led_write()) {
+            return FuriHalOtpErrorBootselLedFailed;
+        }
+#endif
     }
 
-    FuriHalOtpError error = furi_hal_otp_block_write(layout->base_row, want, size / 2);
+    error = furi_hal_otp_block_write(layout->base_row, want, size / 2);
     furi_hal_otp_generation++;
-    // Block 1 goes on to the white label even if its lock failed, so a lock
-    // row that cannot be finished does not keep the white label out for good
-    if(block != FuriHalOtpBlock1 || (error != FuriHalOtpErrorNone && error != FuriHalOtpErrorLockFailed)) {
-        return error;
-    }
-    if(!furi_hal_otp_wl_write(board_id)) {
-        return FuriHalOtpErrorWhiteLabelFailed;
-    }
-#ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
-    if(!furi_hal_otp_bootsel_led_write()) {
-        return FuriHalOtpErrorBootselLedFailed;
-    }
-#endif
     return error;
 }
 
@@ -803,11 +875,13 @@ const char* furi_hal_otp_error_to_string(FuriHalOtpError error) {
     case FuriHalOtpErrorLockFailed:
         return "Written, but locking its pages failed";
     case FuriHalOtpErrorWhiteLabelFailed:
-        return "Block 1 written, USB white label failed";
+        return "USB white label not written whole and locked; block 1 not written";
     case FuriHalOtpErrorWhiteLabelMismatch:
         return "The USB white label holds other data";
     case FuriHalOtpErrorBootselLedFailed:
-        return "Block 1 and USB white label written, BOOTSEL LED failed";
+        return "USB white label written, BOOTSEL LED failed; block 1 not written";
+    case FuriHalOtpErrorBootselLedMismatch:
+        return "The BOOTSEL LED config holds another pin";
     }
     return "Unknown error";
 }

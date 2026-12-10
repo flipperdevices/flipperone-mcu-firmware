@@ -9,7 +9,8 @@
 static void cli_command_device_info_callback(const char* key, const char* value, bool last, void* context) {
     UNUSED(last);
     UNUSED(context);
-    printf("%-30s: %s\r\n", key, value);
+    // Wider than the longest key
+    printf("%-34s: %s\r\n", key, value);
 }
 
 static void cli_command_device_info_print_name() {
