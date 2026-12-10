@@ -7,7 +7,7 @@
 #include <haptic/haptic.h>
 
 #include <cli/args.h>
-#include <toolbox/strint.h>
+#include <strint/strint.h>
 #include <cli/cli_ansi.h>
 #include <cli/cli_command.h>
 #include <cli/cli_status.h>

@@ -9,7 +9,7 @@
 #include <led/led.h>
 #include <furi_hal_clock.h>
 #include <furi_hal_otp.h>
-#include <toolbox/strint.h>
+#include <strint/strint.h>
 #include <furi_hal_nvm.h>
 
 void cli_command_uptime(PipeSide* pipe, FuriString* args, void* context) {
@@ -588,4 +588,33 @@ void cli_command_crash(PipeSide* pipe, FuriString* args, void* context) {
         printf("Usage: crash check|message|assert|halt|fault|usage\r\n");
     }
     furi_string_free(kind);
+}
+
+void cli_command_key_combo_test(PipeSide* pipe, FuriString* args, void* context) {
+    UNUSED(pipe);
+    UNUSED(context);
+    
+    FuriEventLoop* event_loop = furi_event_loop_alloc();
+    CliAnsiParser* parser = cli_ansi_parser_alloc();
+
+    void input_event(CliKeyCombo combo, void* context) {
+        UNUSED(context);
+
+        FuriString* formatted = furi_string_alloc();
+        cli_ansi_parser_format_combo(formatted, combo);
+        printf("Input: %s\r\n", furi_string_get_cstr(formatted));
+        furi_string_free(formatted);
+
+        if((combo.modifiers == CliModKeyCtrl) && (combo.key == 'C')) {
+            furi_event_loop_stop(event_loop);
+        }
+    }
+
+    cli_ansi_parser_managed_attach(parser, event_loop, pipe, input_event, NULL);
+
+    puts("Waiting for input (Ctrl+C to stop)...");
+    furi_event_loop_run(event_loop);
+
+    cli_ansi_parser_managed_detach(parser);
+    furi_event_loop_free(event_loop);
 }

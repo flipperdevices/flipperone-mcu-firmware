@@ -5,7 +5,7 @@
 #include <containers/pipe.h>
 #include <cli/args.h>
 #include <cli/cli_command.h>
-#include <toolbox/strint.h>
+#include <strint/strint.h>
 
 static void input_cli_print_usage(PipeSide* pipe, void* context) {
     UNUSED(pipe);

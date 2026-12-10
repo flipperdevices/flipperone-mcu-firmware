@@ -246,6 +246,7 @@ target_link_libraries(${PROJECT_NAME}
     tinyusb_device
     cli
     containers
+    strint
     supplemental_stdio_wrap
     ws2812
     pio_get_frame
