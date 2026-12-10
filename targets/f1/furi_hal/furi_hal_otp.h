@@ -97,9 +97,10 @@ typedef enum {
     FuriHalOtpErrorNotBlank, /* No magic, and rows hold other data than this write's */
     FuriHalOtpErrorWriteFailed,
     FuriHalOtpErrorLockFailed, /* Written, but its pages are not locked */
-    FuriHalOtpErrorWhiteLabelFailed, /* Block 1 written, the USB white label not */
+    FuriHalOtpErrorWhiteLabelFailed, /* The white label not written whole and locked; block 1 not written */
     FuriHalOtpErrorWhiteLabelMismatch, /* The white label holds other data: nothing written */
-    FuriHalOtpErrorBootselLedFailed, /* Block 1 and the white label written, the BOOTSEL LED not */
+    FuriHalOtpErrorBootselLedFailed, /* The white label written, the BOOTSEL LED not; block 1 not written */
+    FuriHalOtpErrorBootselLedMismatch, /* The BOOTSEL LED config holds another pin: nothing written */
 } FuriHalOtpError;
 
 const char* furi_hal_otp_error_to_string(FuriHalOtpError error);
@@ -115,20 +116,36 @@ bool furi_hal_otp_block_read(FuriHalOtpBlock block, void* data, size_t size);
 bool furi_hal_otp_block_dump(FuriHalOtpBlock block, void* data, size_t size);
 
 /** Write a block built off the device and lock its pages. Irreversible.
- * Refused unless it is valid itself and block 1 carries this chip's id; the
- * order of the blocks and block 3's signatures are the writer's to check.
- * Block 1 also writes the USB white label with its board id
- * "F<target>B<body>C<connect>", and the BOOTSEL LED on a board that has one.
- * A call cut short is finished by calling again with the same block. */
+ * Refused, with nothing written, unless it is valid itself, its rows are blank
+ * or hold this block, and block 1 carries this chip's id and its white label
+ * and BOOTSEL LED rows can take it; the order of the blocks and block 3's
+ * signatures are the writer's to check.
+ * Block 1 first writes and locks the USB white label with its board id
+ * "F<target>B<body>C<connect>", then the BOOTSEL LED on a board that has one,
+ * and only then itself: a valid block 1 means both are written.
+ * A call cut short is finished by calling again with the same block, or, while
+ * block 1's own rows are blank, with a block 1 of the same board id. */
 FuriHalOtpError furi_hal_otp_block_program(FuriHalOtpBlock block, const void* data, size_t size);
+
+/** Whether a block's OTP pages are locked read only, as their lock rows hold
+ * it: permanent from the reset after the write */
+bool furi_hal_otp_block_locked(FuriHalOtpBlock block);
 
 /** Whether all three blocks are written and block 3's signatures verify with
  * a key the firmware carries */
 bool furi_hal_otp_valid(void);
 
-/** Whether the bootrom takes the USB white label as written. Block 1 writes
- * it; it is not part of furi_hal_otp_valid(). */
+/** Whether the bootrom takes the USB white label as written: the flags of its
+ * entries. Block 1 writes it; it is not part of furi_hal_otp_valid(). */
 bool furi_hal_otp_usb_white_label_valid(void);
+
+/** Whether the USB white label holds what block 1 writes for its board id:
+ * every row, the address and the flags. False without a valid block 1. */
+bool furi_hal_otp_usb_white_label_content_valid(void);
+
+/** Whether the USB white label's OTP pages are locked read only, as their
+ * lock rows hold it */
+bool furi_hal_otp_usb_white_label_locked(void);
 
 /** Whether the board has an LED the bootrom lights in BOOTSEL mode
  * (FURI_HAL_RESOURCES_BOOTSEL_LED) */
