@@ -12,10 +12,21 @@
 
 static blockdevice_t* storage_bd = NULL;
 
+static kvs_t* furi_hal_nvm_create_store(void) {
+    kvs_t* kvs = kvs_logkvs_create(storage_bd);
+    // Corrupt data leaves an empty store: NULL means no memory
+    if(!kvs) {
+        furi_crash("NVM: no Key-Value Store");
+    }
+    return kvs;
+}
+
 void furi_hal_nvm_wipe(void) {
-    // Erase the entire area used for NVM
     FURI_CRITICAL_ENTER();
+    // The store indexes the records being erased. Free it first: it flushes its write cache.
+    kvs_logkvs_free(kvs_global_instance());
     furi_hal_nvm_storage_wipe(storage_bd);
+    kvs_assign(furi_hal_nvm_create_store());
     FURI_CRITICAL_EXIT();
 }
 
@@ -33,19 +44,7 @@ void furi_hal_nvm_init(void) {
     storage_bd = furi_hal_nvm_storage_init();
 
     FURI_LOG_I(TAG, "Create a Log structured Key-Value Store that uses a block device");
-    kvs_t* kvs = kvs_logkvs_create(storage_bd);
-
-    if(!kvs) {
-        // ToDo: add notice that NVM is scribbled
-        FURI_LOG_E(TAG, "Failed to initialize Key-Value Store, wiping NVM");
-        furi_hal_nvm_wipe();
-        // Every NVM call needs a store: start an empty one
-        kvs = kvs_logkvs_create(storage_bd);
-        if(!kvs) {
-            furi_crash("NVM: no Key-Value Store on the wiped storage");
-        }
-    }
-    kvs_assign(kvs);
+    kvs_assign(furi_hal_nvm_create_store());
 }
 
 void furi_hal_nvm_deinit(void) {
