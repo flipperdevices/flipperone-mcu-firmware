@@ -121,6 +121,8 @@ if(_fw_toolchain)
     list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${_fw_toolchain}=/toolchain")
 endif()
 add_compile_options(${FW_PATH_MAPS})
+# Each host's compiler names itself in .comment
+add_compile_options(-fno-ident)
 
 pico_sdk_init()
 
