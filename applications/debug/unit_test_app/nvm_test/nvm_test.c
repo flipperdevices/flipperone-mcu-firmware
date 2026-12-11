@@ -142,7 +142,6 @@ MU_TEST(nvm_same_value_not_written) {
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 2));
     mu_check(_nvm_log_end() != end);
 
-    // A stored value longer than the new one, with the same leading bytes
     const uint8_t longer[8] = {2, 0, 0, 0, 5, 6, 7, 8};
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_struct("ut_same", longer, sizeof(longer)));
     end = _nvm_log_end();
