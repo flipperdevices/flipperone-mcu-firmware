@@ -144,6 +144,27 @@ explicit-контрактом.
 - `DR_Swap`, `PR_Swap`, `VCONN_Swap` → spec говорит accept или wait or reject; safest = `Wait` (мы в середине AMS).
 - Любое Extended / VDM / unsupported → `PE_Send_Not_Supported`, остаться.
 
+#### 2.2.2 Повторная реклама при Explicit Contract (`SrcReadvertise`)
+
+Source-side `SET_POWER_LEVEL` (см. [`commands.md`](commands.md) §2.19 и §8.4)
+шлёт Source_Capabilities из `PE_SRC_Ready`. По спеке это тот же
+`PE_SRC_Send_Capabilities`, но с контрактом за спиной правила другие,
+поэтому в коде это отдельное состояние `UcsiPpmPeSrcReadvertise`:
+
+- Это наша AMS: вход через `pe_ams_start_allowed` (парковка
+  `PeDeferredAmsSrcCaps` на tSinkTx), Rp в SinkTxNG до возврата в Ready
+  (`ucsi_ppm_pe_src_ams_in_progress`).
+- `SenderResponseTimer` (tSenderResponse, от GoodCRC) без Request →
+  `PE_SRC_Hard_Reset`; `MessageFailed(retry_fail)` → `PE_SRC_Hard_Reset`
+  (PD R3.2 §8.3.3.2.3, Protocol Error при Explicit Contract). Ни nCapsCount,
+  ни «type-c only» здесь не бывает.
+- `Request` → `PE_SRC_Negotiate_Capability` как обычно; Reject на позицию вне
+  нового списка → `PE_SRC_Ready` на старых условиях (§8.3.3.2.4).
+- Список берётся из `pe_src_advertised_caps`: `config.source_caps` под
+  ограничениями `pe_src_max_power_mw` / `pe_src_max_current_ma`. Через него
+  же идут ответ на `Get_Source_Cap`, реклама после Hard Reset и проверка
+  позиции в Request, чтобы партнёр не выбрал то, чего мы не рекламируем.
+
 ### 2.3 PE_SRC_Discovery
 
 **Вход**: после `PE_SRC_Send_Capabilities` если CapsCounter exceeded и sink не ответил (опционально), или для re-send Source_Capabilities по таймеру.
@@ -216,7 +237,7 @@ explicit-контрактом.
 - `PE_internal: send_dr_swap_request` (от PPM, см. [`commands.md`](commands.md) §2.9 SET_UOR) → `PE_DRS_DFP_UFP_Send_Swap`.
 - `PE_internal: send_get_sink_cap` (от PPM, для GET_PDOS с Partner=1) → `PE_SRC_Get_Sink_Cap`.
 - `PE_internal: source_caps_changed` (от PPM, SET_PDOS обновил наши PDO) → `PE_SRC_Send_Capabilities` (renegotiate).
-- `PE_internal: set_power_level` (от PPM) → renegotiate с новым target → `PE_SRC_Send_Capabilities`.
+- `PE_internal: set_power_level` (от PPM) → `ucsi_ppm_pe_src_set_power_level` → `SrcReadvertise` (§2.2.2).
 
 ### 2.7 PE_SRC_Capability_Response
 
@@ -860,19 +881,24 @@ PE хранит массив до 7 PDO в RAM. Изначально — ком�
 **максимально negotiable** мощность. PE использует этот target при
 формировании Source_Capabilities:
 
-- PDO с power > target — **исключаются** из массива (не отправляются партнёру).
-- PDO с voltage > target voltage — исключаются (если target задаёт voltage).
-- PDO с current > target_current — могут быть обрезаны до target_current или исключены.
+- `Operating Current` ≠ 0: ток каждого Fixed PDO подрезается до него.
+- `USB PD Max Power` ≠ 0: PDO, чья мощность (после подрезки тока) выше
+  лимита, **исключаются** из массива. Первый PDO (5 V, обязателен по PD)
+  исключить нельзя — такой лимит отвергается как `PPM Policy Conflict`.
+- Оба нуля — полный список из конфига.
 
 **Пример**: stored source PDOs = [5V/3A, 9V/3A, 15V/3A, 20V/3A].
 `SET_POWER_LEVEL(USB PD Max Power = 27 W)` → отбрасываем 15V/3A (45W) и
 20V/3A (60W); advertised массив = [5V/3A, 9V/3A].
 
-Это **renegotiation** trigger: после изменения PDO set → `PE_SRC_Send_Capabilities`,
-sink выберет PDO из нового набора.
+Это **renegotiation** trigger: после изменения PDO set → `SrcReadvertise`
+(§2.2.2), sink выберет PDO из нового набора. Если набор не изменился —
+команда завершается без переговоров.
 
 Reset target при: `PPM_RESET`, `CONNECTOR_RESET`, power cycle, detach
-(см. [`commands.md`](commands.md) §2.19).
+(см. [`commands.md`](commands.md) §2.19) — всё, что проходит через
+`ucsi_ppm_pe_init`. Hard Reset его не трогает: реклама после него уже под
+ограничением.
 
 ### 8.5 Re-send strategy
 

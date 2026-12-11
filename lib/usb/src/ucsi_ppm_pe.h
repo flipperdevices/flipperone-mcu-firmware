@@ -22,6 +22,7 @@ typedef enum {
     UcsiPpmPeSrcSendCapabilities, // Source_Capabilities sent, awaiting Request
     UcsiPpmPeSrcTransitionSupply, // Request accepted, PSU ramping, armed PSTransitionTimer
     UcsiPpmPeSrcReady, // explicit PD contract held (source)
+    UcsiPpmPeSrcReadvertise, // Source_Capabilities re-sent inside a contract, armed SenderResponseTimer
     UcsiPpmPePendingHardResetSent, // Hard Reset triggered, waiting for HARDSENT
     UcsiPpmPeWaitForSoftResetAccept, // Soft_Reset sent, armed SenderResponseTimer
     UcsiPpmPeWaitForDrSwapResponse, // DR_Swap sent, armed SenderResponseTimer
@@ -109,6 +110,17 @@ bool ucsi_ppm_pe_src_ams_in_progress(const UcsiPpm* ppm);
 // if we have no cached Source_Capabilities to renegotiate against.
 // Driven by L2 SET_POWER_LEVEL on the sink direction.
 UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_current_ma);
+
+// Caps what we advertise as a Source and re-sends Source_Capabilities so the
+// partner picks again (PD R3.2 §8.3.3.2.3 with an Explicit Contract in
+// place). max_power_mw drops the Fixed PDOs above it, max_current_ma trims
+// the current of the rest; 0 for either means no cap. The caps stay until
+// detach or reset, so every later advertisement honours them too. Returns
+// InvalidArg outside PE_SRC_Ready, InvalidConfig when the 5 V PDO itself
+// would not fit (nothing changes then), Ok when the advertisement is out or
+// parked behind tSinkTx — or when the caps change nothing at all.
+// Driven by L2 SET_POWER_LEVEL on the source direction.
+UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_mw, uint16_t max_current_ma);
 
 // PRL hands every deduplicated SOP message here. PE inspects msg_type and
 // advances the state machine. Non-SOP messages are dropped.

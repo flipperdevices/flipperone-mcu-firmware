@@ -911,6 +911,18 @@ reset / disconnect — average обнуляется.
 Policy conflict (PPM не может поддержать запрошенный уровень) → ошибка
 `PPM Policy Conflict`.
 
+**Реализация.** Sink: `Operating Current` → новый Request того же PDO
+(0 = максимум PDO), `ucsi_ppm_pe_request_renegotiate`. Source: `USB PD Max
+Power` выкидывает Fixed PDO выше лимита, `Operating Current` подрезает ток
+остальных; список из `config.source_caps` с этими ограничениями уходит в
+Source_Capabilities из `PE_SRC_Ready` как наша AMS (см.
+[`pe-sm.md`](pe-sm.md) §2.2.2). Если под лимит не попадает даже 5 V PDO —
+`PPM Policy Conflict`, ограничение не меняется; если список не изменился —
+завершение без переговоров. `USB Type-C Current` читаем, но не применяем:
+при PD-контракте Rp несёт SinkTx-сигнал, а не лимит тока. `Output Voltage`
+не используется (AVS/PPS нет). Negotiated Power Level Change notification
+ни одна роль пока не поднимает (см. [`todo.md`](todo.md)).
+
 #### CONTROL
 
 | Offset | Field             | Size | Описание                                                                                                                                                             |

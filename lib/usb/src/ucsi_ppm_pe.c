@@ -152,10 +152,12 @@ typedef enum {
     PeDeferredAmsPrSwapToSource,
     PeDeferredAmsPrSwapToSink,
     PeDeferredAmsRequestRetry, // the Request a Wait put off, see pe_snk_retry_request
+    PeDeferredAmsSrcCaps, // a re-advertisement after SET_POWER_LEVEL, see pe_src_readvertise
 } PeDeferredAms;
 
 static bool pe_ams_start_allowed(const UcsiPpm* ppm);
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp);
+static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm);
 
 // --- helpers ---------------------------------------------------------------
 
@@ -202,6 +204,7 @@ static const char* pe_state_str(int state) {
     case UcsiPpmPeSrcSendCapabilities: return "SrcSendCaps";
     case UcsiPpmPeSrcTransitionSupply: return "SrcTransitionSupply";
     case UcsiPpmPeSrcReady: return "SrcReady";
+    case UcsiPpmPeSrcReadvertise: return "SrcReadvertise";
     case UcsiPpmPePendingHardResetSent: return "PendingHardResetSent";
     case UcsiPpmPeWaitForSoftResetAccept: return "WaitForSoftResetAccept";
     case UcsiPpmPeWaitForDrSwapResponse: return "WaitForDrSwapResponse";
@@ -345,10 +348,41 @@ static bool pe_send_control(UcsiPpm* ppm, uint8_t msg_type) {
     return ucsi_ppm_prl_send_message(ppm, &msg) == UcsiPpmStatusOk;
 }
 
+// The Source_Capabilities we advertise: config.source_caps under the
+// SET_POWER_LEVEL caps. The current cap trims a Fixed PDO, the power cap
+// drops one that is still over it after the trim. Returns false when the
+// first PDO — the 5 V supply PD R3.2 §6.4.1.2 requires — would be dropped;
+// the caller decides what to do with a cap that leaves nothing to offer.
+static bool pe_src_advertised_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
+    const UcsiPpmPdoList* list = &ppm->config.source_caps;
+    out->count = 0u;
+    for(uint8_t i = 0; i < list->count; ++i) {
+        uint32_t pdo = list->pdos[i];
+        if(pdo_is_fixed(pdo)) {
+            if(ppm->pe_src_max_current_ma && pdo_fixed_current_ma(pdo) > ppm->pe_src_max_current_ma) {
+                pdo &= ~(uint32_t)PDO_FIXED_CURRENT_MASK;
+                pdo |= (uint32_t)(ppm->pe_src_max_current_ma / PDO_FIXED_CURRENT_UNIT_MA) & PDO_FIXED_CURRENT_MASK;
+            }
+            const uint32_t mw = ((uint32_t)pdo_fixed_voltage_mv(pdo) * pdo_fixed_current_ma(pdo)) / 1000u;
+            if(ppm->pe_src_max_power_mw && mw > ppm->pe_src_max_power_mw) {
+                if(i == 0u) {
+                    return false;
+                }
+                continue;
+            }
+        }
+        out->pdos[out->count++] = pdo;
+    }
+    return out->count != 0u;
+}
+
 // Sends Source_Capabilities advertising config.source_caps PDOs.
 static bool pe_src_send_caps(UcsiPpm* ppm) {
-    const UcsiPpmPdoList* list = &ppm->config.source_caps;
-    if(list->count == 0u) return false;
+    UcsiPpmPdoList caps;
+    if(!pe_src_advertised_caps(ppm, &caps)) {
+        return false;
+    }
+    const UcsiPpmPdoList* list = &caps;
 
     UcsiPpmPhyPdMsg msg = {
         .sop_type = UcsiPpmPhySopTypeSop,
@@ -738,15 +772,23 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 
     const uint32_t rdo = msg->objects[0];
     const uint8_t obj_pos = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
-    if(obj_pos == 0u || obj_pos > ppm->config.source_caps.count) {
-        UCSI_LOG_W(ppm, "request for pdo%u, we advertise %u: reject", (unsigned)obj_pos, (unsigned)ppm->config.source_caps.count);
+    UcsiPpmPdoList caps;
+    (void)pe_src_advertised_caps(ppm, &caps);
+    if(obj_pos == 0u || obj_pos > caps.count) {
+        UCSI_LOG_W(ppm, "request for pdo%u, we advertise %u: reject", (unsigned)obj_pos, (unsigned)caps.count);
         if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
             pe_to_error(ppm);
+            return;
+        }
+        // A re-advertisement the Sink answered badly: PD R3.2 §8.3.3.2.4
+        // keeps the Explicit Contract, so back to Ready on the old terms.
+        if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
+            pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
         }
         return;
     }
 
-    const uint32_t pdo = ppm->config.source_caps.pdos[obj_pos - 1u];
+    const uint32_t pdo = caps.pdos[obj_pos - 1u];
     if(!pdo_is_fixed(pdo)) {
         // We only advertise Fixed PDOs in v1; anything else is a bug.
         (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
@@ -946,7 +988,8 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // Request arriving at the source side: the first one in SrcSendCapabilities,
     // a renegotiation in SrcReady. In between (supply in transition, a swap
     // under way) the Sink has no business sending one.
-    if((ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities || ppm->pe_state == (int)UcsiPpmPeSrcReady) && type == PD_MSG_TYPE_REQUEST_DATA) {
+    if((ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities || ppm->pe_state == (int)UcsiPpmPeSrcReady || ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) &&
+       type == PD_MSG_TYPE_REQUEST_DATA) {
         pe_src_handle_request(ppm, msg);
         return;
     }
@@ -1288,6 +1331,8 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_negotiated_voltage_mv = 0u;
     ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_caps_counter = 0u;
+    ppm->pe_src_max_power_mw = 0u;
+    ppm->pe_src_max_current_ma = 0u;
     ppm->pe_current_rdo = 0u;
     ppm->pe_contract_pdo_index = 0u;
     ppm->pe_contract_rdo = 0u;
@@ -1451,7 +1496,8 @@ bool ucsi_ppm_pe_src_ams_in_progress(const UcsiPpm* ppm) {
     // The AMSs we initiate as a Source. Alert will belong here too once it
     // exists.
     return ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap;
+           ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
+           ppm->pe_state == (int)UcsiPpmPeSrcReadvertise;
 }
 
 // True when the first Message of an AMS of ours may go on the wire right now.
@@ -1552,6 +1598,9 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsRequestRetry:
         status = pe_snk_retry_request(ppm);
         break;
+    case PeDeferredAmsSrcCaps:
+        status = pe_src_readvertise(ppm);
+        break;
     case PeDeferredAmsNone:
         break;
     }
@@ -1645,6 +1694,52 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
+// Re-sends Source_Capabilities from PE_SRC_Ready: PE_SRC_Send_Capabilities
+// with an Explicit Contract behind it, which is a different animal from the
+// one at attach. The Sink owes a Request within tSenderResponse and a miss
+// — or a frame the partner never acknowledges — is a Hard Reset (PD R3.2
+// §8.3.3.2.3), not another advertisement; the old contract is what is lost.
+static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
+    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) return UcsiPpmStatusInvalidArg;
+    if(!pe_ams_start_allowed(ppm)) {
+        return pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
+    }
+    if(!pe_src_send_caps(ppm)) {
+        return UcsiPpmStatusHalError;
+    }
+    pe_set_state(ppm, (int)UcsiPpmPeSrcReadvertise);
+    pe_arm_timer(ppm);
+    ucsi_ppm_prl_flush_tx(ppm);
+    return UcsiPpmStatusOk;
+}
+
+UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_mw, uint16_t max_current_ma) {
+    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) return UcsiPpmStatusInvalidArg;
+
+    UcsiPpmPdoList before;
+    (void)pe_src_advertised_caps(ppm, &before);
+    const uint32_t old_power_mw = ppm->pe_src_max_power_mw;
+    const uint16_t old_current_ma = ppm->pe_src_max_current_ma;
+    ppm->pe_src_max_power_mw = max_power_mw;
+    ppm->pe_src_max_current_ma = max_current_ma;
+
+    UcsiPpmPdoList after;
+    if(!pe_src_advertised_caps(ppm, &after)) {
+        UCSI_LOG_W(ppm, "power level %lu mW / %u mA leaves no 5 V pdo, refused", (unsigned long)max_power_mw, (unsigned)max_current_ma);
+        ppm->pe_src_max_power_mw = old_power_mw;
+        ppm->pe_src_max_current_ma = old_current_ma;
+        return UcsiPpmStatusInvalidConfig;
+    }
+    if(after.count == before.count && memcmp(after.pdos, before.pdos, sizeof(uint32_t) * after.count) == 0) {
+        // The contract was negotiated on exactly this list already; the
+        // UCSI command renegotiates only when there is something to change.
+        UCSI_LOG_I(ppm, "power level %lu mW / %u mA changes nothing advertised", (unsigned long)max_power_mw, (unsigned)max_current_ma);
+        return UcsiPpmStatusOk;
+    }
+    UCSI_LOG_I(ppm, "power level %lu mW / %u mA: %u of %u pdos stay, re-advertising", (unsigned long)max_power_mw, (unsigned)max_current_ma, (unsigned)after.count, (unsigned)ppm->config.source_caps.count);
+    return pe_src_readvertise(ppm);
+}
+
 // True while a PR_Swap is mid-flight — used by TC to suppress the AttachedSnk
 // "VBUS dropped → detach" path, since during PR_Swap VBUS is deliberately
 // taken down as part of the protocol, by the partner or by us.
@@ -1688,6 +1783,7 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeWaitForDrSwapResponse:
         case(int)UcsiPpmPePrSwapSnkSendSwap:
         case(int)UcsiPpmPePrSwapSrcSendSwap:
+        case(int)UcsiPpmPeSrcReadvertise:
             pe_arm_timer(ppm);
             break;
         default:
@@ -1720,6 +1816,11 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeWaitForSoftResetAccept:
             pe_request_hard_reset(ppm);
             break;
+        case(int)UcsiPpmPeSrcReadvertise:
+            // The same Protocol Error, with an Explicit Contract this time:
+            // PD R3.2 §8.3.3.2.3 makes it a Hard Reset.
+            pe_request_hard_reset(ppm);
+            break;
         default:
             // Idle / WaitForCapabilities / PendingHardResetSent / Error —
             // either nothing was in flight, or recovery is already running.
@@ -1746,6 +1847,7 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm) {
     // tTypeCSendSourceCap: spacing between advertisements, so from the one
     // that actually went out.
     case(int)UcsiPpmPeSrcSendCapabilities:
+    case(int)UcsiPpmPeSrcReadvertise:
         pe_arm_timer(ppm);
         break;
     default:
@@ -1869,6 +1971,13 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPePrSwapSrcSendSwap:
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
         break;
+    case(int)UcsiPpmPeSrcReadvertise:
+        // No Request to our re-advertisement within tSenderResponse: PD R3.2
+        // §8.3.3.2.3, PE_SRC_Hard_Reset.
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) {
+            pe_request_hard_reset(ppm);
+        }
+        break;
     case(int)UcsiPpmPePrSwapSrcTransitionToOff: {
         // PE_PRS_SRC_SNK_Transition_to_off: poll VBUS until it has drained to
         // vSafe0V, then assert Rd. The comparator reads VBUS through the
@@ -1991,6 +2100,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return next < give_up ? next : give_up;
     }
     case(int)UcsiPpmPePrSwapSrcSendSwap:
+    case(int)UcsiPpmPeSrcReadvertise:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
     case(int)UcsiPpmPePrSwapSrcTransitionToOff: {
         // Polling VBUS over I2C, never sleeping past the tSafe0V give-up.

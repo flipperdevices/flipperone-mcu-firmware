@@ -34,9 +34,10 @@
 
 ## 2. Policy Engine 🟡
 
-- [ ] **Source-side SET_POWER_LEVEL** — сейчас отвергается с Invalid Params
-      («PE-5»). Нужна переотправка Source_Capabilities из SrcReady; это наша
-      source-AMS — через гейт и `src_ams_in_progress`.
+- [ ] 🟢 **Negotiated Power Level Change notification** не поднимается ни
+      одной ролью: после SET_POWER_LEVEL (sink или source) и после Request
+      партнёра с другим уровнем OPM узнаёт о новом RDO только из
+      GET_CONNECTOR_STATUS. Linux ucsi на это уведомление не подписан.
 - [ ] 🟢 **Back-off Hard Reset после сброса порта источником.** Если detach
       случился в SnkWaitForCaps без единого кадра от источника, на следующих
       аттачах в окне ~10 с не слать Hard Reset по SinkWaitCapTimer, а сразу

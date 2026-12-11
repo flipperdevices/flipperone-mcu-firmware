@@ -334,6 +334,12 @@ struct UcsiPpm {
     // for partner's Request. Bounded by nCapsCount (PD R3.0 §7.10.4) — exceeding
     // it means partner is Type-C only / non-PD-capable.
     uint8_t pe_caps_counter;
+    // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none. Every
+    // Source_Capabilities we send and every Request we judge goes through
+    // pe_src_advertised_caps, which applies them. Cleared with the rest of
+    // the PE state on detach and reset, kept across a Hard Reset.
+    uint32_t pe_src_max_power_mw;
+    uint16_t pe_src_max_current_ma;
     // Current PD RDO held by the explicit contract — sink side stores the
     // RDO we sent; source side stores partner's RDO. Surfaced through
     // GET_CONNECTOR_STATUS (commands.md §2.17 bits 32..63).

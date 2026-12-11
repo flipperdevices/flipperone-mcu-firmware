@@ -92,8 +92,13 @@
 #define WIDTH_GET_PDOS_SOURCE        1u
 
 // SET_POWER_LEVEL parameters (commands.md §2.19).
-#define BIT_SET_POWER_LEVEL_SRC_OR_SINK    23u
-#define BIT_SET_POWER_LEVEL_OP_CURRENT     36u
+#define BIT_SET_POWER_LEVEL_SRC_OR_SINK     23u
+#define BIT_SET_POWER_LEVEL_MAX_POWER       24u
+#define WIDTH_SET_POWER_LEVEL_MAX_POWER     8u
+#define BIT_SET_POWER_LEVEL_TYPEC_CURRENT   32u
+#define WIDTH_SET_POWER_LEVEL_TYPEC_CURRENT 3u
+#define BIT_SET_POWER_LEVEL_LSB_CONTROL     35u
+#define BIT_SET_POWER_LEVEL_OP_CURRENT      36u
 #define WIDTH_SET_POWER_LEVEL_OP_CURRENT   7u
 #define SET_POWER_LEVEL_OP_CURRENT_STEP_MA 50u
 
@@ -548,18 +553,34 @@ static void write_field(uint8_t* buf, uint32_t bit_offset, uint32_t width, uint6
 #define CONNSTAT_OFF_SINK_PATH_STATUS 87u
 
 static uint32_t handle_set_power_level(UcsiPpm* ppm) {
-    // commands.md §2.19. v1 supports sink-direction renegotiation only;
-    // source-direction limits and AVS/PPS fields are accepted but no-op'd
-    // beyond validation (Type-C current adjustment will land with PE-5).
+    // commands.md §2.19. As a Sink the Operating Current is what we Request;
+    // as a Source USB PD Max Power and Operating Current cap what we
+    // advertise. USB Type-C Current is read but not applied: with a PD
+    // contract in place Rp carries the SinkTx signal, not a current limit.
+    // Output Voltage is for AVS/PPS, which we do not offer.
     const bool is_source = control_get_field(ppm, BIT_SET_POWER_LEVEL_SRC_OR_SINK, 1u) != 0u;
     const uint8_t op_units = (uint8_t)control_get_field(ppm, BIT_SET_POWER_LEVEL_OP_CURRENT, WIDTH_SET_POWER_LEVEL_OP_CURRENT);
     const uint16_t op_current_ma = (uint16_t)(op_units * SET_POWER_LEVEL_OP_CURRENT_STEP_MA);
 
     if(is_source) {
-        // Source-side power-level adjustment lives in PE-5 alongside re-
-        // advertising Source_Capabilities. For now reject so OPM knows it
-        // didn't land — better than silently completing a no-op.
-        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+        const uint32_t power_units = control_get_field(ppm, BIT_SET_POWER_LEVEL_MAX_POWER, WIDTH_SET_POWER_LEVEL_MAX_POWER);
+        const bool lsb_1w = control_get_field(ppm, BIT_SET_POWER_LEVEL_LSB_CONTROL, 1u) != 0u;
+        const uint32_t max_power_mw = power_units * (lsb_1w ? 1000u : 500u);
+        const uint32_t typec_current = control_get_field(ppm, BIT_SET_POWER_LEVEL_TYPEC_CURRENT, WIDTH_SET_POWER_LEVEL_TYPEC_CURRENT);
+        if(typec_current != 0u) {
+            UCSI_LOG_I(ppm, "set_power_level: type-c current %lu not applied, rp is the sink tx signal", (unsigned long)typec_current);
+        }
+        switch(ucsi_ppm_pe_src_set_power_level(ppm, max_power_mw, op_current_ma)) {
+        case UcsiPpmStatusOk:
+            return UCSI_PPM_CCI_COMMAND_COMPLETED;
+        case UcsiPpmStatusInvalidArg:
+            // No source contract to renegotiate.
+            return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+        case UcsiPpmStatusInvalidConfig:
+            return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+        default:
+            return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
+        }
     }
     if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
         // No active sink contract to renegotiate.
