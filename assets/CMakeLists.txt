@@ -1,7 +1,7 @@
 project("assets")
 
 set(PYTHON_DIR    "${CMAKE_CURRENT_SOURCE_DIR}/python")
-set(NANOPB_GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/../lib/nanopb/generator/nanopb_generator.py")
+set(NANOPB_GENERATOR "${CMAKE_SOURCE_DIR}/lib/nanopb/generator/nanopb_generator.py")
 set(NANOPB_PROTO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/proto")
 set(NANOPB_OUTPUT_DIR "${CMAKE_BINARY_DIR}/generated/proto")
 # Parallel generators must not share nanopb_pb2.py: each builds its own here
@@ -113,9 +113,7 @@ target_include_directories(assets PUBLIC
     ${CMAKE_CURRENT_BINARY_DIR}
     ${NANOPB_OUTPUT_DIR}
 )
-# The parent as a clean path: GCC on Windows drops a '..' from the debug info, elsewhere it keeps it
-cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH _assets_repo)
 target_include_directories(assets PRIVATE
-    ${_assets_repo}/applications/services
-    ${_assets_repo}/lib/nanopb
+    ${CMAKE_SOURCE_DIR}/applications/services
+    ${CMAKE_SOURCE_DIR}/lib/nanopb
 )

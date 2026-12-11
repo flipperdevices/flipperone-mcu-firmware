@@ -19,7 +19,7 @@ _fo_bootstrap() {
     local script="$1" repo pin tag repository platform line name sha256 home dir
     local partial download url actual progress
 
-    repo="$(CDPATH= cd -- "$(dirname -- "$script")/../.." >/dev/null && pwd -P)" || return 1
+    repo="$(CDPATH='' cd -- "$(dirname -- "$script")/../.." >/dev/null && pwd -P)" || return 1
     pin="$repo/toolchain.json"
     if [ ! -f "$pin" ]; then
         echo "fbtenv.sh: $pin not found" >&2

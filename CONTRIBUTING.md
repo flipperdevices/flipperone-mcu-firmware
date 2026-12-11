@@ -59,6 +59,7 @@ The rules below cover first-party C sources and headers; generated and vendored 
 - Comments are `//`, and `/* ... */` inside a multi-line macro. The one exception is Doxygen in public headers; `.c` files and `_i.h` headers use no `/** ... */`. What a comment may say is check 2 of the [pull request](#pull-request) steps.
 - A public header is any header whose name does not end in `_i.h`. A public header the change adds or touches opens with a short `@file` block saying what the module is, even if the change is elsewhere in the header. Comments on functions, types and macros are `/** ... */` with no `@brief`: the first line is the summary. Fields and enum values get a one-line `/**< ... */`. Keep one style per enum or struct: if one member needs more than one line, every comment in it goes above its member as `/** ... */`. Members that need no comment get none. `@param[in]`/`@param[out]` (always with the direction) and `@return` only where they add to the signature. A declaration whose name and signature say it all gets no comment.
 - Always braces: every `if`, `else`, `for`, `while` and `do` body is in `{}`, even a single statement. `else if` chains are fine.
+- No `..` in an include or an include directory: `#include <module/header.h>` from an include root, not `#include "../header.h"`. GCC on Windows records such paths normalized in the debug info, and the ELF then differs from other hosts' builds.
 
 ## Commit your update
 

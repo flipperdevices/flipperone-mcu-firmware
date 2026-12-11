@@ -43,8 +43,11 @@ jobs:
       - name: Output hashes
         run: |
           cd "build/$PRESET"
-          cmake -E sha256sum flipperone-mcu-firmware.bin flipperone-mcu-firmware.uf2 flipperone-mcu-firmware.elf \
-            recovery.uf2 partition_table.uf2 | tee -a "$GITHUB_STEP_SUMMARY"
+          hashes=$(cmake -E sha256sum flipperone-mcu-firmware.bin flipperone-mcu-firmware.uf2 \
+            flipperone-mcu-firmware.elf recovery.uf2 partition_table.uf2)
+          echo "$hashes"
+          fence='```'
+          printf '%s\n%s\n%s\n' "$fence" "$hashes" "$fence" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
