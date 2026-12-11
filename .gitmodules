@@ -3,7 +3,8 @@
 	url = https://github.com/raspberrypi/FreeRTOS-Kernel.git
 [submodule "lib/pico-kvstore"]
 	path = lib/pico-kvstore
-	url = https://github.com/oyama/pico-kvstore.git
+	url = https://github.com/flipperdevices/pico-kvstore.git
+	branch = logkvs-bank-fixes
 [submodule "lib/rtt/segger_rtt"]
 	path = lib/rtt/segger_rtt
 	url = https://github.com/SEGGERMicro/RTT.git

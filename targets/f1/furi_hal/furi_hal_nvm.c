@@ -35,11 +35,15 @@ void furi_hal_nvm_init(void) {
 
     if(!kvs) {
         // ToDo: add notice that NVM is scribbled
-        FURI_LOG_E(TAG, "Failed to initialize Key-Value Store");
+        FURI_LOG_E(TAG, "Failed to initialize Key-Value Store, wiping NVM");
         furi_hal_nvm_wipe();
-    } else {
-        kvs_assign(kvs);
+        // Every NVM call needs a store: start an empty one
+        kvs = kvs_logkvs_create(storage_bd);
+        if(!kvs) {
+            furi_crash("NVM: no Key-Value Store on the wiped storage");
+        }
     }
+    kvs_assign(kvs);
 }
 
 void furi_hal_nvm_deinit(void) {
