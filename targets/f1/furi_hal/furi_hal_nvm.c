@@ -101,11 +101,6 @@ int kvs_set_safe(const char* key, const void* value, size_t size) {
     }
     if(rc != KVSTORE_SUCCESS || stored_size != size || memcmp(stored, value, size) != 0) {
         rc = kvs_set(key, value, size);
-        if(rc == KVSTORE_ERROR_INVALID_DATA_DETECTED) {
-            // After a power loss mid-write the log ends in torn bytes: the first write over them
-            // fails its check, and the store compacts. The retry lands in erased flash.
-            rc = kvs_set(key, value, size);
-        }
     }
     FURI_CRITICAL_EXIT();
     return rc;
