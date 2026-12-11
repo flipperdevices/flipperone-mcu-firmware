@@ -45,3 +45,11 @@ jobs:
           cd "build/$PRESET"
           cmake -E sha256sum flipperone-mcu-firmware.bin flipperone-mcu-firmware.uf2 flipperone-mcu-firmware.elf \
             recovery.uf2 partition_table.uf2 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-${{ matrix.os }}-${{ inputs.preset }}
+          path: |
+            build/${{ inputs.preset }}/flipperone-mcu-firmware.*
+            build/${{ inputs.preset }}/recovery.uf2
+            build/${{ inputs.preset }}/partition_table.uf2
