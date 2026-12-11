@@ -4,8 +4,8 @@
 #include <m-array.h>
 #include "cli_shell_i.h"
 #include "cli_shell_line.h"
-#include "../cli_registry.h"
-#include "../cli_registry_i.h"
+#include <cli/cli_registry.h>
+#include <cli/cli_registry_i.h>
 
 #ifdef __cplusplus
 extern "C" {

@@ -2,7 +2,7 @@
 
 #include <furi.h>
 #include <containers/pipe.h>
-#include "../cli_registry.h"
+#include <cli/cli_registry.h>
 
 #ifdef __cplusplus
 extern "C" {

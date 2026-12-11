@@ -91,6 +91,10 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/toolchain_find.cmake")
 include("lib/sdk/pico_sdk_import.cmake")
 
 project(flipperone-mcu-firmware C CXX ASM)
+# Object names reach the ELF through the assembler sources; Windows hosts default to .obj
+foreach(_fw_lang C CXX ASM)
+    set(CMAKE_${_fw_lang}_OUTPUT_EXTENSION .o)
+endforeach()
 
 # Reproducible paths in __FILE__ and the debug info. GCC checks the maps in reverse,
 # so the build directory goes last: it usually sits inside the source tree.

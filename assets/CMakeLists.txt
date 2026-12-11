@@ -113,7 +113,9 @@ target_include_directories(assets PUBLIC
     ${CMAKE_CURRENT_BINARY_DIR}
     ${NANOPB_OUTPUT_DIR}
 )
+# The parent as a clean path: GCC on Windows drops a '..' from the debug info, elsewhere it keeps it
+cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH _assets_repo)
 target_include_directories(assets PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../applications/services
-    ${CMAKE_CURRENT_SOURCE_DIR}/../lib/nanopb
+    ${_assets_repo}/applications/services
+    ${_assets_repo}/lib/nanopb
 )

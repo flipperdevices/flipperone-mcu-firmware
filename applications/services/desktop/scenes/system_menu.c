@@ -1,5 +1,5 @@
-#include "../desktop_i.h"
-#include "../scene.h"
+#include <desktop/desktop_i.h>
+#include <desktop/scene.h>
 #include <gui/modules/menu.h>
 #include <gui/modules/confirm.h>
 #include <host/host.h>
