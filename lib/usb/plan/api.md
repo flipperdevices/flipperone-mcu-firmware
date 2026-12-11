@@ -402,6 +402,11 @@ typedef struct {
     UcsiPpmPdoList source_caps;  // count >= 1; PDO[0] обязан быть Fixed 5V
     UcsiPpmPdoList sink_caps;    // count >= 1; PDO[0] обязан быть Fixed 5V
 
+    // ---- Идентичность продукта (SCEDB байты 0..9, позже Product VDO) ----
+    // vid/pid обязаны быть ненулевыми; xid = 0 без сертификации USB-IF;
+    // fw_version/hw_version — vendor defined 8 бит.
+    UcsiPpmProductIdentity identity;
+
     // ---- GET_CAPABILITY.bmAttributes (commands.md §2.6, Table 6-14) -
     bool supports_disabled_state;      // bit 0
     bool supports_battery_charging;    // bit 1 — для v1 false (pd-scope.md)

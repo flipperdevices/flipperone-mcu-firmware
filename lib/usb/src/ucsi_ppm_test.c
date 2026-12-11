@@ -348,6 +348,11 @@ static void make_valid_config(UcsiPpmConfig* c) {
     c->sink_caps.count = 1;
     c->power_source_other = true;
     c->supports_usb_pd = true;
+    c->identity.vid = 0x37C1u;
+    c->identity.pid = 0xF101u;
+    c->identity.xid = 0x11223344u;
+    c->identity.fw_version = 0x05u;
+    c->identity.hw_version = 0x0Au;
 }
 
 // --- alloc / free ----------------------------------------------------------
@@ -427,6 +432,22 @@ static bool test_init_validates_callbacks(void) {
 
     make_valid_config(&cfg);
     cfg.has_alt_power = NULL;
+    TEST_ASSERT(ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusInvalidConfig);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_init_refuses_an_empty_identity(void) {
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+
+    make_valid_config(&cfg);
+    cfg.identity.vid = 0u;
+    TEST_ASSERT(ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusInvalidConfig);
+
+    make_valid_config(&cfg);
+    cfg.identity.pid = 0u;
     TEST_ASSERT(ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusInvalidConfig);
 
     ucsi_ppm_free(ppm);
@@ -4019,9 +4040,14 @@ static bool test_pe_get_source_cap_extended_answered(void) {
     // while we negotiate 3.0.
     TEST_ASSERT(size == 24u);
 
-    // Bytes 0..3: VID then PID, little-endian.
-    TEST_ASSERT((uint16_t)(scedb[0] | (scedb[1] << 8)) == 0x37C1u);
-    TEST_ASSERT((uint16_t)(scedb[2] | (scedb[3] << 8)) == 0xF101u);
+    // Bytes 0..9: the configured identity, VID, PID, XID little-endian, then
+    // the firmware and hardware versions.
+    TEST_ASSERT((uint16_t)(scedb[0] | (scedb[1] << 8)) == ppm->config.identity.vid);
+    TEST_ASSERT((uint16_t)(scedb[2] | (scedb[3] << 8)) == ppm->config.identity.pid);
+    const uint32_t xid = (uint32_t)scedb[4] | ((uint32_t)scedb[5] << 8) | ((uint32_t)scedb[6] << 16) | ((uint32_t)scedb[7] << 24);
+    TEST_ASSERT(xid == ppm->config.identity.xid);
+    TEST_ASSERT(scedb[8] == ppm->config.identity.fw_version);
+    TEST_ASSERT(scedb[9] == ppm->config.identity.hw_version);
     // Byte 21 Source Inputs: internal battery, nothing external behind it.
     TEST_ASSERT(scedb[21] == 0x04u);
     // Byte 22: one fixed battery, no hot-swap slots.
@@ -8551,6 +8577,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_init_null_args),
     TEST_ENTRY(test_init_double),
     TEST_ENTRY(test_init_validates_callbacks),
+    TEST_ENTRY(test_init_refuses_an_empty_identity),
     TEST_ENTRY(test_init_validates_i2c_addr),
     TEST_ENTRY(test_init_validates_pdo),
     TEST_ENTRY(test_init_validates_power_source),

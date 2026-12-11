@@ -170,6 +170,9 @@ typedef struct {
     UcsiPpmRpCurrent source_rp_current;
     UcsiPpmPdoList source_caps; /**< First PDO must be Fixed 5 V. */
     UcsiPpmPdoList sink_caps; /**< First PDO must be Fixed 5 V. */
+    /** Required: VID and PID of the product, what the PD identity says we
+     * are. The default config leaves them 0 and the core refuses that. */
+    UcsiPpmProductIdentity identity;
 
     /* --- UCSI GET_CAPABILITY feature flags --- */
     bool supports_disabled_state;

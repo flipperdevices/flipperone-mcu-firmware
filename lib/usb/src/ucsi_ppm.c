@@ -80,6 +80,11 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     if(!pdo_is_fixed_5v(c->source_caps.pdos[0])) return false;
     if(!pdo_is_fixed_5v(c->sink_caps.pdos[0])) return false;
 
+    // A Source_Capabilities_Extended with VID 0 names nobody.
+    if(c->identity.vid == 0u || c->identity.pid == 0u) {
+        return false;
+    }
+
     // Disabled CC mode requires the device to advertise Disabled State Support.
     if(c->initial_cc_operation_mode == UcsiPpmCcModeDisabled && !c->supports_disabled_state) {
         return false;

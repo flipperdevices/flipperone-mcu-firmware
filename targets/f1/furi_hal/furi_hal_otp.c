@@ -1,6 +1,7 @@
 #include <furi.h>
 #include <furi_hal_otp.h>
 #include <furi_hal_otp_keys.h>
+#include <furi_hal_usb.h>
 #include <pico/bootrom.h>
 #include <hardware/structs/otp.h>
 #include <hardware/regs/otp_data.h>
@@ -28,7 +29,7 @@ static FuriMutex* furi_hal_otp_mutex;
 #define STR_LEN(str)  (sizeof("" str) - 1)
 #define STR_ROWS(str) (sizeof("" str) / 2)
 
-#define OTP_USB_VID          0x37C1
+#define OTP_USB_VID          FURI_HAL_USB_VID
 #define OTP_USB_PID          0xF102
 #define OTP_USB_BCD          0x0100
 #define OTP_USB_LANG_ID      0x0409

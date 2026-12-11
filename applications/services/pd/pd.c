@@ -15,6 +15,8 @@
 #include <furi.h>
 #include <api_lock.h>
 #include <furi_hal_resources.h>
+#include <furi_hal_usb.h>
+#include <furi_hal_version.h>
 #include <power/power.h>
 #include <i2c_intercom/i2c_registers.h>
 
@@ -425,6 +427,17 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 3000, true, false, false, true, true);
     config->sink_caps.pdos[3] = ucsi_ppm_pdo_fixed_sink(15000, 3000, true, false, false, true, true);
     config->sink_caps.count = 4;
+
+    // The PD identity names the same product as the USB device descriptor.
+    // XID stays 0: it is USB-IF assigned with a certification we do not
+    // have. The versions are vendor defined 8-bit fields: the board revision
+    // from OTP (0 when the OTP is blank), and a firmware number we have not
+    // started counting yet.
+    config->identity.vid = FURI_HAL_USB_VID;
+    config->identity.pid = FURI_HAL_USB_PID;
+    config->identity.xid = 0;
+    config->identity.fw_version = 1;
+    config->identity.hw_version = (uint8_t)furi_hal_version_get_hw_version();
 
     config->supports_usb_pd = true;
     config->power_source_vbus = true;

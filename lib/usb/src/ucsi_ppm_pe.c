@@ -466,21 +466,10 @@ static bool pe_send_extended(UcsiPpm* ppm, uint8_t ext_type, const uint8_t* data
 
 // --- Source_Capabilities_Extended (PD R3.2 §6.5.2, Table 6.50) -------------
 //
-// Identity. These belong in UcsiPpmConfig rather than here — product identity
-// is the platform's, not the protocol layer's — and they will have to move once
-// SKEDB lands, because it carries the same three fields. Duplicated for now.
-//
-// The product PID, matching lib/tusb/usb_descriptors.c. Not the 0xF102 in
-// furi_hal_otp.c: that is the bootloader, a separate device with no PD stack at
-// all, so the two never describe the same thing at the same time.
-#define SCEDB_VID 0x37C1u // 16 bit. USB-IF assigned Vendor ID.
-#define SCEDB_PID 0xF101u // 16 bit. Vendor assigned Product ID.
-// 32 bit, USB-IF assigned per product, and Shall match the XID in the CertStat
-// VDO. Left zero because we have no assigned value and no CertStat VDO to
-// contradict — an invented XID would claim someone else's certification.
-#define SCEDB_XID 0x00000000u
-#define SCEDB_FW_VERSION 0x01u // 8 bit, vendor defined, no range constraint.
-#define SCEDB_HW_VERSION 0x01u // 8 bit, vendor defined, no range constraint.
+// Bytes 0..9 — VID, PID, XID, FW and HW version — come from config.identity:
+// product identity is the platform's, not the protocol layer's. The rest
+// describes what any product built on this stack is: a bus-powered handheld
+// sourcing from its own cell.
 
 // Byte 10, Voltage Regulation. Bits 1:0 load step (00b = 150 mA/us default,
 // 01b = 500 mA/us), bit 2 IoC (0b = 25% default, 1b = 90%), bits 7:3 reserved.
@@ -541,16 +530,17 @@ static uint8_t scedb_spr_pdp_watts(const UcsiPpm* ppm) {
 static bool pe_send_source_caps_extended(UcsiPpm* ppm) {
     uint8_t b[SCEDB_LEN_R31] = {0};
     const uint16_t len = SCEDB_LEN_R30;
-    b[0] = (uint8_t)(SCEDB_VID & 0xFFu);
-    b[1] = (uint8_t)(SCEDB_VID >> 8);
-    b[2] = (uint8_t)(SCEDB_PID & 0xFFu);
-    b[3] = (uint8_t)(SCEDB_PID >> 8);
-    b[4] = (uint8_t)(SCEDB_XID & 0xFFu);
-    b[5] = (uint8_t)((SCEDB_XID >> 8) & 0xFFu);
-    b[6] = (uint8_t)((SCEDB_XID >> 16) & 0xFFu);
-    b[7] = (uint8_t)((SCEDB_XID >> 24) & 0xFFu);
-    b[8] = SCEDB_FW_VERSION;
-    b[9] = SCEDB_HW_VERSION;
+    const UcsiPpmProductIdentity* id = &ppm->config.identity;
+    b[0] = (uint8_t)(id->vid & 0xFFu);
+    b[1] = (uint8_t)(id->vid >> 8);
+    b[2] = (uint8_t)(id->pid & 0xFFu);
+    b[3] = (uint8_t)(id->pid >> 8);
+    b[4] = (uint8_t)(id->xid & 0xFFu);
+    b[5] = (uint8_t)((id->xid >> 8) & 0xFFu);
+    b[6] = (uint8_t)((id->xid >> 16) & 0xFFu);
+    b[7] = (uint8_t)((id->xid >> 24) & 0xFFu);
+    b[8] = id->fw_version;
+    b[9] = id->hw_version;
     b[10] = SCEDB_VOLTAGE_REGULATION;
     b[11] = SCEDB_HOLDUP_TIME;
     b[12] = SCEDB_COMPLIANCE;

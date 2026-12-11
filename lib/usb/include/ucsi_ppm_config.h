@@ -53,6 +53,17 @@ typedef enum {
     UcsiPpmRpCurrent3A,
 } UcsiPpmRpCurrent;
 
+// Who we are on the wire. Sent in Source_Capabilities_Extended (PD R3.2 Table
+// 6.50 bytes 0..9) and, once Discover_Identity is answered, in the Product
+// VDO — the two must agree, which is why both read from here.
+typedef struct {
+    uint16_t vid; // USB-IF assigned Vendor ID; init refuses 0
+    uint16_t pid; // vendor assigned Product ID; init refuses 0
+    uint32_t xid; // USB-IF assigned per product, 0 without a certification
+    uint8_t fw_version; // vendor defined
+    uint8_t hw_version; // vendor defined
+} UcsiPpmProductIdentity;
+
 typedef struct {
     void* hal_ctx;
 
@@ -79,6 +90,8 @@ typedef struct {
 
     UcsiPpmPdoList source_caps;
     UcsiPpmPdoList sink_caps;
+
+    UcsiPpmProductIdentity identity;
 
     bool supports_disabled_state;
     bool supports_battery_charging;

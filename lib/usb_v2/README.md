@@ -68,6 +68,12 @@ void example(void) {
     config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true);
     config.source_caps.count = 2;
 
+    // Who the PD identity says we are; the same VID/PID as the USB device.
+    config.identity.vid = FURI_HAL_USB_VID;
+    config.identity.pid = FURI_HAL_USB_PID;
+    config.identity.hw_version = (uint8_t)furi_hal_version_get_hw_version();
+    config.identity.fw_version = 1;
+
     UsbPd* pd = usb_pd_alloc(&config); // spawns the thread, brings up FUSB302
     furi_check(pd);
 }
