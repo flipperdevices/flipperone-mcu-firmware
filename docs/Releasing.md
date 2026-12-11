@@ -27,6 +27,14 @@ git cherry-pick -x <dev commit>
 git switch release-candidate && git merge --no-ff fix/rc-<topic>
 ```
 
+To give an already tagged commit a new version, for example to match a Linux release, merge an empty commit: a commit carries one version tag, and the old tag has to keep building.
+
+```shell
+git switch -c sync/<version> release-candidate
+git commit --allow-empty -m "release: <version>"
+git switch release-candidate && git merge --no-ff sync/<version>
+```
+
 ## Release
 
 Merge the tag of the tested release candidate, whatever has landed on `release-candidate` since:
