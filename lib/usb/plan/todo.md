@@ -64,8 +64,6 @@
       решение — асинхронное завершение (Busy → Command Completed с Error),
       `cmd_state` под это заложен; тогда драйвер получит ошибку сразу из
       `ucsi_role_cmd`.
-- [ ] Устаревший TODO в `ucsi_ppm.c` («power_supply_ready handling, CCI event
-      delivery») — проверить, что оба давно работают, и убрать.
 
 ## 3. Type-C 🟡
 

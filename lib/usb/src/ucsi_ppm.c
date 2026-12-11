@@ -293,8 +293,6 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // drain loop above only flushes what PE answered while reading.
     ucsi_ppm_prl_flush_tx(ppm);
 
-    // TODO: power_supply_ready handling, CCI event delivery (api.md §5.3).
-
     return UcsiPpmStatusOk;
 }
 
