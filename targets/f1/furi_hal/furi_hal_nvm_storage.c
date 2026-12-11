@@ -157,7 +157,7 @@ blockdevice_t* furi_hal_nvm_storage_init(void) {
 void furi_hal_nvm_storage_wipe(blockdevice_t* device) {
     furi_check(device);
     furi_check(device->config);
-    device->erase(device, 0, device->size(device));
+    furi_check(device->erase(device, 0, device->size(device)) == 0);
 }
 
 void furi_hal_nvm_storage_deinit(blockdevice_t* device) {
