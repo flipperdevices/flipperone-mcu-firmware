@@ -1,8 +1,8 @@
 #include <assets.h>
 #include <gui/modules/popup_menu.h>
 #include <gui/modules/text_page.h>
-#include "../scene.h"
-#include "../desktop_i.h"
+#include <desktop/scene.h>
+#include <desktop/desktop_i.h>
 #include "help_pages.h"
 
 #define TAG "DesktopHelpMenu"

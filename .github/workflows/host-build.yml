@@ -38,3 +38,21 @@ jobs:
       - run: cmake --preset "$PRESET"
 
       - run: cmake --build --preset "$PRESET"
+
+      # To compare the hosts with each other and with a build of the same identity elsewhere
+      - name: Output hashes
+        run: |
+          cd "build/$PRESET"
+          hashes=$(cmake -E sha256sum flipperone-mcu-firmware.bin flipperone-mcu-firmware.uf2 \
+            flipperone-mcu-firmware.elf recovery.uf2 partition_table.uf2)
+          echo "$hashes"
+          fence='```'
+          printf '%s\n%s\n%s\n' "$fence" "$hashes" "$fence" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-${{ matrix.os }}-${{ inputs.preset }}
+          path: |
+            build/${{ inputs.preset }}/flipperone-mcu-firmware.*
+            build/${{ inputs.preset }}/recovery.uf2
+            build/${{ inputs.preset }}/partition_table.uf2

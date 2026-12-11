@@ -3,8 +3,8 @@
 #include <gui/modules/popup_menu.h>
 #include <gui/clay_helper.h>
 #include <power/power.h>
-#include "../scene.h"
-#include "../desktop_i.h"
+#include <desktop/scene.h>
+#include <desktop/desktop_i.h>
 
 #define TAG "DesktopPowerMenu"
 

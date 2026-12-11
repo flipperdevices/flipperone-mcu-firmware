@@ -90,6 +90,7 @@ set(TINYUSB_OPT_OS OPT_OS_FREERTOS CACHE STRING "TinyUSB OS option")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/toolchain_find.cmake")
 include("lib/sdk/pico_sdk_import.cmake")
 
+set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_LIST_DIR}/cmake/object_extension.cmake")
 project(flipperone-mcu-firmware C CXX ASM)
 
 # Reproducible paths in __FILE__ and the debug info. GCC checks the maps in reverse,
@@ -121,6 +122,8 @@ if(_fw_toolchain)
     list(APPEND FW_PATH_MAPS "-ffile-prefix-map=${_fw_toolchain}=/toolchain")
 endif()
 add_compile_options(${FW_PATH_MAPS})
+# The compiler's ident names its host architecture
+add_compile_options(-fno-ident)
 
 pico_sdk_init()
 

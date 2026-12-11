@@ -1,15 +1,15 @@
 #include "cli_shell.h"
 #include "cli_shell_i.h"
-#include "../cli_ansi.h"
-#include "../cli_registry_i.h"
-#include "../cli_command.h"
+#include <cli/cli_ansi.h>
+#include <cli/cli_registry_i.h>
+#include <cli/cli_command.h>
 #include "cli_shell_line.h"
 #include "cli_shell_completions.h"
 #include <stdio.h>
 #include <m-array.h>
 #include <containers/pipe.h>
 #include <toolbox/api_lock.h>
-#include "../cli_config.h"
+#include <cli/cli_config.h>
 #include <pico/stdio.h>
 
 #ifdef SRV_LOADER

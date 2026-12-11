@@ -3,7 +3,7 @@
  * @brief Tests for the battery info the power service decodes from the gauge.
  */
 
-#include "../unit_tests.h"
+#include <debug/unit_test_app/unit_tests.h>
 #include <power/power_i.h>
 #include <string.h>
 
