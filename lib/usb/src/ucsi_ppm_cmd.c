@@ -313,6 +313,18 @@ static uint32_t handle_ack_cc_ci(UcsiPpm* ppm) {
     return cci;
 }
 
+static uint32_t handle_cancel(UcsiPpm* ppm) {
+    // commands.md §2.2. Every handler here completes synchronously, so the
+    // Busy Indicator never shows and a CANCEL only ever arrives after the
+    // command it meant to stop has finished: there is nothing to cancel. The
+    // OPM still waits for the completion of the CANCEL itself — the Linux
+    // ucsi driver blocks on Command Completed after sending one — so answer
+    // it as a completed command with Cancel Completed set, rather than drop
+    // it and leave the OPM hanging.
+    (void)ppm;
+    return UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_CANCEL_COMPLETED;
+}
+
 static uint32_t handle_not_supported(UcsiPpm* ppm) {
     (void)ppm;
     // Per Table 4-3 / commands.md §1.1: Not Supported is its own indicator,
@@ -739,6 +751,9 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         // PPM_RESET completes back to Idle; OPM sees Reset Completed and
         // clears it implicitly by sending the next command.
         stays_idle = true;
+        break;
+    case UCSI_PPM_OPCODE_CANCEL:
+        result_cci = handle_cancel(ppm);
         break;
     case UCSI_PPM_OPCODE_CONNECTOR_RESET:
         result_cci = handle_connector_reset(ppm);

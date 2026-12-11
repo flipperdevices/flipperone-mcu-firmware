@@ -244,7 +244,14 @@ OPM polls CCI, пока не увидит Reset Completed = 1.
 
 Отменяет предыдущую команду, которая ещё в Busy. OPM шлёт только если CCI
 предыдущей команды имел `Busy Indicator = 1`. Если PPM уже завершил —
-CANCEL дропается.
+отменять нечего.
+
+**Реализация.** Все хендлеры у нас синхронные, Busy не бывает, так что
+CANCEL всегда застаёт завершённую команду. Отвечаем `Command Completed |
+Cancel Completed`, Data Length 0, дальше обычный WaitForAck: молча
+сбросить нельзя, Linux-драйвер после CANCEL ждёт Command Completed.
+Припаркованный AMS (SET_PDR/SET_UOR за SinkTxNG) не трогаем — для OPM та
+команда уже завершилась.
 
 #### CONTROL
 

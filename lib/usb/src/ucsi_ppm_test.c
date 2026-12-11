@@ -1025,6 +1025,28 @@ static bool test_cmd_not_supported_unknown(void) {
     return true;
 }
 
+static bool test_cmd_cancel_completes_with_nothing_to_cancel(void) {
+    // No handler is ever Busy, so a CANCEL meets a finished command. It is
+    // still answered: the OPM blocks on the completion of the CANCEL itself.
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    uint8_t op = UCSI_PPM_OPCODE_CANCEL;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+
+    const uint32_t cci = read_cci(ppm);
+    TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(cci & UCSI_PPM_CCI_CANCEL_COMPLETED);
+    TEST_ASSERT(!(cci & (UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_NOT_SUPPORTED)));
+    TEST_ASSERT(((cci & UCSI_PPM_CCI_DATA_LENGTH_MASK) >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) == 0u);
+    TEST_ASSERT(ppm->cmd_state == UcsiPpmCmdStateWaitForAck);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_cmd_not_supported_in_scope(void) {
     // Commands in the opcode space but not implemented in v1 (e.g., GET_PD_MESSAGE,
     // GET_ALTERNATE_MODES) must respond Not Supported, not crash.
@@ -8617,6 +8639,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_get_connector_capability_rp_only),
     TEST_ENTRY(test_cmd_set_notification_enable),
     TEST_ENTRY(test_cmd_not_supported_unknown),
+    TEST_ENTRY(test_cmd_cancel_completes_with_nothing_to_cancel),
     TEST_ENTRY(test_cmd_not_supported_in_scope),
     TEST_ENTRY(test_cmd_ack_cc_ci_clears_cci),
     TEST_ENTRY(test_cmd_ack_cc_ci_in_idle_ignored),
