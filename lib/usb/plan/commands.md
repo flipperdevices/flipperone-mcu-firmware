@@ -745,6 +745,13 @@ Not Supported был бы тоже верен, но Linux-драйвер ucsi ш
 
 Возвращает свойства кабеля на коннекторе.
 
+**Реализация.** SOP' мы не делаем, e-marker не читаем, поэтому отдаём то,
+что Type-C R2.0 гарантирует любому кабелю без e-marker: пассивный, VBUS
+есть, 3 A, 480 Mb/s (USB 2.0), штекер Type-C, alt-mode и PD Revision 0,
+latency 0 (`handle_get_cable_property`). Без партнёра — Error + `Invalid
+Command Specific Parameters`. Бит Cable Details в bmOptionalFeatures остаётся
+снятым: Linux-драйвер шлёт команду только при нём.
+
 #### CONTROL
 
 | Offset | Field            | Size | Описание |

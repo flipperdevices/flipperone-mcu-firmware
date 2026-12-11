@@ -2877,6 +2877,53 @@ static UcsiPpm* mock_attach(bool as_src) {
     return ppm;
 }
 
+static bool test_cmd_get_cable_property_reports_the_type_c_floor(void) {
+    UcsiPpm* ppm = mock_attach(false);
+
+    uint8_t payload[7] = {0};
+    payload[1] = 1u; // Connector Number = 1 (bits 16..22)
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_GET_CABLE_PROPERTY;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+
+    const uint32_t cci = read_cci(ppm);
+    TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(!(cci & (UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_NOT_SUPPORTED)));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 5u);
+
+    uint8_t msg[5];
+    ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 5, msg);
+    const uint16_t speed = (uint16_t)(msg[0] | (msg[1] << 8));
+    TEST_ASSERT((speed & 0x3u) == 2u); // Mb/s
+    TEST_ASSERT((speed >> 2) == 480u);
+    TEST_ASSERT(msg[2] == 60u); // 3 A in 50 mA units
+    TEST_ASSERT(msg[3] & (1u << 0)); // VBUS in cable
+    TEST_ASSERT(!(msg[3] & (1u << 1))); // passive
+    TEST_ASSERT(((msg[3] >> 3) & 0x3u) == 2u); // Type-C plug
+    TEST_ASSERT(msg[4] == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_get_cable_property_needs_a_partner(void) {
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    uint8_t payload[7] = {0};
+    payload[1] = 1u;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_GET_CABLE_PROPERTY;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_tc_init_drp_starts_drp_toggle(void) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     TEST_ASSERT(ppm != NULL);
@@ -8640,6 +8687,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_set_notification_enable),
     TEST_ENTRY(test_cmd_not_supported_unknown),
     TEST_ENTRY(test_cmd_cancel_completes_with_nothing_to_cancel),
+    TEST_ENTRY(test_cmd_get_cable_property_reports_the_type_c_floor),
+    TEST_ENTRY(test_cmd_get_cable_property_needs_a_partner),
     TEST_ENTRY(test_cmd_not_supported_in_scope),
     TEST_ENTRY(test_cmd_ack_cc_ci_clears_cci),
     TEST_ENTRY(test_cmd_ack_cc_ci_in_idle_ignored),

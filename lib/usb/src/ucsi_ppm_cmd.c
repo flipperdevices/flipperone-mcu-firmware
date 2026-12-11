@@ -13,6 +13,7 @@
 #define DATA_LEN_GET_CAPABILITY           16u
 #define DATA_LEN_GET_CONNECTOR_CAPABILITY 4u
 #define DATA_LEN_GET_CONNECTOR_STATUS     19u
+#define DATA_LEN_GET_CABLE_PROPERTY       5u
 #define DATA_LEN_GET_ERROR_STATUS         16u
 
 // pd-scope.md §2: a single PDO is 32 bits = 4 bytes; SPR allows up to 7 PDOs.
@@ -614,6 +615,37 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
+// GET_CABLE_PROPERTY answers (commands.md §2.16). We never talk to the cable
+// plug (no SOP'), so what we report is the floor Type-C R2.0 guarantees for
+// any cable without an e-marker: passive, VBUS carried, 3 A (§4.6.1), USB 2.0
+// signalling (480 Mb/s), a Type-C plug at the far end. A cable that is more
+// than that exists only through the e-marker we do not read.
+#define CABLE_SPEED_EXPONENT_MBPS 2u // bits 1:0 of bmSpeedSupported
+#define CABLE_SPEED_MANTISSA      480u // bits 15:2
+#define CABLE_CURRENT_50MA_UNITS  60u // 3 A
+#define CABLE_VBUS_IN_CABLE       (1u << 0)
+#define CABLE_PLUG_END_TYPE_C     (2u << 3)
+
+static uint32_t handle_get_cable_property(UcsiPpm* ppm) {
+    const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
+    if(connector != UCSI_PPM_NUM_CONNECTORS) {
+        return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
+    }
+    // No partner, no cable to describe.
+    if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc && ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) {
+        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    }
+    uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
+    memset(msg, 0, DATA_LEN_GET_CABLE_PROPERTY);
+    write_le16(&msg[0], (uint16_t)(CABLE_SPEED_EXPONENT_MBPS | (CABLE_SPEED_MANTISSA << 2)));
+    msg[2] = CABLE_CURRENT_50MA_UNITS;
+    // Byte 3: VBUSInCable, CableType (0 = passive), Directionality (0 =
+    // fixed), Plug End Type, Mode Support (0), Cable PD Revision (0).
+    msg[3] = (uint8_t)(CABLE_VBUS_IN_CABLE | CABLE_PLUG_END_TYPE_C);
+    // Byte 4: Latency 0 (unknown), the rest reserved.
+    return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, DATA_LEN_GET_CABLE_PROPERTY);
+}
+
 static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     // 19 bytes (152 bits) of packed layout per commands.md §2.17.
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
@@ -781,6 +813,9 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         break;
     case UCSI_PPM_OPCODE_GET_PDOS:
         result_cci = handle_get_pdos(ppm);
+        break;
+    case UCSI_PPM_OPCODE_GET_CABLE_PROPERTY:
+        result_cci = handle_get_cable_property(ppm);
         break;
     case UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS:
         result_cci = handle_get_connector_status(ppm);
