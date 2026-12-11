@@ -5,12 +5,11 @@
 
 #include "../unit_tests.h"
 #include <furi_hal_nvm.h>
+#include <kvstore_logkvs.h>
 #include <string.h>
 
 /* ── Test keys (deleted by teardown — excludes keys already deleted by tests) ─ */
-static const char* _test_keys[] = {
-    "ut_int32", "ut_uint32", "ut_bool", "ut_str", "ut_struct",
-};
+static const char* _test_keys[] = {"ut_int32", "ut_uint32", "ut_bool", "ut_str", "ut_struct", "ut_same"};
 #define _TEST_KEY_COUNT COUNT_OF(_test_keys)
 
 static void _nvm_teardown(void) {
@@ -128,6 +127,32 @@ MU_TEST(nvm_not_found) {
     mu_assert_int_eq(FuriHalNvmStorageItemNotFound, res);
 }
 
+static uint32_t _nvm_log_end(void) {
+    kvs_logkvs_context_t* context = kvs_global_instance()->context;
+    return context->free_space_offset;
+}
+
+MU_TEST(nvm_same_value_not_written) {
+    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 1));
+    uint32_t end = _nvm_log_end();
+    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 1));
+    mu_assert_int_eq(end, _nvm_log_end());
+
+    // A garbage collection may shrink the log
+    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 2));
+    mu_check(_nvm_log_end() != end);
+
+    const uint8_t longer[8] = {2, 0, 0, 0, 5, 6, 7, 8};
+    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_struct("ut_same", longer, sizeof(longer)));
+    end = _nvm_log_end();
+    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 2));
+    mu_check(_nvm_log_end() != end);
+
+    uint32_t read = 0;
+    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_get_uint32("ut_same", &read));
+    mu_assert_int_eq(2, read);
+}
+
 /* ── Suite ──────────────────────────────────────────────────────────────── */
 
 MU_TEST_SUITE(nvm_suite) {
@@ -138,6 +163,7 @@ MU_TEST_SUITE(nvm_suite) {
     MU_RUN_TEST(nvm_struct_set_get);
     MU_RUN_TEST(nvm_delete);
     MU_RUN_TEST(nvm_not_found);
+    MU_RUN_TEST(nvm_same_value_not_written);
 }
 
 int run_nvm_test(void) {
