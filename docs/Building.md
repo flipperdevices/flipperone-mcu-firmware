@@ -57,7 +57,7 @@ The firmware's version comes from git, at build time:
 
 One commit, one identity and one toolchain release give byte-identical `.bin`, `.uf2` and `.elf` files, wherever the tree and the build directory are. The build date is the commit's own date; a dirty tree is stamped with today and is nobody's release. The identity is the commit, the branch, `VERSION`, the dirty flag and the `origin` URL: two builds of one commit checked out as different branches, in a tree with uncommitted changes, or with different `COMMIT_SHA`/`BRANCH_NAME`/`DIST_SUFFIX` overrides, differ by design. The `origin` URL loses its `.git` suffix but keeps its transport, so an SSH clone and CI's HTTPS clone still differ — rebuild a release from an HTTPS clone to match it.
 
-The bytes do not depend on the platform either: every toolchain bundle carries the same `arm-none-eabi` libraries, and `-fno-ident` keeps the compiler's host name out of the ELF. A build on macOS, Linux or Windows matches CI's.
+The bytes do not depend on the platform either: every toolchain bundle carries the same `arm-none-eabi` libraries, and `-fno-ident` drops the compiler's ident, which names its host architecture (the `.comment` left comes from those libraries). A build on macOS, Linux or Windows matches CI's of the same identity: for a branch build, export CI's `COMMIT_SHA`, `BRANCH_NAME` and `DIST_SUFFIX`, which its artifacts' `manifest.json` records.
 
 `scripts/check_reproducible.sh <preset>` builds the preset twice in temporary directories and compares the results; it refuses a dirty tree, and an ELF that still names the toolchain's install directory — both of its builds share that path, so equal bytes alone would not prove the paths are gone. Tag builds do the same in CI before anything is released.
 

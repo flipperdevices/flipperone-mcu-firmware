@@ -38,3 +38,10 @@ jobs:
       - run: cmake --preset "$PRESET"
 
       - run: cmake --build --preset "$PRESET"
+
+      # To compare the hosts with each other and with a build of the same identity elsewhere
+      - name: Output hashes
+        run: |
+          cd "build/$PRESET"
+          cmake -E sha256sum flipperone-mcu-firmware.bin flipperone-mcu-firmware.uf2 flipperone-mcu-firmware.elf \
+            recovery.uf2 partition_table.uf2 | tee -a "$GITHUB_STEP_SUMMARY"
