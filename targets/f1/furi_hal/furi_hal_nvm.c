@@ -14,10 +14,7 @@ static blockdevice_t* storage_bd = NULL;
 
 static kvs_t* furi_hal_nvm_create_store(void) {
     kvs_t* kvs = kvs_logkvs_create(storage_bd);
-    // Corrupt data leaves an empty store: NULL means no memory
-    if(!kvs) {
-        furi_crash("NVM: no Key-Value Store");
-    }
+    furi_check(kvs);
     return kvs;
 }
 

@@ -127,8 +127,6 @@ MU_TEST(nvm_not_found) {
     mu_assert_int_eq(FuriHalNvmStorageItemNotFound, res);
 }
 
-/* ── Writes that change nothing ─────────────────────────────────────────── */
-
 static uint32_t _nvm_log_end(void) {
     kvs_logkvs_context_t* context = kvs_global_instance()->context;
     return context->free_space_offset;
@@ -140,11 +138,11 @@ MU_TEST(nvm_same_value_not_written) {
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 1));
     mu_assert_int_eq(end, _nvm_log_end());
 
-    // A changed value is written. The log may also shrink in a garbage collection.
+    // A garbage collection may shrink the log
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 2));
     mu_check(_nvm_log_end() != end);
 
-    // So is a value that only starts like the stored one
+    // A stored value longer than the new one, with the same leading bytes
     const uint8_t longer[8] = {2, 0, 0, 0, 5, 6, 7, 8};
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_struct("ut_same", longer, sizeof(longer)));
     end = _nvm_log_end();
