@@ -14,6 +14,12 @@ static blockdevice_t* storage_bd = NULL;
 
 static kvs_t* furi_hal_nvm_create_store(void) {
     kvs_t* kvs = kvs_logkvs_create(storage_bd);
+    if(!kvs) {
+        // Data the store cannot read would stop every boot here: start empty
+        FURI_LOG_E(TAG, "Failed to initialize Key-Value Store, wiping NVM");
+        furi_hal_nvm_storage_wipe(storage_bd);
+        kvs = kvs_logkvs_create(storage_bd);
+    }
     furi_check(kvs);
     return kvs;
 }
