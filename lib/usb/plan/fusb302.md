@@ -558,7 +558,7 @@ fusb302_pd_message_send                             ─ TX PD message
 | stop_toggle                   | CONTROL2.TOGGLE = 0                                                              |
 | read_toggle_result            | STATUS1A.TOGSS → возврат типизированной структуры                                |
 | lock_polarity(cc)             | SWITCHES0.MEAS_CC{1\|2}; SWITCHES1.TX_CC{1\|2}                                  |
-| set_role(power, data, rev)    | SWITCHES1.{POWER_ROLE,DATA_ROLE,SPEC_REV} — для auto-GoodCRC заголовка           |
+| set_msg_header_bits(power, data) | SWITCHES1.{POWER_ROLE,DATA_ROLE} — для auto-GoodCRC заголовка; SPEC_REV прибит к R2.0 ([`prl-sm.md`](prl-sm.md) §8.1) |
 | set_rp_current(ua)            | CONTROL0.HOST_CUR = 80/180/330                                                   |
 | enable_pd(auto_crc, n_retry)  | SWITCHES1.AUTO_CRC=1; CONTROL3.{AUTO_RETRY=1, N_RETRIES=n}                       |
 | pd_reset                      | RESET.PD_RESET = 1                                                               |
@@ -568,31 +568,51 @@ fusb302_pd_message_send                             ─ TX PD message
 | set_bist_mode2(enable)        | CONTROL1.BIST_MODE2                                                              |
 | measure_cc_level → BC_LVL     | STATUS0.BC_LVL                                                                   |
 | measure_vbus_threshold(mv) → above? | MEASURE.MEAS_VBUS=1; MEASURE.MDAC=value; STATUS0.COMP (одноразовое чтение)   |
-| set_compare_threshold_mv(mv)  | MEASURE.MEAS_VBUS=1; MEASURE.MDAC; разоткрывает I_COMP_CHNG → событие при пересечении |
+| set_compare_threshold_mv(mv)  | MEASURE.MEAS_VBUS=1; MEASURE.MDAC; разоткрывает I_COMP_CHNG → событие при пересечении. Есть (`arm_vbus_compare`), не используется: vSafe5V ловим по I_VBUSOK. |
 
 ### 9.2 L4 → L3 (события)
 
-Все события идут через `FuriMessageQueue<Fusb302Event>`. Тип события:
+Очереди нет: `ucsi_ppm_phy_pump` читает блок регистров и зовёт callback
+(`phy_event_sink_to_l3` в `ucsi_ppm.c`) на каждое событие, тот раздаёт его
+TC → PRL → PE в этом порядке. Виды (`UcsiPpmPhyEventKind`):
 
 ```
-Fusb302EventToggleDone     { TOGSS }
-Fusb302EventMessageRx      { sop_type, header, objects, count }
-Fusb302EventMessageTxOk    ─ (I_TXSENT)
-Fusb302EventMessageTxFail  ─ (I_RETRYFAIL)
-Fusb302EventHardResetRx    ─ (I_HARDRST)
-Fusb302EventHardResetSent  ─ (I_HARDSENT)
-Fusb302EventVbusChanged    { vbus_ok }
-Fusb302EventBcLvlChanged   { bc_lvl }
-Fusb302EventCompChanged    { comp }
-Fusb302EventCollision      ─ (I_COLLISION) — PRL должен retry
-Fusb302EventGoodCrcSent    ─ (I_GCRCSENT) — обычно идёт с MessageRx, можно дедуплицировать
+ToggleDone     { togss }        — I_TOGDONE; только если TOGSS читается
+VbusChanged    { vbus_ok }      — I_VBUSOK
+BcLvlChanged   { bc_lvl }       — I_BC_LVL
+CompChanged    { comp }         — I_COMP_CHNG
+Collision                       — I_COLLISION
+MessageRx                       — в RX FIFO есть кадр(ы); PRL вычитывает сам
+TxSuccess                       — I_TXSENT: партнёр подтвердил наш кадр
+TxRetryFail                     — I_RETRYFAIL: N_RETRIES исчерпаны
+HardResetRx                     — I_HARDRST
+HardResetSent                   — I_HARDSENT
 ```
+
+Чего в списке нет и почему:
+- `I_GCRCSENT` / `I_CRC_CHK` наружу не выходят: pump по ним только объявляет
+  `MessageRx`, а программный GoodCRC для кадров, которые чип не
+  подтверждает сам (§1.2), PRL готовит и запускает внутри вычитки
+  (`stage_goodcrc` + `tx_start`).
+- Блок прерываний, который не может быть правдой (зарезервированные биты
+  INTERRUPTB, RX_EMPTY+RX_FULL, TX_EMPTY+TX_FULL), и TOGDONE без читаемого
+  TOGSS pump отбрасывает как bus fault — так выглядят чтения с шины, которую
+  в этот момент держит кто-то ещё ([`type-c-sm.md`](type-c-sm.md) §3).
+
+`Collision` обрабатывает PRL: кадр в слоте отправки пишется в FIFO снова с
+тем же MessageID, до `PRL_COLLISION_RETRY_MAX` (3) раз подряд, дальше PE
+получает `TxRetryFail`. Коллизия, когда в слоте ничего нет, принадлежит
+программному GoodCRC — FIFO сбрасывается, кадр не повторяется.
 
 ### 9.3 Связь с FURI
 
-- L4 владеет одной `FuriEventLoop` или живёт на L3-event-loop (предпочтительнее — на L3, чтобы все события L3-thread).
-- ISR от GPIO пушит signal в `FuriEventFlag` или `FuriMessageQueue`.
-- В L3-event-loop подписка читает регистры через L4 API и публикует `Fusb302Event`-ы в L3-внутреннюю очередь.
+- Ядро `lib/usb` потоков и очередей не заводит: всё делает `ucsi_ppm_tick`,
+  а ISR от INT_N только ставит флаг через `ucsi_ppm_notify_fusb302_irq`.
+- Поток, event loop и таймеры — в `lib/usb_v2` (`usb_pd.c`): он зовёт tick по
+  флагу прерывания, по записи UCSI, по готовности PSU и по дедлайну из
+  `ucsi_ppm_next_timeout_ms`.
+- INT_N — уровень, не импульс: tick качает pump, пока пин низкий, иначе флаг,
+  поднятый во время вычитки, никогда не дал бы второго фронта.
 - Никаких **прямых** I²C-вызовов из ISR.
 
 ---

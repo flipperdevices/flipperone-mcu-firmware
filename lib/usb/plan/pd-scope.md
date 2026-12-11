@@ -64,7 +64,7 @@ layout одинаков для всех сообщений:
 Колонка «Скоуп» — наша политика обработки:
 - **✅ MUST** — реализуем полностью (отправляем и/или принимаем).
 - **⚠️ Опц.** — реализуем по мере необходимости.
-- **❌ NS** — на приём отвечаем `Not_Supported`; никогда не отправляем.
+- **❌ NS** — на приём отвечаем `Not_Supported` (партнёру PD 2.0 — `Reject`); никогда не отправляем.
 - **🚫 DEP** — Deprecated в PD 3.x; не отправляем; на приём — Not_Supported (или Ignore).
 
 | Type | Имя                          | Скоуп   | Зачем / почему                                                                                    |
@@ -80,23 +80,25 @@ layout одинаков для всех сообщений:
 | 0x08 | **Get_Sink_Cap**             | ✅ MUST | Source → Sink: запрос Sink_Capabilities. Source-side: можем отправить. Sink-side: отвечаем Sink_Capabilities. |
 | 0x09 | **DR_Swap**                  | ✅ MUST | Data Role Swap request. DRP-port — must support приём; отправка — опционально по policy.          |
 | 0x0A | **PR_Swap**                  | ✅ MUST | Power Role Swap request. DRP-port — must support и приём, и отправку.                              |
-| 0x0B | VCONN_Swap                   | ❌ NS   | Только нужен для cable-discovery (SOP'). У нас VCONN не источаем → Not_Supported на приём.        |
+| 0x0B | VCONN_Swap                   | ❌ NS   | Только нужен для cable-discovery (SOP'). У нас VCONN не источаем → на приём `Reject` (§6.3.x), не Not_Supported. |
 | 0x0C | **Wait**                     | ✅ MUST | Negative ACK с просьбой подождать. Принимаем; иногда отправляем (если Policy не готово).           |
 | 0x0D | **Soft_Reset**               | ✅ MUST | Reset PRL counters (без Hard Reset). Принимаем и инициируем при protocol error.                    |
 | 0x0E | Data_Reset                   | ❌ NS   | Только для USB4-capable портов. Мы не USB4 → Not_Supported.                                       |
 | 0x0F | Data_Reset_Complete          | ❌ NS   | Часть Data_Reset flow. Not_Supported.                                                              |
 | 0x10 | **Not_Supported**            | ✅ MUST | Отправляем в ответ на все NS-сообщения; принимаем — отмечаем "partner не умеет это".              |
-| 0x11 | Get_Source_Cap_Extended      | ❌ NS   | PD 3.0+ extended caps. Излишне для скоупа.                                                         |
-| 0x12 | Get_Status                   | ❌ NS   | PD 3.0+. Status message — temp/power flags. В v1 не публикуем.                                    |
+| 0x11 | Get_Source_Cap_Extended      | ✅ MUST | Отвечаем `Source_Capabilities_Extended` в любой роли (PD R3.2 §6.5.2 — Source или DRP). Отказ заставлял партнёров переспрашивать каждые 23 мс. Сами не шлём. |
+| 0x12 | Get_Status                   | ✅ MUST | Отвечаем `Status` с «ничего не измеряем, ничего не случилось» (температура unsupported, флаги 0). Сами не шлём. |
 | 0x13 | FR_Swap                      | ❌ NS   | Fast Role Swap. Не делаем.                                                                         |
 | 0x14 | Get_PPS_Status               | ❌ NS   | PPS не делаем.                                                                                     |
 | 0x15 | Get_Country_Codes            | ❌ NS   | Country messages не делаем.                                                                        |
-| 0x16 | Get_Sink_Cap_Extended        | ❌ NS   | Extended caps не делаем.                                                                           |
+| 0x16 | Get_Sink_Cap_Extended        | ❌ NS   | SKEDB не формируем. Когда понадобится — идентичность уже в `config.identity`.                     |
 | 0x17 | Get_Source_Info              | ❌ NS   | PD 3.2 only. Не наша ревизия.                                                                      |
-| 0x18 | Get_Revision                 | ⚠️ Опц. | PD 3.0+ (есть в R3.0 ECN). На приём можем ответить Revision (Data Message 0x0C); на отправку — для определения partner-PD-rev. Можно отложить. |
+| 0x18 | Get_Revision                 | ❌ NS   | Не реализовано — Not_Supported. Ревизию партнёра берём из заголовков ([`prl-sm.md`](prl-sm.md) §8). |
 | 0x19..0x1F | Reserved              | ❌ NS   | Not_Supported.                                                                                     |
 
-**Итого Control:** 11 must-have + 2 опциональных. Остальные — Not_Supported.
+**Итого Control:** 13 must-have. Остальные — Not_Supported; ответы на наши
+запросы (Accept/Reject/Wait/PS_RDY/Not_Supported), свопы и Ping ответа
+не получают никогда (`pe_control_needs_reply`).
 
 ---
 
@@ -110,8 +112,8 @@ layout одинаков для всех сообщений:
 | 0x00 | Reserved               | ❌ NS   | —       | Not_Supported.                                                                                     |
 | 0x01 | **Source_Capabilities**| ✅ MUST | 1..7 PDO| Source отправляет каждые tTypeCSendSourceCap пока нет explicit contract. Sink получает.            |
 | 0x02 | **Request**            | ✅ MUST | 1 RDO   | Sink отправляет в ответ на Source_Capabilities. Source принимает и отвечает Accept/Reject/Wait.    |
-| 0x03 | **BIST**               | ⚠️ Опц. | 1 BDO   | Compliance testing. Минимум: BIST Carrier Mode 2 (CRTM) при необходимости certify. Иначе NS.       |
-| 0x04 | **Sink_Capabilities**  | ✅ MUST | 1..7 PDO| Отправляем в ответ на Get_Sink_Cap. Принимаем чтобы знать что partner может потреблять.            |
+| 0x03 | BIST                   | ❌ NS   | 1 BDO   | Не реализовано — Not_Supported. Carrier Mode 2 понадобится только для сертификации.                |
+| 0x04 | **Sink_Capabilities**  | ✅ MUST | 1..7 PDO| Отправляем в ответ на Get_Sink_Cap. Сами не запрашиваем; пришедшие — Not_Supported.                |
 | 0x05 | Battery_Status         | ❌ NS   | 1 BSDO  | Battery messages не делаем.                                                                        |
 | 0x06 | Alert                  | ❌ NS   | 1 ADO   | Alert messages не делаем (Status / OCP / OVP / OTP — не публикуем).                                |
 | 0x07 | Get_Country_Info       | ❌ NS   | —       | Country не делаем.                                                                                 |
@@ -119,9 +121,9 @@ layout одинаков для всех сообщений:
 | 0x09 | EPR_Request            | ❌ NS   | 2 PDO+RDO | EPR не делаем.                                                                                  |
 | 0x0A | EPR_Mode               | ❌ NS   | 1 EPRMDO| EPR не делаем.                                                                                     |
 | 0x0B | Source_Info            | ❌ NS   | 2 SIDO  | PD 3.2 only.                                                                                       |
-| 0x0C | Revision               | ⚠️ Опц. | 1 RMDO  | Ответ на Get_Revision. Парный с Control 0x18.                                                      |
+| 0x0C | Revision               | ❌ NS   | 1 RMDO  | Парный с Control 0x18, не реализован.                                                              |
 | 0x0D..0x0E | Reserved         | ❌ NS   | —       | Not_Supported.                                                                                     |
-| 0x0F | Vendor_Defined         | ❌ NS   | 1..7 VDO| **Не реализуем VDM** — отвечаем Not_Supported. Включает Discover Identity / SVIDs / Mode / Attention. |
+| 0x0F | Vendor_Defined         | ❌ NS   | 1..7 VDO| **VDM не реализуем.** Структурный запрос (Discover Identity / SVIDs / Mode, Enter/Exit Mode) получает тот же VDM-заголовок с `NAK` (PD R3.0 §6.4.4.3), а не Not_Supported — иначе партнёр не отличит «не эта команда» от «PD 3.0 нет». Ответы (ACK/NAK/BUSY) без нашего запроса, SOP'/SOP'' — молчим. Unstructured VDM — Not_Supported. Attention тоже получает NAK, хотя ответа не ждёт ([`todo.md`](todo.md)). |
 | 0x10..0x1F | Reserved         | ❌ NS   | —       | Not_Supported.                                                                                     |
 
 ---
@@ -129,15 +131,15 @@ layout одинаков для всех сообщений:
 ## 1.3 Extended Messages (Table 6.47)
 
 Сообщения с extended header после Message Header. **`Extended = 1`.**
-Могут быть длинными (chunked). В скоупе DRP-no-VDM **не реализуем ни
-одного** — на любой extended приходит ответ `Not_Supported` (Control
-message). Перечисление — для документации.
+Могут быть длинными (chunked). Отправляем два — оба по запросу партнёра и
+оба умещаются в один chunk (≤ 26 байт Data Block). Multi-chunk передачи
+нет, приёма chunked сообщений тоже: любой extended на приём — `Not_Supported`.
 
-| Type | Имя                          | Скоуп  |
-|:----:|:-----------------------------|:------:|
+| Type | Имя                          | Скоуп  | Примечание |
+|:----:|:-----------------------------|:------:|:-----------|
 | 0x00 | Reserved                     | ❌ NS  |
-| 0x01 | Source_Capabilities_Extended | ❌ NS  |
-| 0x02 | Status                       | ❌ NS  |
+| 0x01 | Source_Capabilities_Extended | ✅ TX  | Ответ на Get_Source_Cap_Extended: идентичность из `config.identity`, PDP из `source_caps`, остальное — bus-powered handheld без внешнего питания (`pe_send_source_caps_extended`). 24 байта: мы заявляем R3.0, 25-й байт (EPR PDP, R3.1) не шлём. |
+| 0x02 | Status                       | ✅ TX  | Ответ на Get_Status: все поля «unsupported / nothing happened» (`pe_send_status`). |
 | 0x03 | Get_Battery_Cap              | ❌ NS  |
 | 0x04 | Get_Battery_Status           | ❌ NS  |
 | 0x05 | Battery_Capabilities         | ❌ NS  |
@@ -158,10 +160,10 @@ message). Перечисление — для документации.
 | 0x1E | Vendor_Defined_Extended      | ❌ NS  |
 | 0x1F | Reserved                     | ❌ NS  |
 
-> **Поэтому на приём** в v1 нам **не нужен полноценный chunking-receiver**:
-> любой extended → emit Not_Supported. Если в будущем подключим Status
-> или extended caps — придётся реализовать chunking-machinery (Table 6.49
-> Chunked flag, ChunkSenderRequest/Response timers и т.п.).
+> **На приём** chunking-receiver не нужен: любой extended → Not_Supported.
+> Если понадобится принимать Status/Battery_Capabilities или слать Data
+> Block длиннее 26 байт — придётся реализовать chunking-machinery (Table
+> 6.49 Chunked flag, ChunkSenderRequest/Response timers и т.п.).
 
 ---
 
@@ -383,6 +385,7 @@ debounce), а не к PD. Перечислены здесь для полнот�
 [`type-c-sm.md`](type-c-sm.md):
 
 - tCCDebounce, tPDDebounce, tDRPTry, tDRPTryWait, tErrorRecovery, tTryCCDebounce — все ✅ MUST.
+- tSrcRecover (PD R3.0 Table 7-24, 0.66–1.0 с) — сколько Sink ждёт возврата VBUS после Hard Reset / PR_Swap, прежде чем TC объявит detach (`UCSI_PPM_TC_SRC_RECOVER_MS`, 1 с).
 
 ### 6.4 Реализация в FURI
 
@@ -419,7 +422,7 @@ spec, но **в v1 нашей библиотеки её нет**. На любы�
 сообщения отвечаем `Not_Supported`. Не нужно её мониторить, не нужно
 учитывать её состояние, не нужно держать для неё таймеры.
 
-1. **Vendor Defined Messages** (VDM) — Discover Identity, Discover SVIDs, Discover Mode, Enter Mode, Exit Mode, Attention, и любые unstructured VDM.
+1. **Vendor Defined Messages** (VDM) — Discover Identity, Discover SVIDs, Discover Mode, Enter Mode, Exit Mode, Attention, и любые unstructured VDM. Структурные запросы получают NAK, не Not_Supported (§1.2).
 2. **Alternate Modes** — DisplayPort, Thunderbolt, USB4, и прочие.
 3. **Cable discovery** — SOP'/SOP''. Не общаемся с cable plug.
 4. **Active cables** — не отличаем от passive; не используем e-marker info.
@@ -428,14 +431,14 @@ spec, но **в v1 нашей библиотеки её нет**. На любы�
 7. **AVS** (Adjustable Voltage Supply, SPR-AVS) — не отправляем как Source, не запрашиваем как Sink.
 8. **PPS** (Programmable Power Supply) — не отправляем PPS APDO как Source, не запрашиваем как Sink.
 9. **Battery messages** — Get_Battery_Cap, Battery_Capabilities, Battery_Status, Battery PDO как Source.
-10. **Status / Alert messages** — мы не публикуем OCP/OVP/OTP/Status proactively. Если получаем — Not_Supported.
+10. **Status / Alert messages** — мы не публикуем OCP/OVP/OTP proactively и не шлём Alert. На Get_Status отвечаем пустым Status (§1.3); пришедшие Alert / Status — Not_Supported.
 11. **Fast Role Swap (FRS)** — не реализуем.
 12. **Data_Reset** — Not_Supported (это USB4-only фича).
 13. **Security messages** — Not_Supported.
 14. **Firmware Update over PD** — Not_Supported.
 15. **Country / Country_Info** — Not_Supported.
-16. **Extended messages в принципе** — на любое `Extended=1` сообщение отвечаем Not_Supported. Это упрощает PRL: chunking-receiver-логика не нужна.
-17. **BIST** — кроме опциональной поддержки Carrier Mode 2 для compliance, не реализуем.
+16. **Приём extended messages и chunking** — на любое `Extended=1` сообщение отвечаем Not_Supported; шлём только однокусковые SCEDB и Status по запросу (§1.3).
+17. **BIST** — не реализуем; Carrier Mode 2 понадобится только для сертификации.
 
 Если что-то из этого списка станет нужно — это отдельный feature-cycle с
 изменением scope в PPM-capability-полях (`bmAttributes`,

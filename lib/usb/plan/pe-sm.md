@@ -966,18 +966,13 @@ Capability bit, no Dual-Role Power-side fields; см. [`pd-scope.md`](pd-scope.m
 
 1. Распарсить массив PDOs.
 2. Для каждого PDO определить: подходит ли (тип Fixed, voltage из нашего allowed set)?
-3. **Policy**: какой выбрать?
-   - В v1: **«ближайший к target из PPM»** — то, что PPM указал через `SET_POWER_LEVEL` (поле `USB PD Max Power`). Алгоритм:
-     1. Если target задан → ищем Fixed PDO с power == target. Если нет — ближайший меньший. Если ничего нет → 5V (минимум) с `capability_mismatch = 1`.
-     2. Если target не задан (`SET_POWER_LEVEL` не вызывался или сброшен) → дефолтная policy: **«highest watts available»**.
-4. Если ничего из advertised не подходит → запросить 5V с `capability_mismatch = 1` (sink заявляет: «мне нужно больше, но я возьму что есть»).
+3. **Policy** (`pe_select_pdo`): **«highest watts available»** — среди Fixed PDO с напряжением из наших sink caps берём тот, где `V × min(I_offered, I_allowed)` максимален; при равенстве — первый (меньшее напряжение). Variable/Battery/PPS не рассматриваем. Target из `SET_POWER_LEVEL` в выборе не участвует (validation.md F7.3).
+4. Если ни одно напряжение не наше → PDO 1 (5 V, обязателен по PD) без `capability_mismatch`.
 
-**Sink-side SET_POWER_LEVEL flow**:
-- PPM зовёт `set_power_level(target)`.
-- PE сохраняет target в state.
-- Если в `PE_SNK_Ready` → отправить новый `Request` с RDO под новый target → `PE_SNK_Select_Capability`.
-- Source отвечает Accept → `PE_SNK_Transition_Sink` → PS_RDY → `PE_SNK_Ready` с новым контрактом.
-- Уведомить PPM: `negotiated_power_level_change`.
+**Sink-side SET_POWER_LEVEL flow** (`ucsi_ppm_pe_request_renegotiate`):
+- Только из `PE_SNK_Ready`; позиция PDO та же, что у контракта, Operating Current из команды (0 = максимум PDO), не выше предложенного.
+- Request → `PE_SNK_Select_Capability` → Accept → `PE_SNK_Transition_Sink` → PS_RDY → `PE_SNK_Ready` с новым током.
+- Negotiated Power Level Change notification пока не поднимается ([`todo.md`](todo.md)).
 
 ### 11.1 RDO construction
 

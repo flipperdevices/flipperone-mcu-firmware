@@ -466,16 +466,19 @@ charger, BC_LVL может быть 01 — тогда `sink_tx_ok = true` все
 При первом RX-сообщении от партнёра с `SpecRev = 01b`:
 - Партнёр заявляет PD 2.0.
 - Обновляем `our_spec_rev = 01b` — наши исходящие будут с PD 2.0 header.
-- Это применяется через `SWITCHES1.SPEC_REV = 10b → 01b` (для auto-GoodCRC) и в нашем header construction.
+- Это применяется только в нашем header construction (`pe_make_header`); SWITCHES1 не трогаем, см. ниже.
 - Обратно вверх в пределах одного соединения не поднимаемся: уже отправленные
   сообщения нас зафиксировали. Сброс к 10b — только на detach (не на
   Soft_Reset и не на Hard Reset: партнёр от них не меняется).
 
-**Кто записывает `SWITCHES1.SPEC_REV`**: при изменении `our_spec_rev`
-обновление в FUSB302 делает **PRL** (через L4 API `set_role(power, data,
-rev)` или dedicated `set_spec_rev`). Это критично для auto-GoodCRC —
-если мы получаем PD 3.0 message, а auto-GoodCRC отвечает с SpecRev=01b
-в header, партнёр может это интерпретировать как несоответствие.
+**`SWITCHES1.SPEC_REV` никто не перезаписывает.** Поле кодирует только
+R1.0/R2.0 (10b и 11b — Do Not Use), и записанное 10b на анализаторе
+заставляло чип не подтверждать целые типы сообщений (Get_Source_Cap_Extended,
+Vendor_Defined уходили без GoodCRC, партнёр уходил в Soft_Reset по кругу).
+Значение прибито к 01b (`SWITCHES1_SPEC_REV_R2_0` в `ucsi_ppm_phy.c`).
+Это и есть норма: сертифицированные партнёры ставят R2.0 в GoodCRC,
+отправляя при этом R3.0 сообщения — ревизия GoodCRC в negotiation не
+участвует.
 
 При получении SpecRev=01b — остаёмся на PD 2.0.
 

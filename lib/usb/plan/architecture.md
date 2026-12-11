@@ -245,13 +245,13 @@ alt-mode entered). Эти события:
 1. Транслируются в **bitmap изменений** (Table 6-44 — Connector Status Change), который накапливается в LPM state до следующего `GET_CONNECTOR_STATUS`.
 2. Добавляются в очередь L2 на доставку OPM-у.
 
-**Механизм publication L3→L2**: общий `FuriMessageQueue<LpmEvent>`, который
-L2 опрашивает на каждом tick (см. §5). LpmEvent — sum type:
-`{attached, detached, partner_changed, power_op_mode_changed, power_direction_changed,
-negotiated_power_level_changed, sink_path_status_changed, pd_reset_complete,
-battery_charging_status_changed, supported_provider_caps_changed, error(info)}`.
-L2 транслирует каждое событие в соответствующий бит Connector Status Change
-bitmap-а (см. Table 6-44 в [`commands.md`](commands.md) §2.17).
+**Механизм publication L3→L2**: без очереди. Всё работает в одном потоке
+(tick), поэтому TC и PE зовут `ucsi_ppm_notify_connector_change(bits)` прямо
+по месту события с битами Connector Status Change (Table 6-44 в
+[`commands.md`](commands.md) §2.17). Функция копит bitmap до следующего
+`GET_CONNECTOR_STATUS`, ставит Connector Change Indicator в CCI и дёргает
+`alert` только если хотя бы один из поднятых битов разрешён в
+`SET_NOTIFICATION_ENABLE`.
 
 ### 4.1.1 Broadcast events внутри L3
 

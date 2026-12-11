@@ -158,7 +158,7 @@
 - **F2.6**: **PSTransitionTimer и PS_RDY**: PE в шаге 20 запускает PSTransitionTimer **на 500 мс** до того как мы зовём callback. Если PSU справляется быстрее (например, 100 мс), мы PS_RDY шлём через 100 мс — это OK. Если медленнее 500 мс → Hard Reset. **Findings**: не зафиксировано, что PSTransitionTimer применим только в этом контексте (не путать с tSenderResponse). ОК — отдельные таймеры. ✅
 - **F2.7**: **Notification flow**: PE → PPM publish. Кто конкретно «publish»? Должен быть internal API между L3 и L2 — у нас в pe-sm.md §15 есть «PE публикует в PPM (через events)». Но архитектура не зафиксировала **очередь событий PE→PPM**. **Решение**: явный `FuriMessageQueue` или callback. Зафиксировать в architecture.md.
 - **F2.8**: **Connector Status Change bitmap аккумуляция.** PE публикует «negotiated_power_level_change», PPM должен установить bit 6 в Connector Status Change. Но **что если в это время PPM в `Busy` или `WaitForAck`?** Согласно architecture.md §4.2 — bitmap копится в LPM до следующего GET_CONNECTOR_STATUS. ОК.
-- **F2.9** ✅ **Закрыт.** Кто ставит SPEC_REV в SWITCHES1: начальное значение пишет `ucsi_ppm_phy_enable_pd` (из `prl_our_spec_rev`, то есть 10b), а при понижении его перезаписывает PRL из `prl_observe_spec_rev`. Заводское значение регистра — 01b, и пока его никто не трогал, наши GoodCRC заявляли PD 2.0, а сообщения PE — PD 3.0. Направление в §8 исправлено: храповик идёт вниз, а не вверх.
+- **F2.9** ✅ **Снят.** `SWITCHES1.SPEC_REV` никто не перезаписывает: поле кодирует только R1.0/R2.0 (10b/11b — Do Not Use), и записанное 10b на анализаторе заставляло чип не подтверждать целые типы сообщений (Get_Source_Cap_Extended, Vendor_Defined — без GoodCRC, партнёр уходил в Soft_Reset по кругу). Значение прибито к 01b (`SWITCHES1_SPEC_REV_R2_0` в `ucsi_ppm_phy.c`); сертифицированные партнёры тоже ставят R2.0 в GoodCRC при R3.0 сообщениях — ревизия GoodCRC не участвует в negotiation. Согласованная ревизия живёт в `prl_our_spec_rev` и заголовках PE ([`prl-sm.md`](prl-sm.md) §8.1).
 
 ---
 
@@ -406,52 +406,54 @@
 
 Findings собраны в порядке: документ-для-апдейта → finding.
 
+Статус на 2026-12-11 (по коду `lib/usb/src`): ✅ — сделано так, как записано; 🔁 — сделано иначе, с пояснением; ⏳ — открыто.
+
 ### 10.1 [`architecture.md`](architecture.md)
 
-- **F2.2** — категория callbacks «power-supply» (set_voltage, ready_signal) добавить в §1 «Внешние зависимости».
-- **F2.7** — Зафиксировать механизм PE→PPM event-publishing (FuriMessageQueue или callback).
-- **F3.2** — Уточнить broadcast events (BcLvlChanged идёт и в PRL, и в Type-C SM).
-- **F4.1** — Чёткое разделение: PE может **напрямую** обращаться к L4 (через abstraction) для voltage measurement; не обязательно через Type-C SM.
+- **F2.2** ✅ — `power_supply_set` / `ucsi_ppm_notify_power_supply_ready` в §1 и в [`api.md`](api.md) §5.4.
+- **F2.7** 🔁 — очереди нет: TC и PE зовут `ucsi_ppm_notify_connector_change(bits)` по месту события, она копит Connector Status Change, ставит Connector Change Indicator в CCI и дёргает alert через маску уведомлений (§4.1).
+- **F3.2** ✅ — `BcLvlChanged` слушает только TC, SinkTx-гейт стоит в PE перед инициатором AMS (§4.1.1).
+- **F4.1** ✅ — PE сам опрашивает `ucsi_ppm_phy_measure_vbus_threshold` (vSafe0V в `PrSwapSrcTransitionToOff`) и `ucsi_ppm_phy_read_vbusok` (перед первым Source_Capabilities); TC в PR_Swap-тайминги не вмешивается.
 
 ### 10.2 [`commands.md`](commands.md)
 
-- Никаких изменений напрямую — но §2.3 уже корректно описывает dead-battery fail; нужно только при имплементации не забыть.
+- ✅ CONNECTOR_RESET как sink без `has_alt_power` завершается ошибкой Dead Battery (§2.3), реализовано в `handle_connector_reset`.
 
 ### 10.3 [`pd-scope.md`](pd-scope.md)
 
-- Возможно добавить пункт про tSrcRecover (для VBUS bounce timing в Hard Reset) — это в Type-C spec, не PD. Опциональный апдейт.
+- ✅ tSrcRecover добавлен в §6.3; в коде `UCSI_PPM_TC_SRC_RECOVER_MS` (1 с) — дедлайн TC на возврат VBUS после Hard Reset и в PR_Swap.
 
 ### 10.4 [`fusb302.md`](fusb302.md)
 
-- **F2.1** — Использовать `I_COMP_CHNG` с MDAC порогом для vSafe5V detect вместо polling. Уточнить.
-- **F4.1** — Добавить «PE может запрашивать MDAC threshold check напрямую» в §9.1.
+- **F2.1** 🔁 — vSafe5V ловим по `I_VBUSOK` (событие `VbusChanged`, плюс прямое чтение `STATUS0.VBUSOK` на случай партнёра, подключённого до init); COMP с порогом 4.5 В не используется, `ucsi_ppm_phy_arm_vbus_compare` в коде без вызовов. Как Source вход в Attached.SRC на VBUS не ждёт — ждёт PE перед первым Source_Capabilities.
+- **F4.1** ✅ — см. §10.1; `measure_vbus_threshold` в §9.1 и есть этот вызов.
 
 ### 10.5 [`type-c-sm.md`](type-c-sm.md)
 
-- **F2.1** — Заменить polling vSafe5V на event-driven через I_COMP_CHNG в §2.5.
-- **F2.3** — Отозвано: в `Attached.SRC` entry ставится честный `config.source_rp_current`, а SinkTxOk/SinkTxNG появляются только внутри Explicit Contract (PD §5.6 item 1). См. [`prl-sm.md`](prl-sm.md) §7.2.
-- **F2.4** — В `Attached.SRC` entry добавить `prl.prl_reset()` после `PD_RESET=1`.
-- **F3.1** — Уточнить: при выходе из TOGGLE не сбрасываем PDWN/PU_EN, только добавляем MEAS_CC*.
+- **F2.1** 🔁 — см. §10.4: VBUSOK вместо COMP-порога; §2.5 type-c-sm.md описывает COMP-вариант, который не понадобился.
+- **F2.3** ✅ Отозвано: в `Attached.SRC` entry ставится честный `config.source_rp_current`, а SinkTxOk/SinkTxNG появляются только внутри Explicit Contract (PD §5.6 item 1). См. [`prl-sm.md`](prl-sm.md) §7.2.
+- **F2.4** 🔁 — счётчики PRL обнуляются на detach (`ucsi_ppm_prl_reset` + `ucsi_ppm_prl_reset_spec_rev` в `tc_enter_unattached`), а не на attach; `PD_RESET` при attach не пишется — чип своего счётчика не держит, auto-GoodCRC копирует MessageID из принятого кадра. Полная пересборка чипа (SW_RESET) — только по bus fault, см. [`type-c-sm.md`](type-c-sm.md) §3.
+- **F3.1** ✅ — после TOGDONE пишутся только полярность и терминации (`lock_polarity`, `set_source/sink_termination`), SWITCHES0 не обнуляется.
 
 ### 10.6 [`prl-sm.md`](prl-sm.md)
 
-- **F2.9** — Зафиксировать: PRL записывает `SWITCHES1.SPEC_REV` при изменении our_spec_rev (§8).
+- **F2.9** ✅ Снят — см. §2.2: SPEC_REV в SWITCHES1 прибит к R2.0, PRL его не трогает; §8.1 исправлен.
 
 ### 10.7 [`pe-sm.md`](pe-sm.md)
 
-- **F4.5** — Зафиксировать handling Reject/Wait/timeout в PR_Swap (initiator path); явно расписать failure transitions.
-- **F4.6** — Уточнить notification semantics для PR_Swap (publish event но не expectation на ACK).
-- **F4.7 / F9.1** — Добавить policy-флаг `has_alternative_power_source`; на critical hard reset checks (PSSourceOff/On expired, CONNECTOR_RESET as sink) проверять перед Hard Reset.
-- **F5.1** — Добавить policy-флаг `accept_pr_swap` (из SET_PDR bit 2); проверять перед Accept на PR_Swap.
-- **F6.1** — Уточнить когда обнуляется HardResetCounter (на `PE_*_Ready` после Hard Reset path).
-- **F7.1** — SET_POWER_LEVEL влияет на формирование Source_Caps; учитывать в §8.
-- **F7.3** — Sink-side SET_POWER_LEVEL влияет на PDO selection policy в §11.
-- **F8.3** — Добавить явное `PE_Detached` (или `PE_No_Connection`) state для post-detach idle.
+- **F4.5** ✅ — §4.5.1: Reject/Wait/Not_Supported → `*_Ready` с прежним контрактом, таймауты → Hard Reset.
+- **F4.6** ✅ — §4.9: Power Direction Changed уходит по первому контракту в новой роли (`pe_pr_swap_notify_pending`), без ожидания ACK.
+- **F4.7 / F9.1** ✅ — `config.has_alt_power` (§4.5.2); CONNECTOR_RESET как sink без него — Dead Battery.
+- **F5.1** ✅ — `accept_pr_swap` из SET_PDR bit 2 (§4.5), и `accept_dr_swap` из SET_UOR для DR_Swap.
+- **F6.1** ✅ — `pe_hard_reset_counter = 0` на `PE_*_Ready` (commit контракта), на attach и после PR_Swap.
+- **F7.1** ✅ — §8.4 и §2.2.2: лимиты режут список, `SrcReadvertise` переотправляет его.
+- **F7.3** 🔁 — target в выборе PDO нет: sink выбирает максимум мощности в рамках своих sink caps (`pe_select_pdo`), а SET_POWER_LEVEL только пере-Request-ит тот же PDO с заданным Operating Current (§11).
+- **F8.3** ✅ — §1.5 `PE_Detached`, в коде `UcsiPpmPeStateIdle`.
 
 ### 10.8 Новые открытые вопросы
 
-- **F3.3** — Реальные тайминги SinkWaitCapTimer (некоторые chargers медленнее spec). Откладывается на тестирование.
-- **F6.3** — VBUS bounce timing в Hard Reset (tSrcRecover) — сверить с USB Type-C spec.
+- **F3.3** ⏳ — SinkWaitCapTimer 465 мс по спеке; на стенде проблема другая — источник, который держит VBUS без PD вовсе (Ugreen с занятыми портами), см. «Back-off Hard Reset» в [`todo.md`](todo.md).
+- **F6.3** ✅ — tSrcRecover (PD R3.0 Table 7-24) в TC: `UCSI_PPM_TC_SRC_RECOVER_MS` 1 с, VBUS ниже порога на это время — detach ([`pd-scope.md`](pd-scope.md) §6.3).
 - **F8.2** — Стратегия discharge (external vs none) — ✅ решено: внутренний
   pull-down bq25792 6 кОм (`REG16.VBUS_PD_EN`) через хук
   `gpio_write_vbus_discharge`, включается только в PR_Swap source→sink между
