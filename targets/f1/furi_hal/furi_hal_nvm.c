@@ -5,8 +5,10 @@
 
 #define TAG "FuriHalNvm"
 
-#define FURI_HAL_NVM_MAX_KEY_SIZE 256
-#define FURI_HAL_NVM_MAX_STR_SIZE 256
+#define FURI_HAL_NVM_MAX_KEY_SIZE    256
+#define FURI_HAL_NVM_MAX_STR_SIZE    256
+// Values this long or longer are written without comparing to the stored one
+#define FURI_HAL_NVM_SAME_CHECK_SIZE 64
 
 static blockdevice_t* storage_bd = NULL;
 
@@ -85,8 +87,19 @@ int kvs_get_str_safe(const char* key, char* value, size_t buffer_size) {
 }
 
 int kvs_set_safe(const char* key, const void* value, size_t size) {
+    // Every write wears the flash and brings garbage collection closer: skip one that changes nothing
+    uint8_t stored[FURI_HAL_NVM_SAME_CHECK_SIZE];
+    size_t stored_size = 0;
+    int rc = KVSTORE_ERROR_ITEM_NOT_FOUND;
+
     FURI_CRITICAL_ENTER();
-    int rc = kvs_set(key, value, size);
+    if(size < sizeof(stored)) {
+        // One byte more than the value, so a longer stored value does not compare equal
+        rc = kvs_get(key, stored, size + 1, &stored_size);
+    }
+    if(rc != KVSTORE_SUCCESS || stored_size != size || memcmp(stored, value, size) != 0) {
+        rc = kvs_set(key, value, size);
+    }
     FURI_CRITICAL_EXIT();
     return rc;
 }
@@ -116,8 +129,12 @@ FuriHalNvmStorage furi_hal_nvm_list_keys(bool (*callback)(const char* key, void*
         int rc = kvs_find_next(&ctx, key, FURI_HAL_NVM_MAX_KEY_SIZE);
         FURI_CRITICAL_EXIT();
 
-        if(rc != KVSTORE_SUCCESS) break;
-        if(!callback(key, context)) break;
+        if(rc != KVSTORE_SUCCESS) {
+            break;
+        }
+        if(!callback(key, context)) {
+            break;
+        }
     }
     kvs_find_close(&ctx);
     free(key);
