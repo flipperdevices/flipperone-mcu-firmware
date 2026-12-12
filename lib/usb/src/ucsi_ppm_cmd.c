@@ -310,11 +310,10 @@ static uint32_t handle_ack_cc_ci(UcsiPpm* ppm) {
     uint32_t cci = cci_load(ppm);
 
     if(ack & UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK) {
-        // architecture.md §9: an ACK that confirmed a failed command clears
-        // the accumulated Error Information bitmap.
-        if(cci & UCSI_PPM_CCI_ERROR) {
-            ppm->error_info = 0u;
-        }
+        // Error Information survives this ACK on purpose: the Linux ucsi
+        // driver acknowledges a failed command first (ucsi_run_command) and
+        // sends GET_ERROR_STATUS after, so clearing here would leave it
+        // reading 0 every time. GET_ERROR_STATUS clears it instead.
         cci &=
             ~(UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_DATA_LENGTH_MASK | UCSI_PPM_CCI_NOT_SUPPORTED | UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_CANCEL_COMPLETED |
               UCSI_PPM_CCI_BUSY);
@@ -344,10 +343,12 @@ static uint32_t handle_not_supported(UcsiPpm* ppm) {
     return UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_NOT_SUPPORTED;
 }
 
-// Records an error and returns the CCI that should be reported. The error
-// bitmap is OR-accumulated and stays until ACK or PPM_RESET (architecture.md §9).
+// Records an error and returns the CCI that should be reported. Error
+// Information describes the most recent failure, so a new one replaces
+// what an OPM never came to read; GET_ERROR_STATUS hands it over and clears
+// it (architecture.md §9).
 static uint32_t fail_with_error(UcsiPpm* ppm, uint16_t error_bits) {
-    ppm->error_info |= error_bits;
+    ppm->error_info = error_bits;
     return UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_ERROR;
 }
 
@@ -860,6 +861,9 @@ static uint32_t handle_get_error_status(UcsiPpm* ppm) {
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
     write_le16(&msg[ERROR_STATUS_OFFSET_INFO], ppm->error_info);
     memset(&msg[ERROR_STATUS_OFFSET_VENDOR], 0, ERROR_STATUS_VENDOR_RESERVED_BYTES);
+    // Read once: the OPM now has the reason, and the next failure must not
+    // be reported mixed with this one.
+    ppm->error_info = 0u;
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, DATA_LEN_GET_ERROR_STATUS);
 }
 

@@ -15,14 +15,6 @@
 
 ## 1. Policy Engine 🟡
 
-- [ ] 🟡 **GET_ERROR_STATUS от Linux всегда читает 0.** `handle_ack_cc_ci`
-      обнуляет `error_info` на ACK команды с Error Indicator
-      ([`architecture.md`](architecture.md) §9), а драйвер `ucsi` ACK-ает
-      провалившуюся команду внутри `ucsi_run_command` и только потом шлёт
-      GET_ERROR_STATUS (`ucsi_send_command_common` → `ucsi_read_error`,
-      проверено по flipper-linux-kernel 2026-12-12). В dmesg остаётся
-      «unknown error 0» вместо причины. Очищать Error Information по
-      GET_ERROR_STATUS и PPM_RESET, не по ACK.
 - [ ] 🟢 **SET_SINK_PATH отвечает Not Supported.** Ядро умеет
       переключать sink path через хук `sink_path_set`, но power service
       не даёт вызова, отключающего вход bq25792 (`EN_HIZ`,

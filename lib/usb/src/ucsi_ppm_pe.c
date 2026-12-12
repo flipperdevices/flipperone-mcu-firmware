@@ -1561,7 +1561,7 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
             // and leave the reason for GET_ERROR_STATUS: the Source never
             // released the bus, which is a CC communication failure, not a
             // refusal by the partner.
-            ppm->error_info |= UCSI_PPM_ERR_CC_COMMUNICATION;
+            ppm->error_info = UCSI_PPM_ERR_CC_COMMUNICATION;
             ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_ERROR);
         }
         return;

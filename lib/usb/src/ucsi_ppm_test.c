@@ -1486,7 +1486,8 @@ static bool test_cmd_get_error_status_initial_zero(void) {
 
 static bool test_cmd_error_info_flows_through(void) {
     // Trigger a failure (SET_PDR with role=0), then read GET_ERROR_STATUS and
-    // verify the Error Information bit propagates.
+    // verify the Error Information bit propagates, in the order the Linux
+    // ucsi driver uses: the failed command is acknowledged first.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -1497,42 +1498,66 @@ static bool test_cmd_error_info_flows_through(void) {
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
 
-    // ACK the failed SET_PDR so the next command can proceed.
+    // ACK the failed SET_PDR: the reason must survive it.
     uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
     uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
-    // ACK that confirmed Error must clear error_info per architecture.md §9.
-    TEST_ASSERT(ppm->error_info == 0u);
-
-    // Re-trigger an error to verify the next GET_ERROR_STATUS still works.
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op); // SET_PDR again
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
 
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
-
-    // Now error_info is back to 0; trigger once more and read GET_ERROR_STATUS
-    // *without* ACK in between — the error bit must be in the response.
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op); // SET_PDR — fails
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
-    // Now error_info is 0 again. To preserve it across a successful GET_ERROR_STATUS,
-    // we must not ACK. So we re-fail and immediately query without ACK.
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op); // SET_PDR — fails
-    // We're in WaitForAck on the failed SET_PDR; per architecture.md §3.3 new
-    // commands are accepted in WaitForAck but it's bad OPM practice. Library
-    // proceeds. Send GET_ERROR_STATUS while error_info is still set.
-    uint8_t geterr = UCSI_PPM_OPCODE_GET_ERROR_STATUS;
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &geterr);
-
-    const uint32_t cci = read_cci(ppm);
-    TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
-
+    // GET_ERROR_STATUS reports it and clears it.
+    uint8_t payload[7] = {0};
+    payload[1] = 1u;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    op = UCSI_PPM_OPCODE_GET_ERROR_STATUS;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
     uint8_t buf[16];
     ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 16, buf);
-    const uint16_t err = (uint16_t)(buf[0] | (buf[1] << 8));
-    TEST_ASSERT(err & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    TEST_ASSERT((uint16_t)(buf[0] | (buf[1] << 8)) == UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    TEST_ASSERT(ppm->error_info == 0u);
+
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 16, buf);
+    TEST_ASSERT((uint16_t)(buf[0] | (buf[1] << 8)) == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_error_info_is_the_last_failure(void) {
+    // Two failures nobody read in between: the second one is what is on
+    // record, not a union of both. PPM_RESET drops it too.
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    uint8_t op = UCSI_PPM_OPCODE_SET_PDR; // role=0: Invalid Command Specific Parameters
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(ppm->error_info == UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+
+    uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
+    uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
+
+    uint8_t payload[7] = {0};
+    payload[1] = 2u; // connector 2 does not exist
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    op = UCSI_PPM_OPCODE_GET_CABLE_PROPERTY;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info == UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
+
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
+    op = UCSI_PPM_OPCODE_PPM_RESET;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(ppm->error_info == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9079,6 +9104,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_get_connector_status),
     TEST_ENTRY(test_cmd_get_error_status_initial_zero),
     TEST_ENTRY(test_cmd_error_info_flows_through),
+    TEST_ENTRY(test_cmd_error_info_is_the_last_failure),
 
     // L4 PHY (FUSB302) — mock I²C.
     TEST_ENTRY(test_phy_init_sequence),
