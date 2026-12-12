@@ -61,7 +61,7 @@ The **frame request** system interrupt (bit 1) asks Linux to send its current fr
 
 The window at `0x0500` is the USB Type-C Connector System Software Interface register file (UCSI 3.0, Table 4-1), served by the PD stack in `lib/usb`: VERSION, CCI, CONTROL, MESSAGE_IN and MESSAGE_OUT at the offsets the specification gives. Unlike the registers above it is byte-addressed and has no 16-bit latching: the MCU updates whole fields at once, and a read of a field in one transaction sees one value.
 
-Linux drives it with the stock `ucsi` driver: it writes MESSAGE_OUT and then CONTROL, and the MCU runs the command once the last byte of CONTROL arrives. Completion and connector changes set the UCSI interrupt (`0x0102`, bit 0) and raise `CPU_INT`; the driver then reads CCI and MESSAGE_IN. VERSION reads as 0 when the PD stack is not running.
+Linux drives it with the stock `ucsi` driver: it writes MESSAGE_OUT and then CONTROL, and the MCU runs the command once the last byte of CONTROL arrives. Completion and connector changes set the UCSI interrupt (`0x0102`, bit 0) and raise `CPU_INT`; the driver then reads CCI and MESSAGE_IN. VERSION reads as 0 when the PD stack is not running. The commands the PPM implements and how it answers them: [lib/usb/docs/ucsi-commands.md](../../lib/usb/docs/ucsi-commands.md).
 
 ## Changing it
 
