@@ -1,0 +1,98 @@
+# Integration: the runtime around the core
+
+How the PD stack is run on the device: the thread and event loop that drive the core, the register file image the host reads, and the hooks through which the product supplies power and policy. The core is `lib/usb` (`UcsiPpm`, a state machine with no threads, timers or bus of its own); the runtime is `lib/usb_v2` (`UsbPd`, in `src/usb_pd.c`); the product side is the `pd` service in `applications/services/pd` and the intercom glue in `applications/services/i2c_negotiator`. What the core does with the chip and the partner is in [protocol.md](protocol.md), [type-c.md](type-c.md), [policy-engine.md](policy-engine.md) and [ucsi-commands.md](ucsi-commands.md).
+
+This document describes the intended behaviour. Where the code is known to differ, the difference is listed in [known-issues.md](known-issues.md), not here.
+
+Terms:
+
+- **The core**: `UcsiPpm`, driven entirely through calls from one thread; it reaches hardware only through the callbacks in `UcsiPpmConfig`.
+- **The runtime**: `UsbPd`, the worker thread that owns the core, the I2C traffic, the chip's interrupt line INT_N, every timer, and the image (§5).
+- **The service**: the `pd` service, which configures the runtime with the device's policy and power path and holds the `UsbPd` handle for the rest of the firmware. **The power service** is a different one: the firmware's charger driver, which the service calls for VBUS and the supply.
+- **The intercom**: the I2C register space the host CPU reads and writes, `docs/protocols/HostI2C.md`; the UCSI register file is one window of it.
+- **OPM, PPM**: the host's `ucsi` driver, and this stack as the policy manager it talks to (ucsi-commands.md).
+- **The tick**: one pass of the core, `ucsi_ppm_tick` (§2). **A send point** is where the core puts a queued PD frame on the wire (protocol.md §5).
+
+## 1. Who owns what
+
+| | Core | Runtime | Service, intercom |
+|---|---|---|---|
+| Type-C, PD, UCSI commands | yes | | |
+| thread, event loop, deadlines | | yes | |
+| I2C to the chip, INT_N | | yes, on the bus the service names | |
+| UCSI register file | the file itself | the image the host reads (§5) | the intercom window and interrupt |
+| VBUS, supply, charger input | | | yes, through the power service |
+| PDO lists, CC mode, identity, capability flags | | defaults | the device's values |
+
+## 2. The core's contract
+
+The core is single-threaded: every entry point is called from the worker, and every callback runs inside that call, on the worker, so a callback may not call back into the core. Two entry points are the exception, safe from any context, interrupts included: the chip-interrupt and power-ready notifications only set a flag the next tick consumes. On the device both are called from the worker itself.
+
+The entry points are init, deinit and reset; the tick; the next deadline (`ucsi_ppm_next_timeout_ms`: milliseconds until a Type-C, policy engine or protocol layer timer is due, zero when work is already pending, "none" when nothing is armed); the two notifications; the register file read and write; and the connector state and contract getters the runtime snapshots for other threads. Init refuses a config without the required callbacks, a chip address outside 0x22 to 0x25, an identity with VID or PID zero, a PDO list that is empty or does not start with Fixed 5 V, the Disabled CC mode without the capability flag for it, or no power source flag.
+
+**A host command** runs inside the register file write, before the tick (ucsi-commands.md §2); a PD message it queued leaves at the send point right after it.
+
+**One tick**, in order: the chip's interrupt registers are pumped while INT_N stays low, at most 8 times, with a send point after each pump (protocol.md §3); the power-ready flag is consumed, which sends PS_RDY (policy-engine.md §3); Type-C and then the policy engine run their timers; the sink current limit and our Rp are brought in line with what the state machines just decided, so a contract that came up this tick is reported instead of the Rp advertisement it replaces; a last send point puts out whatever the tick queued.
+
+## 3. The worker
+
+The runtime starts one thread, `UsbPd`, at high priority with a 2 KB stack: PD runs on millisecond deadlines, and at normal priority the worker would wait out the slices of whatever services are busy. The thread runs a `FuriEventLoop`; `usb_pd_alloc` blocks until the worker has brought the chip up and returns NULL if that failed, in which case the service runs on without a PD stack. The runtime requires the VBUS and supply hooks, and either INT_N or a poll period.
+
+The worker sleeps until one of these custom events: INT_N fell (the ISR posts the event and stamps the time); the power rail settled; the host rang the doorbell (§5); a local reset was asked for; the core asked for an immediate tick; stop. Within one batch they are handled in the order interrupt, power ready, reset, doorbell, and then one tick runs; stop ends the loop instead. Two timers also run a tick: the deadline timer, one-shot, re-armed after every tick to what the core reported and stopped when the core has nothing armed; and the poll timer, periodic at 250 ms by default, which pumps the chip's interrupt registers as if INT_N had fired, so a lost edge costs at most one period, and is the only event source when no INT_N pin is given. A quiet chip yields no events from a poll. With nothing attached and no deadline armed the thread sleeps between polls.
+
+**After every tick**, the epilogue: the PPM-owned fields of the image are refreshed from the core under the image lock (§5); an alert the core raised during the tick is delivered now, after the refresh, so the host finds CCI coherent the moment the line drops; the connector state and contract are snapshotted for the thread-safe getters, and a change in either is published on the runtime's pubsub, on the worker thread; then the deadline timer is re-armed. A deadline of zero is posted as an immediate-tick event, since a zero timer would fire only after the next loop iteration. Then the lines the tick logged are written out (§4). An interrupt served more than 1 ms after its edge and a tick longer than 8 ms are logged.
+
+**Teardown** (`usb_pd_free`): the stop event ends the loop; the worker removes the interrupt, frees the timers, deinitialises the core, which leaves the chip inert with open terminations, and exits; the caller joins it. The service runs for the life of the firmware and never calls it.
+
+## 4. Logging
+
+The core logs through a callback, and the runtime holds those lines in a ring of 32 entries of 160 characters until the tick is over: a log line costs the better part of a millisecond in the sinks, and the software GoodCRC the core sends (protocol.md §4) has 1.1 ms in total. Lines above the firmware's log level are dropped at once; a full ring drops the rest and reports the count afterwards. The flush after the tick stops as soon as INT_N is low again, the chip comes first and the remaining lines wait for the next tick. The runtime's own bus-failure lines and the service's hook lines (§6) go straight to the log.
+
+## 5. The UCSI register file image
+
+The host sees the 528-byte UCSI register file as a byte-addressed window of the intercom (`docs/protocols/HostI2C.md`, UCSI section), served straight from an image the runtime keeps in RAM for the life of the instance: the slave ISR copies from it and nothing else. The image is split by field ownership, and the two sets never overlap: VERSION, CCI and MESSAGE_IN are refreshed from the core by the epilogue; CONTROL (offsets 8 to 15) and MESSAGE_OUT are written by the host and read back exactly what it wrote. A write that is not entirely inside one of those two fields is refused: the write call returns false and the intercom counts it as an invalid write.
+
+**The image lock** is the product's: on the device the reader is the I2C slave ISR, which runs above the firmware's critical section, so the service supplies the intercom's register lock, taken by the epilogue while it refreshes and by the write path while it stores host bytes. Without one the runtime uses the firmware's critical section. The lock is taken from interrupt context too.
+
+**The doorbell**: host writes land in the image from any context, in any chunks, bytes included. Only a write that covers the last byte of CONTROL (offset 15) wakes the worker, so an opcode byte written first never dispatches half a command. The worker copies MESSAGE_OUT and CONTROL out of the image under the image lock and pushes them into the core in that order, parameters before the command; the core dispatches on a non-zero opcode byte. The alert the command raises reaches the host as the UCSI interrupt of the intercom, raised by the service's alert callback after the epilogue refreshed CCI.
+
+**Reset**: `usb_pd_reset` posts a reset event, and the worker runs the core's reset between ticks, the out-of-band equivalent of PPM_RESET that cannot collide with a host command in flight. The host service uses it when it cycles the host's power, so the Linux driver boots into a clean PPM; no alert is raised for it, since the host is not running. The core zeroes its own register file and the image keeps the host's last CONTROL and MESSAGE_OUT bytes; the host owns those fields and rewrites them before every command.
+
+When the stack failed to come up, the intercom maps no UCSI window and the host reads VERSION as zero, which is how the `ucsi` driver learns there is no PPM.
+
+## 6. Product hooks
+
+The core's hooks run on the worker thread, inside a tick or a host command; the image lock also runs from the intercom's interrupt, and the VBUS hook also from reset and teardown. A hook that blocks on the power service, or on the I2C bus the chip shares, stalls PD for that long, so a hook may block only where no frame can be on the wire: at attach and detach, and after our Accept, when the partner waits for PS_RDY. The others answer from cached values or hand the work to the service's own thread.
+
+| Hook | When the core calls it | On the device |
+|---|---|---|
+| `vbus_source_set` | on when we commit as a source, off at detach (type-c.md §2, §4); in a PR_Swap, off when we stop sourcing and on when we start (policy-engine.md §5) | the charger's OTG boost, started at 5 V / 1.5 A through the power service, synchronous |
+| `vbus_discharge_set`, optional | on while a source-to-sink PR_Swap drains VBUS to vSafe0V, off after | the charger's VBUS pull-down, synchronous |
+| `power_supply_set` | after Accept of a Request as a source, with the PDO's voltage and current (policy-engine.md §3). A false return is a Hard Reset at once, since the Accept is already out. The runtime reports the rail ready as soon as the call succeeds unless `power_supply_ready_async` is set, in which case the product calls `usb_pd_notify_power_supply_ready` when the rail has settled | the charger's OTG parameters, synchronous; readiness is reported once VBUS has reached the new voltage, measured through the chip's comparator (protocol.md §2), so PS_RDY never precedes the voltage |
+| `has_alt_power` | while we sink, before anything that takes the partner's VBUS away: becoming the source through a swap, whether the partner or the OPM asks for it, CONNECTOR_RESET, switching the sink path off. Whether losing VBUS leaves the device powered | a flag refreshed every 10 s on the service thread from the fuel gauge: gauge present, charge at least 5 % and not flagged fully discharged. Any read failure counts as no battery |
+| `sink_current_limit_set` | at the end of a tick in which the current we may draw as a sink changed (type-c.md §3), tagged None, Type-C, Type-C only or PD contract | queued to the service thread, which applies the latest value to the charger's input limit, never dropped; 100 mA floor when nothing is granted, from the first tick after boot, enough for the MCU alone, which draws tens of milliamps; the charger's input current optimisation is enabled only for Type-C only, since its overdraw Hard Resets a PD partner mid-negotiation |
+| `pdos_accept`, optional | a well-formed SET_PDOS list before it is installed | 12 V source, 15 V sink, 3 A ceilings; refusal is PPM Policy Conflict |
+| `sink_path_set`, optional | SET_SINK_PATH, and back on at detach | not given: the power service has no input-disable yet, so the command is Not Supported |
+| `ucsi_alert` | CCI has news, after the image refresh | raises the intercom's UCSI interrupt |
+| `ucsi_lock`, `ucsi_unlock` | around every image update | the intercom's register lock |
+
+The pubsub delivers connector state and contract changes on the worker thread. The service logs them and, on every contract change as a sink, including its loss, queues the charger's input voltage threshold to its own thread: 85 % of the contract voltage, 4.4 V floor and the value without a contract. The charger derives that threshold from the VBUS present when the adapter appeared, always 5 V, and never revisits it.
+
+## 7. The device's policy
+
+The policy values are set in the service even where they match the runtime's default, so that a default changing in `lib/usb_v2` cannot change the port; the runtime's plumbing (poll period, stack, bus, chip address) is left to the defaults. DRP with Rp 1.5 A: Rp is what a Type-C-only partner may draw, and the OTG boost starts at that current until a Request retunes it. Source PDOs 5, 9 and 12 V at 3 A, the charger's OTG limit, with Unconstrained Power false because the device runs off one cell; sink PDOs 5, 9, 12 and 15 V at 3 A. The identity's VID and PID are those of the USB device, the hardware version from the OTP, firmware version 1, no XID. Capabilities: USB PD, VBUS-powered, USB 2 capable, and no optional UCSI feature, so the Linux driver never sends GET_PDOS or GET_CABLE_PROPERTY (ucsi-commands.md §6). INT_N is taken on its direct GPIO rather than through the expander: no I2C round trip to learn who interrupted. The `drp_advertise_first` field is accepted and ignored: the chip's toggle decides which role is tried first. No second user of the FUSB302 may run beside the runtime.
+
+## 8. Timers and sizes
+
+| What | Value |
+|---|---|
+| worker priority, stack | high, 2 KB |
+| poll timer | 250 ms, 0 disables |
+| pumps per tick | 8 |
+| late-interrupt warning | 1 ms |
+| long-tick warning | 8 ms |
+| log ring | 32 lines of 160 characters |
+| alternate-power refresh | 10 s, 5 % charge floor |
+| sink input floor | 100 mA |
+| input voltage threshold | 85 % of the contract, 4.4 V floor |
+| UCSI image | 528 bytes; CONTROL 8 to 15, doorbell at 15 |
