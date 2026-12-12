@@ -28,6 +28,14 @@
 // enough to be safe on any USB port, high enough to keep charging alive.
 #define PD_SINK_MIN_INPUT_MA (100u)
 
+// The most a PDO installed over UCSI SET_PDOS may promise: the ceilings the
+// lists in pd_config_fill are built to. Sourcing is bounded by the charger's
+// OTG path, sinking by its input stage, both by the 3 A the connector is
+// rated for, and no host gets to advertise past that.
+#define PD_SOURCE_MAX_MV (12000u)
+#define PD_SINK_MAX_MV   (15000u)
+#define PD_PDO_MAX_MA    (3000u)
+
 // VINDPM as a fraction of the contract voltage. The threshold has to sit low
 // enough that the source's own ±5% tolerance plus the drop across cable and
 // contacts never reaches it — tripping it needlessly throttles a healthy
@@ -146,6 +154,22 @@ static void pd_alt_power_refresh(void* context) {
 static bool pd_has_alt_power(void* context) {
     Pd* instance = context;
     return instance->alt_power_ok;
+}
+
+// UsbPd worker thread, from inside a UCSI command. Pure arithmetic on the
+// list the OPM proposes, nothing touches the hardware here.
+static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdos) {
+    UNUSED(context);
+    const uint16_t max_mv = source ? PD_SOURCE_MAX_MV : PD_SINK_MAX_MV;
+    for(uint8_t i = 0; i < pdos->count; ++i) {
+        const uint16_t mv = ucsi_ppm_pdo_fixed_voltage_mv(pdos->pdos[i]);
+        const uint16_t ma = ucsi_ppm_pdo_fixed_current_ma(pdos->pdos[i]);
+        if(mv > max_mv || ma > PD_PDO_MAX_MA) {
+            FURI_LOG_W(TAG, "%s pdo%u %u mV %u mA refused, the limit is %u mV %u mA", source ? "source" : "sink", i + 1u, mv, ma, max_mv, PD_PDO_MAX_MA);
+            return false;
+        }
+    }
+    return true;
 }
 
 // UsbPd worker thread, same as pd_vbus_source_set and with the same blocking
@@ -398,6 +422,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->power_supply_set = pd_power_supply_set;
     config->sink_current_limit_set = pd_sink_current_limit_set;
     config->has_alt_power = pd_has_alt_power;
+    config->pdos_accept = pd_pdos_accept;
     config->ucsi_alert = pd_ucsi_alert;
     config->ucsi_lock = pd_ucsi_lock;
     config->ucsi_unlock = pd_ucsi_unlock;

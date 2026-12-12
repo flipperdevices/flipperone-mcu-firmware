@@ -251,6 +251,11 @@ static void usb_pd_hal_sink_current_limit(void* context, uint16_t current_ma, Uc
     instance->config.sink_current_limit_set(instance->config.callback_context, current_ma, source);
 }
 
+static bool usb_pd_hal_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdos) {
+    UsbPd* instance = context;
+    return instance->config.pdos_accept(instance->config.callback_context, source, pdos);
+}
+
 static bool usb_pd_hal_has_alt_power(void* context) {
     UsbPd* instance = context;
     if(!instance->config.has_alt_power) return false;
@@ -334,6 +339,8 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->power_supply_set = usb_pd_hal_power_supply_set;
     out->has_alt_power = usb_pd_hal_has_alt_power;
     out->sink_current_limit = usb_pd_hal_sink_current_limit;
+    // Optional on both sides: without it the core takes any well-formed list.
+    out->pdos_accept = cfg->pdos_accept ? usb_pd_hal_pdos_accept : NULL;
     /* Lets the core keep pumping while INT_N is still held low. Without it a
      * flag raised mid-pump would wait for the fallback poll, because a level
      * that never releases produces no second edge for our ISR. */

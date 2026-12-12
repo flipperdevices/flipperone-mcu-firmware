@@ -10,6 +10,8 @@
 #define PDO_FIXED_CURRENT_SHIFT   0
 #define PDO_FIXED_VOLTAGE_UNIT_MV 50
 #define PDO_FIXED_CURRENT_UNIT_MA 10
+#define PDO_TYPE_SHIFT            30
+#define PDO_TYPE_FIXED            0x0u
 
 // PDO type (bits 31:30): 00b = Fixed Supply, in both source/sink tables.
 
@@ -60,4 +62,16 @@ UcsiPpmPdo ucsi_ppm_pdo_fixed_sink(
     pdo |= ((UcsiPpmPdo)(voltage_mv / PDO_FIXED_VOLTAGE_UNIT_MV) & PDO_FIXED_FIELD_MASK) << PDO_FIXED_VOLTAGE_SHIFT;
     pdo |= ((UcsiPpmPdo)(max_current_ma / PDO_FIXED_CURRENT_UNIT_MA) & PDO_FIXED_FIELD_MASK) << PDO_FIXED_CURRENT_SHIFT;
     return pdo;
+}
+
+bool ucsi_ppm_pdo_is_fixed(UcsiPpmPdo pdo) {
+    return ((pdo >> PDO_TYPE_SHIFT) & 0x3u) == PDO_TYPE_FIXED;
+}
+
+uint16_t ucsi_ppm_pdo_fixed_voltage_mv(UcsiPpmPdo pdo) {
+    return (uint16_t)(((pdo >> PDO_FIXED_VOLTAGE_SHIFT) & PDO_FIXED_FIELD_MASK) * PDO_FIXED_VOLTAGE_UNIT_MV);
+}
+
+uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo) {
+    return (uint16_t)(((pdo >> PDO_FIXED_CURRENT_SHIFT) & PDO_FIXED_FIELD_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
 }

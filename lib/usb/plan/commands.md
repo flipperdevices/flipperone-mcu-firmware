@@ -1247,6 +1247,31 @@ OPM может retry с тем же Data Index или сбросить сери�
 `SET_PDOS` **отменяет** эффект `SET_POWER_LEVEL` — последний работает
 лишь в рамках доступных PDO-уровней.
 
+**Реализация** (`handle_set_pdos`). Чанки собираются в `set_pdos_stage`:
+`Data Index = 0` открывает серию (и забывает незаконченную), каждый чанк
+добавляет `Data Length / 4` PDO из MESSAGE_OUT, `End of Message` закрывает
+серию, и только тогда список проверяется и применяется. Чанк не по
+порядку, `Data Length` не кратный 4, больше PDO, чем объявлено в `Number
+of PDOs`, или меньше на момент EoM → Error + `Invalid Command Specific
+Parameters`, серия сброшена. Форма списка: 1..7 PDO, все Fixed Supply,
+первый 5 В (на это опирается весь стек, [`pd-scope.md`](pd-scope.md) §2);
+иначе тот же `Invalid Command Specific Parameters`. Сверх этого продукт
+решает сам через необязательный хук `config.pdos_accept` (у f2 —
+`pd_pdos_accept`: источник не выше 12 В, приёмник не выше 15 В, оба не
+больше 3 А); отказ → Error + `PPM Policy Conflict`, список не меняется.
+Принятый список замещает `config.source_caps` / `sink_caps`, дальше
+`ucsi_ppm_pe_src_caps_changed` (снимает ограничения SET_POWER_LEVEL и в
+`PE_SRC_Ready` переотправляет Source_Capabilities через `SrcReadvertise`,
+[`pe-sm.md`](pe-sm.md) §2.2.2) или `ucsi_ppm_pe_snk_caps_changed` (в
+`PE_SNK_Ready` выбирает заново из сохранённых Source_Capabilities и шлёт
+Request, если выбор сдвинулся; за SinkTxNG паркуется как любой AMS
+приёмника). Вне Ready список просто ждёт следующих переговоров. Если
+партнёру не удалось сообщить (PRL отказал) — список уже на месте, команда
+отвечает Error + `CC Communication Error`. `Connector Number = 0`
+(broadcast) с одним коннектором принимается как 1. Чанки между собой
+`SENDER_RESPONSE_TIMEOUT` не ограничены: незаконченная серия просто ждёт
+следующего `Data Index = 0`.
+
 #### CONTROL
 
 | Offset | Field                          | Size | Описание                                                                                                                       |

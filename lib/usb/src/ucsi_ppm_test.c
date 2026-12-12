@@ -5454,6 +5454,233 @@ static bool test_set_power_level_source_needs_a_source_contract(void) {
     return true;
 }
 
+// --- SET_PDOS (commands.md §2.28) --------------------------------------------
+
+// One chunk of a SET_PDOS series: `count` PDOs into MESSAGE_OUT, the CONTROL
+// fields around them. A whole list goes as index 0 with end set.
+static void send_set_pdos_chunk(UcsiPpm* ppm, bool source, const uint32_t* pdos, uint8_t count, uint8_t total, uint8_t index, bool end) {
+    uint8_t data[UCSI_PPM_MAX_PDOS * 4u];
+    for(uint8_t i = 0; i < count; ++i) {
+        data[i * 4u + 0u] = (uint8_t)pdos[i];
+        data[i * 4u + 1u] = (uint8_t)(pdos[i] >> 8);
+        data[i * 4u + 2u] = (uint8_t)(pdos[i] >> 16);
+        data[i * 4u + 3u] = (uint8_t)(pdos[i] >> 24);
+    }
+    if(count) {
+        ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_MESSAGE_OUT, (uint16_t)(count * 4u), data);
+    }
+
+    const uint64_t control = ((uint64_t)(count * 4u) << 8) | ((uint64_t)1u << 16) | ((uint64_t)(source ? 1u : 0u) << 26) | ((uint64_t)total << 27) |
+                             ((uint64_t)index << 31) | ((uint64_t)(end ? 1u : 0u) << 38);
+    uint8_t payload[7];
+    for(uint8_t i = 0; i < 7u; ++i) {
+        payload[i] = (uint8_t)(control >> (8u * (i + 1u)));
+    }
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_SET_PDOS;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+}
+
+static void send_set_pdos(UcsiPpm* ppm, bool source, const uint32_t* pdos, uint8_t count) {
+    send_set_pdos_chunk(ppm, source, pdos, count, count, 0u, true);
+}
+
+static bool test_cmd_set_pdos_source_readvertises(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    // A SET_POWER_LEVEL cap on the old list must not survive the new one.
+    ppm->pe_src_max_power_mw = 20000u;
+
+    const uint32_t pdos[3] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(15000, 3000, true, false, true, true),
+    };
+    mock_txns_reset();
+    send_set_pdos(ppm, true, pdos, 3u);
+    TEST_ASSERT(!(read_cci(ppm) & (UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_NOT_SUPPORTED)));
+    TEST_ASSERT(ppm->config.source_caps.count == 3u);
+    TEST_ASSERT(ppm->config.source_caps.pdos[2] == pdos[2]);
+    TEST_ASSERT(ppm->pe_src_max_power_mw == 0u);
+
+    // The partner hears the new list once tSinkTx has passed, and may pick
+    // the new entry.
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(0x01u /* Source_Capabilities */);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_object_count(idx) == 3u);
+    TEST_ASSERT(fifo_burst_object(idx, 2) == pdos[2]);
+    simulate_tx_success(ppm);
+    const uint32_t rdo = make_request_rdo(3u, 3000u);
+    simulate_pd_message(ppm, 0x02u, &rdo, 1);
+    simulate_tx_success(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 15000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_pdos_sink_requests_again(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t src[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, 0x01u, src, 2);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    // Our sink caps know 5 V only, so position 1 it was.
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
+
+    // 9 V at 2 A joins the list: more power, so we ask for it.
+    const uint32_t snk[2] = {
+        ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true),
+        ucsi_ppm_pdo_fixed_sink(9000, 2000, true, false, false, true, true),
+    };
+    mock_i2c_reset();
+    send_set_pdos(ppm, false, snk, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->config.sink_caps.count == 2u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    int idx = find_fifo_burst_by_msg_type(0x02u /* Request */);
+    TEST_ASSERT(idx >= 0);
+    const uint32_t rdo = fifo_burst_object(idx, 0);
+    TEST_ASSERT(((rdo >> 28) & 0x07u) == 2u);
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 200u);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+
+    // The same list again changes nothing, so nothing goes on the wire.
+    mock_i2c_reset();
+    send_set_pdos(ppm, false, snk, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x02u) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_pdos_in_chunks(void) {
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    const uint32_t pdos[3] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true),
+    };
+    // Two of three, not the end: accepted, nothing applied yet.
+    send_set_pdos_chunk(ppm, true, pdos, 2u, 3u, 0u, false);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->config.source_caps.count == 1u);
+    // The last one closes the series.
+    send_set_pdos_chunk(ppm, true, &pdos[2], 1u, 3u, 1u, true);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->config.source_caps.count == 3u);
+    TEST_ASSERT(ppm->config.source_caps.pdos[1] == pdos[1]);
+
+    // A chunk with no series open is out of order.
+    send_set_pdos_chunk(ppm, true, &pdos[2], 1u, 3u, 1u, true);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    TEST_ASSERT(ppm->config.source_caps.count == 3u);
+
+    // Fewer PDOs than announced at the end: refused, the list stays.
+    send_set_pdos_chunk(ppm, true, pdos, 2u, 3u, 0u, true);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->config.source_caps.count == 3u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_pdos_rejects_a_bad_list(void) {
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+    const uint32_t before = ppm->config.sink_caps.pdos[0];
+
+    // 9 V first: the stack relies on PDO1 being vSafe5V.
+    uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_sink(9000, 3000, true, false, false, true, true),
+        ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true),
+    };
+    send_set_pdos(ppm, false, pdos, 2u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+
+    // A Battery PDO (type 01b): we only speak Fixed.
+    pdos[0] = pdos[1];
+    pdos[1] = (1u << 30) | pdos[0];
+    send_set_pdos(ppm, false, pdos, 2u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+
+    // Nothing at all, and more than SPR allows.
+    send_set_pdos(ppm, false, pdos, 0u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    send_set_pdos_chunk(ppm, false, pdos, 2u, 8u, 0u, false);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+
+    TEST_ASSERT(ppm->config.sink_caps.count == 1u);
+    TEST_ASSERT(ppm->config.sink_caps.pdos[0] == before);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static uint8_t g_stub_pdos_accept_calls;
+static bool g_stub_pdos_accept_last_source;
+static bool stub_pdos_accept_up_to_15v(void* ctx, bool source, const UcsiPpmPdoList* pdos) {
+    (void)ctx;
+    g_stub_pdos_accept_calls++;
+    g_stub_pdos_accept_last_source = source;
+    for(uint8_t i = 0; i < pdos->count; ++i) {
+        if(ucsi_ppm_pdo_fixed_voltage_mv(pdos->pdos[i]) > 15000u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool test_cmd_set_pdos_asks_the_product(void) {
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    cfg.pdos_accept = stub_pdos_accept_up_to_15v;
+    ucsi_ppm_init(ppm, &cfg);
+    g_stub_pdos_accept_calls = 0u;
+
+    uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(20000, 3000, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, pdos, 2u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    TEST_ASSERT(g_stub_pdos_accept_calls == 1u);
+    TEST_ASSERT(g_stub_pdos_accept_last_source);
+    TEST_ASSERT(ppm->config.source_caps.count == 1u);
+
+    pdos[1] = ucsi_ppm_pdo_fixed_source(15000, 3000, true, false, true, true);
+    send_set_pdos(ppm, true, pdos, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(g_stub_pdos_accept_calls == 2u);
+    TEST_ASSERT(ppm->config.source_caps.count == 2u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_set_power_level_without_contract_rejected(void) {
     UcsiPpm* ppm = mock_attach(false);
     // Still in WaitForCapabilities — no contract yet.
@@ -9032,6 +9259,11 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_set_power_level_source_no_request_is_a_hard_reset),
     TEST_ENTRY(test_set_power_level_source_bad_request_keeps_the_contract),
     TEST_ENTRY(test_set_power_level_source_needs_a_source_contract),
+    TEST_ENTRY(test_cmd_set_pdos_source_readvertises),
+    TEST_ENTRY(test_cmd_set_pdos_sink_requests_again),
+    TEST_ENTRY(test_cmd_set_pdos_in_chunks),
+    TEST_ENTRY(test_cmd_set_pdos_rejects_a_bad_list),
+    TEST_ENTRY(test_cmd_set_pdos_asks_the_product),
     TEST_ENTRY(test_set_power_level_without_contract_rejected),
 
     // L2 GET_PDOS partner-side (cached Source_Capabilities).

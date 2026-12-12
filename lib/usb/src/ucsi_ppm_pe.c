@@ -152,7 +152,8 @@ typedef enum {
     PeDeferredAmsPrSwapToSource,
     PeDeferredAmsPrSwapToSink,
     PeDeferredAmsRequestRetry, // the Request a Wait put off, see pe_snk_retry_request
-    PeDeferredAmsSrcCaps, // a re-advertisement after SET_POWER_LEVEL, see pe_src_readvertise
+    PeDeferredAmsSrcCaps, // a re-advertisement after SET_POWER_LEVEL or SET_PDOS, see pe_src_readvertise
+    PeDeferredAmsSnkReselect, // a new Request after SET_PDOS replaced our sink caps
 } PeDeferredAms;
 
 static bool pe_ams_start_allowed(const UcsiPpm* ppm);
@@ -1591,6 +1592,9 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsSrcCaps:
         status = pe_src_readvertise(ppm);
         break;
+    case PeDeferredAmsSnkReselect:
+        status = ucsi_ppm_pe_snk_caps_changed(ppm);
+        break;
     case PeDeferredAmsNone:
         break;
     }
@@ -1728,6 +1732,48 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
     }
     UCSI_LOG_I(ppm, "power level %lu mW / %u mA: %u of %u pdos stay, re-advertising", (unsigned long)max_power_mw, (unsigned)max_current_ma, (unsigned)after.count, (unsigned)ppm->config.source_caps.count);
     return pe_src_readvertise(ppm);
+}
+
+UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
+    // SET_PDOS cancels what SET_POWER_LEVEL did (commands.md §2.28): the caps
+    // were cut from a list that no longer exists.
+    ppm->pe_src_max_power_mw = 0u;
+    ppm->pe_src_max_current_ma = 0u;
+    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) {
+        return UcsiPpmStatusOk;
+    }
+    UCSI_LOG_I(ppm, "source caps replaced, %u pdos, re-advertising", (unsigned)ppm->config.source_caps.count);
+    return pe_src_readvertise(ppm);
+}
+
+UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
+    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
+        return UcsiPpmStatusOk;
+    }
+    if(ppm->pe_received_pdo_count == 0u) {
+        return UcsiPpmStatusOk;
+    }
+
+    uint16_t current_ma = 0u;
+    const uint8_t pos = pe_select_pdo(ppm, &current_ma);
+    if(pos == 0u) {
+        return UcsiPpmStatusOk;
+    }
+    const uint32_t rdo = pe_build_rdo(pos, current_ma, true);
+    if(rdo == ppm->pe_contract_rdo) {
+        UCSI_LOG_I(ppm, "sink caps replaced, the contract still fits");
+        return UcsiPpmStatusOk;
+    }
+    if(!pe_ams_start_allowed(ppm)) {
+        return pe_defer_ams(ppm, PeDeferredAmsSnkReselect, 0u, false);
+    }
+    UCSI_LOG_I(ppm, "sink caps replaced, requesting pdo%u at %u mA", (unsigned)pos, (unsigned)current_ma);
+    if(!pe_transmit_request(ppm, rdo)) {
+        pe_to_error(ppm);
+        return UcsiPpmStatusHalError;
+    }
+    ucsi_ppm_prl_flush_tx(ppm);
+    return UcsiPpmStatusOk;
 }
 
 // True while a PR_Swap is mid-flight — used by TC to suppress the AttachedSnk

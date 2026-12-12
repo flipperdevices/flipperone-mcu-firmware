@@ -35,6 +35,20 @@ UcsiPpmPdo ucsi_ppm_pdo_fixed_sink(
     bool usb_comms,
     bool dual_role_data);
 
+// Fields of a Fixed Supply PDO, either direction. The voltage and current
+// are meaningful only when ucsi_ppm_pdo_is_fixed says so.
+bool ucsi_ppm_pdo_is_fixed(UcsiPpmPdo pdo);
+uint16_t ucsi_ppm_pdo_fixed_voltage_mv(UcsiPpmPdo pdo);
+uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo);
+
+// The product's say on a PDO list the OPM wants to install with SET_PDOS
+// (commands.md §2.28), source_caps when `source`, sink_caps otherwise. The
+// core has checked the shape already: 1..7 Fixed PDOs, the first at 5 V.
+// Return false to refuse: the command fails with PPM Policy Conflict and
+// nothing changes. Optional; NULL takes any well-formed list, which lets a
+// host advertise what the hardware cannot deliver.
+typedef bool (*UcsiPpmPdosAcceptFn)(void* ctx, bool source, const UcsiPpmPdoList* pdos);
+
 typedef enum {
     UcsiPpmCcModeRpOnly,
     UcsiPpmCcModeRdOnly,
@@ -77,6 +91,7 @@ typedef struct {
     UcsiPpmPowerSupplySetFn power_supply_set;
     UcsiPpmHasAltPowerFn has_alt_power;
     UcsiPpmSinkCurrentLimitFn sink_current_limit; // optional; see ucsi_ppm_hal.h
+    UcsiPpmPdosAcceptFn pdos_accept; // optional; see above
 
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
     UcsiPpmGpioWriteFn gpio_write_vbus_discharge;

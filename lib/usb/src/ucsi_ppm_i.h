@@ -74,6 +74,7 @@ typedef struct {
 #define UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS     0x12u
 #define UCSI_PPM_OPCODE_GET_ERROR_STATUS         0x13u
 #define UCSI_PPM_OPCODE_SET_POWER_LEVEL          0x14u
+#define UCSI_PPM_OPCODE_SET_PDOS                 0x1Du
 #define UCSI_PPM_OPCODE_MAX                      0x22u
 
 // CCI bits (commands.md §1.1, Table 4-3).
@@ -154,6 +155,14 @@ struct UcsiPpm {
     // SET_UOR bit 2 / SET_PDR bit 2.
     bool accept_dr_swap;
     bool accept_pr_swap;
+
+    // SET_PDOS may arrive in chunks (commands.md §2.28): the list collects
+    // here until End of Message, set_pdos_next_index is the Data Index the
+    // next chunk must carry (0 between series, so any series starts over).
+    UcsiPpmPdoList set_pdos_stage;
+    uint8_t set_pdos_stage_total;
+    uint8_t set_pdos_next_index;
+    bool set_pdos_stage_source;
 
     // Accumulated Error Information bitmap (commands.md §2.18). Set on
     // command failures; cleared on PPM_RESET or ACK_CC_CI that confirmed

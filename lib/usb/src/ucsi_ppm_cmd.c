@@ -101,6 +101,14 @@
 #define BIT_SET_POWER_LEVEL_LSB_CONTROL     35u
 #define BIT_SET_POWER_LEVEL_OP_CURRENT      36u
 #define WIDTH_SET_POWER_LEVEL_OP_CURRENT   7u
+
+// SET_PDOS (commands.md §2.28).
+#define BIT_SET_PDOS_SOURCE                26u
+#define BIT_SET_PDOS_NUM_PDOS              27u
+#define WIDTH_SET_PDOS_NUM_PDOS            4u
+#define BIT_SET_PDOS_DATA_INDEX            31u
+#define WIDTH_SET_PDOS_DATA_INDEX          7u
+#define BIT_SET_PDOS_END_OF_MESSAGE        38u
 #define SET_POWER_LEVEL_OP_CURRENT_STEP_MA 50u
 
 // --- byte / field helpers --------------------------------------------------
@@ -615,6 +623,92 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
+// SET_PDOS (commands.md §2.28) replaces our own source or sink PDO list. The
+// OPM may split the list over several commands: Data Index 0 opens a series,
+// each chunk appends what MESSAGE_OUT holds, End of Message closes it, and
+// only then is anything checked or applied. A chunk out of order fails and
+// drops the series. The shape we insist on is what the rest of the stack
+// assumes (pd-scope.md §2): Fixed PDOs only, vSafe5V first, at most seven.
+// Beyond that the product decides through config.pdos_accept.
+static uint32_t handle_set_pdos(UcsiPpm* ppm) {
+    // Connector 0 is the broadcast form the command defines; with one
+    // connector it names the same port.
+    const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
+    if(connector > UCSI_PPM_NUM_CONNECTORS) {
+        return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
+    }
+    const bool source = control_get_field(ppm, BIT_SET_PDOS_SOURCE, 1u) != 0u;
+    const uint8_t total = (uint8_t)control_get_field(ppm, BIT_SET_PDOS_NUM_PDOS, WIDTH_SET_PDOS_NUM_PDOS);
+    const uint8_t index = (uint8_t)control_get_field(ppm, BIT_SET_PDOS_DATA_INDEX, WIDTH_SET_PDOS_DATA_INDEX);
+    const bool end = control_get_field(ppm, BIT_SET_PDOS_END_OF_MESSAGE, 1u) != 0u;
+    const uint8_t data_length = ppm->regfile[UCSI_PPM_OFFSET_CONTROL + 1u];
+
+    if(index == 0u) {
+        // A new series, whatever an unfinished one had collected is gone.
+        // Number of PDOs is only required here (later chunks may repeat it).
+        ppm->set_pdos_stage.count = 0u;
+        ppm->set_pdos_stage_total = total;
+        ppm->set_pdos_stage_source = source;
+        ppm->set_pdos_next_index = 0u;
+        if(total == 0u || total > UCSI_PPM_MAX_PDOS) {
+            return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+        }
+    } else if(index != ppm->set_pdos_next_index || source != ppm->set_pdos_stage_source) {
+        UCSI_LOG_W(ppm, "set_pdos chunk %u out of order, expected %u", (unsigned)index, (unsigned)ppm->set_pdos_next_index);
+        ppm->set_pdos_next_index = 0u;
+        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    }
+    if(data_length % PDO_BYTES != 0u || ppm->set_pdos_stage.count + data_length / PDO_BYTES > ppm->set_pdos_stage_total) {
+        ppm->set_pdos_next_index = 0u;
+        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    }
+    const uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_OUT];
+    for(uint8_t i = 0; i < data_length / PDO_BYTES; ++i) {
+        ppm->set_pdos_stage.pdos[ppm->set_pdos_stage.count++] = read_le32(&msg[i * PDO_BYTES]);
+    }
+    ppm->set_pdos_next_index = (uint8_t)(index + 1u);
+    if(!end) {
+        return UCSI_PPM_CCI_COMMAND_COMPLETED;
+    }
+    ppm->set_pdos_next_index = 0u;
+
+    const UcsiPpmPdoList* list = &ppm->set_pdos_stage;
+    if(list->count != ppm->set_pdos_stage_total) {
+        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    }
+    for(uint8_t i = 0; i < list->count; ++i) {
+        const bool fixed = ucsi_ppm_pdo_is_fixed(list->pdos[i]);
+        if(!fixed || (i == 0u && ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[0]) != 5000u)) {
+            UCSI_LOG_W(
+                ppm,
+                "set_pdos pdo%u %08lX refused: %s",
+                (unsigned)(i + 1u),
+                (unsigned long)list->pdos[i],
+                fixed ? "the first must be 5 V" : "not a fixed supply");
+            return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+        }
+    }
+    if(ppm->config.pdos_accept && !ppm->config.pdos_accept(ppm->config.hal_ctx, source, list)) {
+        UCSI_LOG_W(ppm, "set_pdos: %u %s pdos refused by the product", (unsigned)list->count, source ? "source" : "sink");
+        return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    }
+
+    UcsiPpmStatus status;
+    if(source) {
+        ppm->config.source_caps = *list;
+        status = ucsi_ppm_pe_src_caps_changed(ppm);
+    } else {
+        ppm->config.sink_caps = *list;
+        status = ucsi_ppm_pe_snk_caps_changed(ppm);
+    }
+    if(status != UcsiPpmStatusOk) {
+        // The list is in place and serves the next negotiation; what failed
+        // is telling the partner now.
+        return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
+    }
+    return UCSI_PPM_CCI_COMMAND_COMPLETED;
+}
+
 // GET_CABLE_PROPERTY answers (commands.md §2.16). We never talk to the cable
 // plug (no SOP'), so what we report is the floor Type-C R2.0 guarantees for
 // any cable without an e-marker: passive, VBUS carried, 3 A (§4.6.1), USB 2.0
@@ -825,6 +919,9 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         break;
     case UCSI_PPM_OPCODE_SET_POWER_LEVEL:
         result_cci = handle_set_power_level(ppm);
+        break;
+    case UCSI_PPM_OPCODE_SET_PDOS:
+        result_cci = handle_set_pdos(ppm);
         break;
     default:
         result_cci = handle_not_supported(ppm);

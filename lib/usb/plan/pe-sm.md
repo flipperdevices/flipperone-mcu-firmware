@@ -236,7 +236,7 @@ Source-side `SET_POWER_LEVEL` (см. [`commands.md`](commands.md) §2.19 и §8.
 - `PE_internal: send_pr_swap_request` (от PPM, см. [`commands.md`](commands.md) §2.10 SET_PDR) → `PE_PRS_SRC_SNK_Send_Swap`.
 - `PE_internal: send_dr_swap_request` (от PPM, см. [`commands.md`](commands.md) §2.9 SET_UOR) → `PE_DRS_DFP_UFP_Send_Swap`.
 - `PE_internal: send_get_sink_cap` (от PPM, для GET_PDOS с Partner=1) → `PE_SRC_Get_Sink_Cap`.
-- `PE_internal: source_caps_changed` (от PPM, SET_PDOS обновил наши PDO) → `PE_SRC_Send_Capabilities` (renegotiate).
+- `PE_internal: source_caps_changed` (от PPM, SET_PDOS обновил наши PDO) → `ucsi_ppm_pe_src_caps_changed` → `SrcReadvertise` (§2.2.2), ограничения SET_POWER_LEVEL сняты.
 - `PE_internal: set_power_level` (от PPM) → `ucsi_ppm_pe_src_set_power_level` → `SrcReadvertise` (§2.2.2).
 
 ### 2.7 PE_SRC_Capability_Response
@@ -415,7 +415,7 @@ Source-side `SET_POWER_LEVEL` (см. [`commands.md`](commands.md) §2.19 и §8.
 - `PE_internal: send_pr_swap_request` → `PE_PRS_SNK_SRC_Send_Swap`.
 - `PE_internal: send_dr_swap_request` → `PE_DRS_UFP_DFP_Send_Swap`.
 - `PE_internal: send_get_source_cap` (от PPM для GET_PDOS Partner=1) → `PE_SNK_Get_Source_Cap`.
-- `PE_internal: sink_caps_changed` (от PPM SET_PDOS) → отправить Request с новым target → `PE_SNK_Select_Capability`.
+- `PE_internal: sink_caps_changed` (от PPM SET_PDOS) → `ucsi_ppm_pe_snk_caps_changed`: выбор заново из сохранённых Source_Capabilities (`pe_select_pdo`), Request только если он сдвинулся → `PE_SNK_Select_Capability`; за SinkTxNG паркуется (`PeDeferredAmsSnkReselect`).
 - `PE_internal: set_power_level` → renegotiate → `PE_SNK_Select_Capability`.
 
 ### 3.7 PE_SNK_Get_Source_Cap

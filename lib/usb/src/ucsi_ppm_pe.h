@@ -122,6 +122,18 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
 // Driven by L2 SET_POWER_LEVEL on the source direction.
 UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_mw, uint16_t max_current_ma);
 
+// config.source_caps was replaced (L2 SET_PDOS). Drops the SET_POWER_LEVEL
+// caps and, with a source contract in place, re-sends Source_Capabilities so
+// the partner picks from the new list; outside PE_SRC_Ready the list simply
+// serves the next advertisement. Ok also when nothing had to be sent.
+UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm);
+
+// config.sink_caps was replaced (L2 SET_PDOS). With a sink contract in
+// place, picks again from the Source_Capabilities on record and Requests
+// when the choice moved, parked behind SinkTxNG like any sink AMS; outside
+// PE_SNK_Ready the list answers the next Get_Sink_Cap and negotiation.
+UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm);
+
 // PRL hands every deduplicated SOP message here. PE inspects msg_type and
 // advances the state machine. Non-SOP messages are dropped.
 void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);

@@ -119,6 +119,14 @@ typedef bool (*UsbPdHasAltPowerFn)(void* context);
 typedef void (
     *UsbPdSinkCurrentLimitFn)(void* context, uint16_t current_ma, UcsiPpmSinkLimitSource source);
 
+/** The product's say on a PDO list the OPM wants to install with UCSI
+ * SET_PDOS: `source` for source_caps, else sink_caps. The core has checked
+ * the shape (1..7 Fixed PDOs, the first at 5 V); this is where the hardware
+ * limits go. Return false to refuse, the command then fails with PPM Policy
+ * Conflict and nothing changes. Optional; NULL accepts any well-formed
+ * list. Worker thread context. */
+typedef bool (*UsbPdPdosAcceptFn)(void* context, bool source, const UcsiPpmPdoList* pdos);
+
 /** UCSI alert towards the OPM: CCI has news (command completed or connector
  * change). Fired from the worker thread after the register file image is
  * refreshed — typically used to raise the intercom interrupt line. */
@@ -157,6 +165,7 @@ typedef struct {
     UsbPdPowerSupplySetFn power_supply_set; /**< Required. */
     UsbPdHasAltPowerFn has_alt_power; /**< Optional. */
     UsbPdSinkCurrentLimitFn sink_current_limit_set; /**< Optional but strongly advised. */
+    UsbPdPdosAcceptFn pdos_accept; /**< Optional. */
     bool power_supply_ready_async; /**< See UsbPdPowerSupplySetFn. */
 
     /* --- OPM link --- */
