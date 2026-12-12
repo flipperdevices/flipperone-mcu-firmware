@@ -5791,6 +5791,139 @@ static UcsiPpm* mock_snk_ready(void) {
     return ppm;
 }
 
+// --- SET_SINK_PATH (commands.md §2.26) ---------------------------------------
+
+static int g_stub_sink_path_calls;
+static bool g_stub_sink_path_last;
+static bool g_stub_sink_path_answer = true;
+static bool stub_sink_path_set(void* ctx, bool enable) {
+    (void)ctx;
+    g_stub_sink_path_calls++;
+    g_stub_sink_path_last = enable;
+    return g_stub_sink_path_answer;
+}
+
+static void send_set_sink_path(UcsiPpm* ppm, bool enable) {
+    uint8_t payload[7] = {0};
+    payload[1] = (uint8_t)(1u | (enable ? 0x80u : 0u)); // connector 1, Sink Path bit 23
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_SET_SINK_PATH;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+}
+
+static bool connector_status_sink_path(UcsiPpm* ppm) {
+    uint8_t payload[7] = {0};
+    payload[1] = 1u;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    uint8_t msg[19];
+    ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 19, msg);
+    return (msg[87u / 8u] >> (87u % 8u)) & 1u; // Sink Path Status, bit 87
+}
+
+static bool test_cmd_set_sink_path_without_a_switch_is_not_supported(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    send_set_sink_path(ppm, false);
+    const uint32_t cci = read_cci(ppm);
+    TEST_ASSERT(cci & UCSI_PPM_CCI_NOT_SUPPORTED);
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(connector_status_sink_path(ppm));
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_sink_path_switches_the_product_and_the_status(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_path_set = stub_sink_path_set;
+    g_stub_sink_path_calls = 0;
+    g_stub_sink_path_answer = true;
+    TEST_ASSERT(connector_status_sink_path(ppm));
+
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(!(read_cci(ppm) & (UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_NOT_SUPPORTED)));
+    TEST_ASSERT(g_stub_sink_path_calls == 1);
+    TEST_ASSERT(!g_stub_sink_path_last);
+    TEST_ASSERT(!connector_status_sink_path(ppm));
+
+    // Off again is nothing to do: the product is not asked twice.
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(g_stub_sink_path_calls == 1);
+
+    send_set_sink_path(ppm, true);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(g_stub_sink_path_calls == 2);
+    TEST_ASSERT(g_stub_sink_path_last);
+    TEST_ASSERT(connector_status_sink_path(ppm));
+
+    // The product may refuse; the status then stays as it was.
+    g_stub_sink_path_answer = false;
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+    TEST_ASSERT(connector_status_sink_path(ppm));
+    g_stub_sink_path_answer = true;
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_sink_path_is_rejected_when_not_sinking(void) {
+    // As a source there is no sink path to switch.
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->config.sink_path_set = stub_sink_path_set;
+    g_stub_sink_path_calls = 0;
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+    TEST_ASSERT(g_stub_sink_path_calls == 0);
+    ucsi_ppm_free(ppm);
+
+    // Nor without a partner.
+    ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    cfg.sink_path_set = stub_sink_path_set;
+    ucsi_ppm_init(ppm, &cfg);
+    send_set_sink_path(ppm, true);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+    TEST_ASSERT(g_stub_sink_path_calls == 0);
+    ucsi_ppm_free(ppm);
+
+    // And never off when VBUS is all we run on.
+    ppm = mock_snk_ready();
+    ppm->config.sink_path_set = stub_sink_path_set;
+    ppm->config.has_alt_power = stub_no_alt_power;
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+    TEST_ASSERT(g_stub_sink_path_calls == 0);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_sink_path_comes_back_on_at_detach(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_path_set = stub_sink_path_set;
+    g_stub_sink_path_calls = 0;
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(!ppm->sink_path_enabled);
+
+    simulate_vbus_changed(ppm, false);
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk);
+    TEST_ASSERT(ppm->sink_path_enabled);
+    TEST_ASSERT(g_stub_sink_path_calls == 2);
+    TEST_ASSERT(g_stub_sink_path_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PD R3.0 §6.3.17 — anything we do not implement owes the partner a
 // Not_Supported. Staying silent stalls the partner's SenderResponseTimer and
 // it escalates to Soft_Reset and then Hard Reset, collapsing the connection.
@@ -9264,6 +9397,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_set_pdos_in_chunks),
     TEST_ENTRY(test_cmd_set_pdos_rejects_a_bad_list),
     TEST_ENTRY(test_cmd_set_pdos_asks_the_product),
+    TEST_ENTRY(test_cmd_set_sink_path_without_a_switch_is_not_supported),
+    TEST_ENTRY(test_cmd_set_sink_path_switches_the_product_and_the_status),
+    TEST_ENTRY(test_cmd_set_sink_path_is_rejected_when_not_sinking),
+    TEST_ENTRY(test_cmd_set_sink_path_comes_back_on_at_detach),
     TEST_ENTRY(test_set_power_level_without_contract_rejected),
 
     // L2 GET_PDOS partner-side (cached Source_Capabilities).

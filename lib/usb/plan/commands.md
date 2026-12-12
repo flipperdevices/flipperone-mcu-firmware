@@ -1198,6 +1198,19 @@ sink path при провайдер-моде или без партнёра → 
 
 - `Error Indicator = 1` если LPM в source mode (детали — через GET_ERROR_STATUS, error `Set Sink Path Rejected`).
 
+**Реализация** (`handle_set_sink_path`). Переключатель даёт продукт через
+необязательный хук `config.sink_path_set(ctx, enable)`; без него команда
+отвечает Not Supported (так сейчас на f2: у power service нет вызова,
+отключающего вход зарядника, см. [`todo.md`](todo.md)). С хуком: путь
+переключается только в Attached.SNK, и выключается только если
+`has_alt_power` говорит, что мы это переживём; иначе Error + `Set Sink
+Path Rejected`, хук не зовётся. Отказ хука — тот же Error. Повтор того
+же состояния — Command Completed без обращения к продукту. Флаг
+`sink_path_enabled` отражается в `Sink Path Status` GET_CONNECTOR_STATUS
+(§2.17 бит 87); detach, init и PPM_RESET возвращают его в 1, при detach
+с выключенным путём хук зовётся с `enable = 1`. Уведомление `Sink Path
+Status Change` на команду не поднимается — её прислал сам OPM.
+
 ---
 
 ### 2.27 CHUNKING_SUPPORT (0x1F) — MUST

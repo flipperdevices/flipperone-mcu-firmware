@@ -74,6 +74,7 @@ typedef struct {
 #define UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS     0x12u
 #define UCSI_PPM_OPCODE_GET_ERROR_STATUS         0x13u
 #define UCSI_PPM_OPCODE_SET_POWER_LEVEL          0x14u
+#define UCSI_PPM_OPCODE_SET_SINK_PATH            0x1Cu
 #define UCSI_PPM_OPCODE_SET_PDOS                 0x1Du
 #define UCSI_PPM_OPCODE_MAX                      0x22u
 
@@ -155,6 +156,12 @@ struct UcsiPpm {
     // SET_UOR bit 2 / SET_PDR bit 2.
     bool accept_dr_swap;
     bool accept_pr_swap;
+
+    // SET_SINK_PATH (commands.md §2.26): whether we are taking power from
+    // the partner's VBUS. The OPM may switch it off while attached as a
+    // sink; detach, init and PPM_RESET put it back on. Only meaningful with
+    // config.sink_path_set, without it the command is Not Supported.
+    bool sink_path_enabled;
 
     // SET_PDOS may arrive in chunks (commands.md §2.28): the list collects
     // here until End of Message, set_pdos_next_index is the Data Index the
@@ -444,6 +451,10 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm);
 // Reset L2 command state to defaults (cmd_state = Idle, notification_mask = 0).
 // Called from ucsi_ppm_init / ucsi_ppm_reset. Defined in ucsi_ppm_cmd.c.
 void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm);
+
+// Detach: a sink path the OPM switched off goes back on, so the next
+// partner is taken as the product expects. No-op when it was never off.
+void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm);
 
 #ifdef __cplusplus
 }

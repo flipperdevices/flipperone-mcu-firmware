@@ -461,6 +461,8 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     (void)ucsi_ppm_prl_reset(ppm);
     ucsi_ppm_prl_reset_spec_rev(ppm);
     ucsi_ppm_pe_on_detach(ppm);
+    // A sink path the OPM switched off was about this partner.
+    ucsi_ppm_cmd_sink_path_restore(ppm);
 
     // Tell OPM the partner is gone — but only on a genuine detach from
     // Attached.*. A failed-attach drop (AttachWait → Unattached without

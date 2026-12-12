@@ -49,6 +49,14 @@ uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo);
 // host advertise what the hardware cannot deliver.
 typedef bool (*UcsiPpmPdosAcceptFn)(void* ctx, bool source, const UcsiPpmPdoList* pdos);
 
+// Switches the sink path, our draw from the partner's VBUS, on or off: UCSI
+// SET_SINK_PATH (commands.md §2.26). Called only while attached as a sink,
+// and off only when has_alt_power says we survive it. Return false if the
+// hardware cannot do it; the command then fails with Set Sink Path
+// Rejected. Optional; NULL makes the command Not Supported. The core
+// switches it back on at detach.
+typedef bool (*UcsiPpmSinkPathSetFn)(void* ctx, bool enable);
+
 typedef enum {
     UcsiPpmCcModeRpOnly,
     UcsiPpmCcModeRdOnly,
@@ -92,6 +100,7 @@ typedef struct {
     UcsiPpmHasAltPowerFn has_alt_power;
     UcsiPpmSinkCurrentLimitFn sink_current_limit; // optional; see ucsi_ppm_hal.h
     UcsiPpmPdosAcceptFn pdos_accept; // optional; see above
+    UcsiPpmSinkPathSetFn sink_path_set; // optional; see above
 
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
     UcsiPpmGpioWriteFn gpio_write_vbus_discharge;

@@ -13,19 +13,7 @@
 
 ---
 
-## 1. Обязательные UCSI-команды, которых нет 🟢
-
-В [`commands.md`](commands.md) помечены MUST, в `ucsi_ppm_cmd.c` падают в
-`default` и отвечают Not Supported. Хост у нас — стандартный Linux-драйвер
-`ucsi`, и проверка по его исходникам (2026-10-14) показала, что ни одну из
-них он при нашем GET_CAPABILITY не шлёт, поэтому для v1 они не блокируют:
-
-- [ ] **SET_SINK_PATH (0x1C)** — драйвер не шлёт никогда.
-
-Если понадобится полная спековая комплектность (другой OPM, сертификация),
-все небольшие.
-
-## 2. Policy Engine 🟡
+## 1. Policy Engine 🟡
 
 - [ ] 🟡 **GET_ERROR_STATUS от Linux всегда читает 0.** `handle_ack_cc_ci`
       обнуляет `error_info` на ACK команды с Error Indicator
@@ -35,6 +23,12 @@
       проверено по flipper-linux-kernel 2026-12-12). В dmesg остаётся
       «unknown error 0» вместо причины. Очищать Error Information по
       GET_ERROR_STATUS и PPM_RESET, не по ACK.
+- [ ] 🟢 **SET_SINK_PATH отвечает Not Supported.** Ядро умеет
+      переключать sink path через хук `sink_path_set`, но power service
+      не даёт вызова, отключающего вход bq25792 (`EN_HIZ`,
+      `power_bq2579x_set_power_switch` — только ship/shutdown). Когда
+      появится — задать хук в `pd_config_fill`; Linux `ucsi` команду не
+      шлёт, так что для v1 не блокирует.
 - [ ] 🟢 **Negotiated Power Level Change notification** не поднимается ни
       одной ролью: после SET_POWER_LEVEL (sink или source) и после Request
       партнёра с другим уровнем OPM узнаёт о новом RDO только из
@@ -69,7 +63,7 @@
       `cmd_state` под это заложен; тогда драйвер получит ошибку сразу из
       `ucsi_role_cmd`.
 
-## 3. Type-C 🟡
+## 2. Type-C 🟡
 
 - [ ] 🟢 **Try.SRC / Try.SNK** ([`type-c-sm.md`](type-c-sm.md) §10.1) — выбор
       предпочтительной роли при встрече с другим DRP (ноутбук, DRP-зарядка).
@@ -80,7 +74,7 @@
 - [ ] **Debug Accessory** принимается как обычный sink (§10.3). Осознанно, но
       проверить на реальном debug-кабеле хотя бы раз.
 
-## 4. Что сознательно не делаем в v1
+## 3. Что сознательно не делаем в v1
 
 Чтобы не возвращаться к этому в обсуждениях:
 

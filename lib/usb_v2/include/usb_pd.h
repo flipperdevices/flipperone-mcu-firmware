@@ -127,6 +127,14 @@ typedef void (
  * list. Worker thread context. */
 typedef bool (*UsbPdPdosAcceptFn)(void* context, bool source, const UcsiPpmPdoList* pdos);
 
+/** Switch the sink path, our draw from the partner's VBUS, on or off: UCSI
+ * SET_SINK_PATH. Called only while attached as a sink, and off only when
+ * has_alt_power says we survive it; the core switches it back on at detach.
+ * Return false if the hardware cannot do it, the command then fails with
+ * Set Sink Path Rejected. Optional; NULL makes the command Not Supported.
+ * Worker thread context. */
+typedef bool (*UsbPdSinkPathSetFn)(void* context, bool enable);
+
 /** UCSI alert towards the OPM: CCI has news (command completed or connector
  * change). Fired from the worker thread after the register file image is
  * refreshed — typically used to raise the intercom interrupt line. */
@@ -166,6 +174,7 @@ typedef struct {
     UsbPdHasAltPowerFn has_alt_power; /**< Optional. */
     UsbPdSinkCurrentLimitFn sink_current_limit_set; /**< Optional but strongly advised. */
     UsbPdPdosAcceptFn pdos_accept; /**< Optional. */
+    UsbPdSinkPathSetFn sink_path_set; /**< Optional. */
     bool power_supply_ready_async; /**< See UsbPdPowerSupplySetFn. */
 
     /* --- OPM link --- */

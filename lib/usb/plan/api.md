@@ -338,6 +338,7 @@ typedef void (*UcsiPpmLogFn)(
 | `power_supply_set`             | tick                    | нет — должен быть async (PSU сам сообщит готовность через `notify_power_supply_ready`) |
 | `has_alt_power`                | tick                    | нет — должен быть O(1) |
 | `pdos_accept`                  | register_write (SET_PDOS) | нет — чистая проверка списка |
+| `sink_path_set`                | register_write (SET_SINK_PATH), tick (detach) | желательно нет¹ |
 | `log`                          | любой task-context²     | желательно нет¹    |
 
 ¹ Не блокирует библиотеку, но удлиняет `tick` → влияет на latency
@@ -388,6 +389,7 @@ typedef struct {
     UcsiPpmGpioReadFn        gpio_read_fusb302_int;      // см. §3.4: NULL если caller обеспечивает notify_fusb302_irq
     UcsiPpmGpioWriteFn       gpio_write_vbus_discharge;  // NULL = discharge не поддерживается
     UcsiPpmPdosAcceptFn      pdos_accept;                // NULL = SET_PDOS берёт любой корректный список
+    UcsiPpmSinkPathSetFn     sink_path_set;              // NULL = SET_SINK_PATH отвечает Not Supported
     UcsiPpmLogFn             log;                        // NULL = silent
 
     // ---- FUSB302 ----------------------------------------------------

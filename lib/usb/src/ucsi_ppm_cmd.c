@@ -102,6 +102,9 @@
 #define BIT_SET_POWER_LEVEL_OP_CURRENT      36u
 #define WIDTH_SET_POWER_LEVEL_OP_CURRENT   7u
 
+// SET_SINK_PATH (commands.md §2.26).
+#define BIT_SET_SINK_PATH_ENABLE 23u
+
 // SET_PDOS (commands.md §2.28).
 #define BIT_SET_PDOS_SOURCE                26u
 #define BIT_SET_PDOS_NUM_PDOS              27u
@@ -623,6 +626,50 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
+// SET_SINK_PATH (commands.md §2.26). Whether the command exists at all is
+// the product's call: without config.sink_path_set there is no switch to
+// throw and the answer is Not Supported. With it, the path can only be
+// switched while we are the one drawing, and only off when something else
+// keeps us alive; anything else is Set Sink Path Rejected. The OPM asked
+// for the change, so no Sink Path Status Change notification follows it.
+static uint32_t handle_set_sink_path(UcsiPpm* ppm) {
+    const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
+    if(connector != UCSI_PPM_NUM_CONNECTORS) {
+        return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
+    }
+    if(!ppm->config.sink_path_set) {
+        return handle_not_supported(ppm);
+    }
+    const bool enable = control_get_field(ppm, BIT_SET_SINK_PATH_ENABLE, 1u) != 0u;
+    if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) {
+        UCSI_LOG_W(ppm, "sink path %s refused: not sinking", enable ? "on" : "off");
+        return fail_with_error(ppm, UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+    }
+    if(!enable && !ppm->config.has_alt_power(ppm->config.hal_ctx)) {
+        UCSI_LOG_W(ppm, "sink path off refused: nothing else to run on");
+        return fail_with_error(ppm, UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+    }
+    if(enable != ppm->sink_path_enabled) {
+        if(!ppm->config.sink_path_set(ppm->config.hal_ctx, enable)) {
+            UCSI_LOG_W(ppm, "sink path %s refused by the product", enable ? "on" : "off");
+            return fail_with_error(ppm, UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
+        }
+        ppm->sink_path_enabled = enable;
+        UCSI_LOG_I(ppm, "sink path %s", enable ? "on" : "off");
+    }
+    return UCSI_PPM_CCI_COMMAND_COMPLETED;
+}
+
+void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm) {
+    if(ppm->sink_path_enabled) {
+        return;
+    }
+    ppm->sink_path_enabled = true;
+    if(ppm->config.sink_path_set && !ppm->config.sink_path_set(ppm->config.hal_ctx, true)) {
+        UCSI_LOG_W(ppm, "sink path back on at detach refused by the product");
+    }
+}
+
 // SET_PDOS (commands.md §2.28) replaces our own source or sink PDO list. The
 // OPM may split the list over several commands: Data Index 0 opens a series,
 // each chunk appends what MESSAGE_OUT holds, End of Message closes it, and
@@ -771,8 +818,9 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
         if(ppm->tc_orientation == (int)UcsiPpmPhyCc2) {
             write_field(msg, CONNSTAT_OFF_ORIENTATION, 1u, 1u);
         }
-        // Sink Path Status — 1 when consuming (sink-side attached).
-        if(!ppm->tc_role_is_src) {
+        // Sink Path Status — 1 when consuming (sink-side attached) and the
+        // OPM has not switched the path off with SET_SINK_PATH.
+        if(!ppm->tc_role_is_src && ppm->sink_path_enabled) {
             write_field(msg, CONNSTAT_OFF_SINK_PATH_STATUS, 1u, 1u);
         }
     }
@@ -825,6 +873,7 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm) {
     // commands.md §2.9 / §2.10 — accept swaps by default.
     ppm->accept_dr_swap = true;
     ppm->accept_pr_swap = true;
+    ppm->sink_path_enabled = true;
     ppm->error_info = 0u;
 }
 
@@ -919,6 +968,9 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         break;
     case UCSI_PPM_OPCODE_SET_POWER_LEVEL:
         result_cci = handle_set_power_level(ppm);
+        break;
+    case UCSI_PPM_OPCODE_SET_SINK_PATH:
+        result_cci = handle_set_sink_path(ppm);
         break;
     case UCSI_PPM_OPCODE_SET_PDOS:
         result_cci = handle_set_pdos(ppm);
