@@ -15,7 +15,7 @@ The RP2350 OTP is 4096 rows of 24 bits, in 64 pages of 64 rows.
 | `0x080..0x0BF` | 2 | Boot keys |
 | `0x0C0..0x0D1` | 3 | Block 1, the board |
 | `0x100..0x14E` | 4..5 | Block 2, the device |
-| `0x180..0x1EA` | 6..7 | Block 3, the signatures |
+| `0x180..0x1E9` | 6..7 | Block 3, the signatures |
 | `0x400..0x467` | 16..17 | USB white label, written with block 1 |
 | `0xF40..0xF7F` | 61 | Hardware keys |
 | `0xF80..0xFFF` | 62..63 | Page lock rows |
@@ -63,37 +63,46 @@ A block the firmware reads is one whose magic, index, version and CRC are right.
 
 ### Codes
 
-`display` (block 1) and `color` (block 2) hold codes from these tables; `FuriHalVersionDisplay` and `FuriHalVersionColor` in `furi_hal_version.h` and `DISPLAYS` and `COLORS` in `otp.py` follow them. 0 means not known. `device_info` prints the code and its name (`rp2350_otp1_display`, `rp2350_otp1_display_name`, `rp2350_otp2_color`, `rp2350_otp2_color_name`); a code this firmware does not know is named `Unknown`.
+`display` (block 1) and `color` (block 2) hold codes from these tables; `FuriHalVersionDisplay` and `FuriHalVersionColor` in `furi_hal_version.h` and `DISPLAYS` and `COLORS` in `otp.py` follow them. 0 means not known. `device_info` prints the name as `otp.py` takes it (`rp2350_otp1_mfg_display: default`), `unknown` for 0 or a block not written, and the number of a code this firmware does not know.
 
 | `display` | Name |
 | --- | --- |
-| 0 | Unknown |
-| 1 | Default |
+| 0 | unknown |
+| 1 | default |
 
 | `color` | Name |
 | --- | --- |
-| 0 | Unknown |
-| 1 | Black |
+| 0 | unknown |
+| 1 | black |
 
 A new code goes into all three places together. `otp.py` takes only codes of its tables, by name (any case) or number.
 
-### Block 3, the signatures (214 bytes)
+### Block 3, the signatures (212 bytes)
 
 | Field | Type | |
 | --- | --- | --- |
-| `key_id` | u16 | Key in `targets/f1/furi_hal/furi_hal_otp_keys.h` |
 | `curve` | u16 | 1: ECDSA P-256 with SHA-256 |
-| `public_key` | u8[64] | X ‖ Y. Equals the firmware's key `key_id` for the blocks to count as valid |
+| `public_key` | u8[64] | X ‖ Y, the key that made the signatures |
 | `block1_signature` | u8[64] | r ‖ s over `chip_id ‖ "-otp1-" ‖ block 1` |
 | `block2_signature` | u8[64] | r ‖ s over `chip_id ‖ "-otp2-" ‖ block 2` |
 
-The block names the key that made its signatures, but no key is trusted for being there: anyone can write a key and signatures of their own. The firmware and `otp.py verify` each check the block's key against the one they expect: the firmware's key `key_id`, or for `verify` the key given with `--public-key`. With the chip id in the signed data, the signatures belong to one chip, so a copy of another device's OTP does not verify.
+The block carries the key that made its signatures, but no key is trusted for being there: anyone can write a key and signatures of their own. So two things are checked apart, and a device is trusted only with both:
 
-`rp2350_otp_valid` in `device_info` is true when all three blocks are written and the signatures verify with a key the running firmware carries. Nothing else depends on it.
+- `rp2350_otp_sign_valid`: all three blocks are written, block 1 carries this chip's id and both signatures verify with the key block 3 carries. With the chip id in the signed data, the signatures belong to one chip, so a copy of another device's OTP does not verify.
+- `rp2350_otp_key`: the name of the firmware's key that block 3 carries (`targets/f1/furi_hal/furi_hal_otp_keys.h`), found by the key itself; `unknown` if the firmware does not carry it or block 3 is not written.
+
+| `sign_valid` | `key` | |
+| --- | --- | --- |
+| true | a name | trusted |
+| true | `unknown` | consistent, but signed with a key this firmware does not carry: a newer key, or anyone's own |
+| false | a name | the firmware's key, but a signature or the chip id does not match |
+| false | `unknown` | not all written, or broken |
+
+A key name is `[a-z0-9-]+`, never `unknown`, never reused; a test checks the table. Keys are found by the key, not by a number: adding one changes nothing for devices already made, removing one turns devices signed with it into `key: unknown` (that is how a key is retired, the development key from a release for one). Nothing else depends on these two.
 
 ## Writing
 
-The device refuses a block that is not valid itself (size, magic, index, version, CRC), a block whose rows hold other data, and a block 1 made for another chip or whose white label or BOOTSEL LED rows hold other data. Every check comes before the first write: a block refused leaves the OTP as it was. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 whose key the firmware does not carry, or whose signatures are wrong, is written all the same, and leaves `rp2350_otp_valid` false: until the firmware carries its key, or for good if a signature is wrong.
+The device refuses a block that is not valid itself (size, magic, index, version, CRC), a block whose rows hold other data, and a block 1 made for another chip or whose white label or BOOTSEL LED rows hold other data. Every check comes before the first write: a block refused leaves the OTP as it was. The rest is the writer's to check: the order of the blocks, and block 3's key and signatures (`otp.py verify`). A block 3 is written whatever its key, one the firmware does not carry yet too: it shows `rp2350_otp_key: unknown` until a firmware carries that key. A block 3 whose signatures are wrong leaves `rp2350_otp_sign_valid` false for good.
 
 Block 3 signs blocks 1 and 2 as the device holds them, so it is made after they are written: what `otp dump OTP1` and `otp dump OTP2` print goes to `otp.py create-otp3` as it is. Blocks 1 and 2 may be written in either order, on different stations.
 
@@ -147,7 +156,7 @@ What the bootrom shows over USB in BOOTSEL mode: VID `0x37C1`, PID `0xF102`, man
 
 Block 1 writes it before the block itself. Every row of the white label is checked as above first, so a white label that holds other data refuses block 1 with nothing written.
 
-In `device_info`, none of them part of `rp2350_otp_valid`:
+In `device_info`, none of them covered by the signatures:
 
 - `rp2350_otp_white_label`: the bootrom takes the white label: each flag of `USB_BOOT_FLAGS` by two of its three copies.
 - `rp2350_otp_white_label_content`: block 1 is valid and the white label holds what block 1 writes for its board id, every row, the address and the flags. False without a valid block 1.
@@ -159,14 +168,22 @@ The bootrom lights an LED in BOOTSEL mode when `BOOTSEL_LED_CFG` holds its pin a
 
 Block 1 writes it after the white label and before the block itself, active high (active low is broken in the bootrom). The enable flag is set only once the config row reads back right. A write cut short is finished the same way as the blocks; a config row that holds another pin refuses block 1 with nothing written. Page 1 is not locked: it holds the rest of the boot configuration.
 
-In `device_info`, neither part of `rp2350_otp_valid`:
+In `device_info`, neither covered by the signatures:
 
 - `rp2350_otp_bootsel_led_supported`: this firmware's board has a BOOTSEL LED (f2).
 - `rp2350_otp_bootsel_led`: both are written; false on a board without the LED.
 
+## device_info
+
+Every OTP key is always printed. A value that is not there, of any type, prints `unknown`: a block not written, a code 0, a name or model with no NUL, a region that is neither two capital letters nor `00`. Flags print `true` or `false`. `mfg_` marks what the device was made with, which may differ from what it holds now: `rp2350_otp1_mfg_display`, `rp2350_otp2_mfg_color`, `rp2350_otp2_mfg_cpu_id`, `rp2350_otp2_mfg_ram_gb`, `rp2350_otp2_mfg_ufs_gb`.
+
 ## Locks
 
 `rp2350_otp1_locked`, `rp2350_otp2_locked`, `rp2350_otp3_locked` and `rp2350_otp_white_label_locked` in `device_info` are true when every page of the block or of the white label has its lock row read only for Secure, Non-secure and bootloader access, each bit by two of its three copies. That is the lock that holds from the next reset on: a block written but not locked (`Written, but locking its pages failed`) reads `rp2350_otpN_valid` true and `rp2350_otpN_locked` false until the same block is sent again.
+
+## Room to grow
+
+More blocks can be added later, to devices already made, without a new layout version: pages 8..15 and 18..60 are free and unlocked (the pages of blocks 1..3 are locked whole, the rest of them included). A new block takes the same header with its own index (4 and up) and version, and needs its own signature bound to the chip id, since block 3 signs only blocks 1 and 2 and is locked. This firmware reads only blocks 1..3 at their own rows and ignores the rest, so it keeps working; a newer one may read a new block as a correction of block 2's fields. The white label and everything in locked pages stay as written.
 
 ## Tools
 
@@ -176,7 +193,7 @@ In `device_info`, neither part of `rp2350_otp_valid`:
 otp.py generate-key --private-key key.pem --public-key key.pub
 otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --display default --chip-id <rp2350_hardware_uid> --hex
 otp.py create-otp2 --eth0 ... --name ... --color black ... --hex
-otp.py create-otp3 --private-key key.pem --key-id 0 --otp1 <otp dump OTP1> --otp2 <otp dump OTP2> --hex
+otp.py create-otp3 --private-key key.pem --otp1 <otp dump OTP1> --otp2 <otp dump OTP2> --hex
 otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file> [--public-key key.pub]
 otp.py load <hex or file>
 ```
@@ -184,14 +201,14 @@ otp.py load <hex or file>
 - A block argument is the path of a file or, if there is no such file, hex as `otp dump` prints it (any case, spaces allowed). A block read is signed and verified as it is, byte for byte, even where its fields do not hold every byte (those after a string's NUL).
 - `create-otp*` print the block's fields and hex; `--hex` prints only the hex, `-o` saves it to a new file. `--timestamp` sets the header's, now by default.
 - `generate-key` makes a P-256 key pair. The private key file is created readable by its owner only. `--public-key` saves the public half, X ‖ Y, as one line of hex.
-- A new public key goes into `furi_hal_otp_keys.h` as a new braced entry at the end of the table: its index is the key id. `xxd` prints its bytes in the table's layout:
+- A new public key goes into `furi_hal_otp_keys.h` as a new entry, `.name` then `.key`, under a new name (above); the order means nothing. `xxd` prints its bytes in the table's layout:
 
   ```sh
-  xxd -r -p key.pub | xxd -i -c 22 | sed 's/^ */        /'
+  xxd -r -p key.pub | xxd -i -c 22 | sed 's/^ */                /'
   ```
 - `create-otp3` signs with any P-256 key; the device writes the block whatever the key.
-- `verify` checks both signatures with the expected public key, and that block 3 carries it. `--public-key` is PEM, 64 raw bytes, hex text of them, or a `furi_hal_otp_keys.h` (the key by block 3's `key_id`); without it, the `furi_hal_otp_keys.h` of this tree.
-- `load` prints a block and its hex.
+- `verify` checks both signatures with the key block 3 carries, as the firmware does, and that the key is one of `--public-key`'s, naming it: PEM, 64 raw bytes, hex text of them, or a `furi_hal_otp_keys.h`; without it, the `furi_hal_otp_keys.h` of this tree.
+- `load` prints a block and its hex; with `--public-key`, for block 3 also the name of its key, or `unknown`.
 - Exit code: 0 only when everything went right; 1 on an error or a block that does not verify; 2 on a bad command line, numbers out of their field's range included.
 
 On the device:

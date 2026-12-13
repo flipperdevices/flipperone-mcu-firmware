@@ -567,7 +567,7 @@ static const FuriHalOtpBlockLayout furi_hal_otp_blocks[FuriHalOtpBlockCount + 1]
 static_assert(sizeof(FuriHalOtpHeader) == 16, "OTP header size");
 static_assert(sizeof(FuriHalOtpBlock1Data) == 36, "OTP block 1 size");
 static_assert(sizeof(FuriHalOtpBlock2Data) == 158, "OTP block 2 size");
-static_assert(sizeof(FuriHalOtpBlock3Data) == 214, "OTP block 3 size");
+static_assert(sizeof(FuriHalOtpBlock3Data) == 212, "OTP block 3 size");
 static_assert(0x0C0 + sizeof(FuriHalOtpBlock1Data) / 2 <= 0x100, "OTP block 1 outgrows page 3");
 static_assert(0x100 + sizeof(FuriHalOtpBlock2Data) / 2 <= 0x180, "OTP block 2 outgrows pages 4..5");
 static_assert(0x180 + sizeof(FuriHalOtpBlock3Data) / 2 <= 0x200, "OTP block 3 outgrows pages 6..7");
@@ -575,7 +575,7 @@ static_assert(sizeof(FuriHalOtpBlock1Data) <= FURI_HAL_OTP_BLOCK_MAX_SIZE && siz
 static_assert(PICO_UNIQUE_BOARD_ID_SIZE_BYTES == FURI_HAL_OTP_CHIP_ID_SIZE, "chip id size");
 static_assert(FURI_HAL_OTP_KEY_SIZE == FURI_HAL_OTP_PUBLIC_SIZE, "public key size");
 
-// Bumped by every block written, so that furi_hal_otp_valid() looks again
+// Bumped by every block written, so that the signature check looks again
 static uint32_t furi_hal_otp_generation;
 
 static const FuriHalOtpBlockLayout* furi_hal_otp_block_layout(FuriHalOtpBlock block) {
@@ -754,32 +754,59 @@ static bool furi_hal_otp_signatures_ok(const FuriHalOtpBlock1Data* b1, const Fur
         FURI_LOG_E(TAG, "OTP block 1: made for another chip");
         return false;
     }
-    // The key the block carries is only trusted as one the firmware carries
-    if(b3->key_id >= COUNT_OF(furi_hal_otp_keys) || b3->curve != FuriHalOtpCurveSecp256r1 ||
-       memcmp(b3->public_key, furi_hal_otp_keys[b3->key_id], FURI_HAL_OTP_PUBLIC_SIZE)) {
-        FURI_LOG_E(TAG, "OTP block 3: unknown key %u or curve %u", b3->key_id, b3->curve);
+    if(b3->curve != FuriHalOtpCurveSecp256r1) {
+        FURI_LOG_E(TAG, "OTP block 3: unknown curve %u", b3->curve);
         return false;
     }
+    // With the key the block carries: whom it is is furi_hal_otp_key_find()'s
     return furi_hal_otp_signature_ok(b3->public_key, b1->chip_id, FuriHalOtpBlock1, b1, sizeof(*b1), b3->block1_signature) &&
            furi_hal_otp_signature_ok(b3->public_key, b1->chip_id, FuriHalOtpBlock2, b2, sizeof(*b2), b3->block2_signature);
 }
 
-bool furi_hal_otp_valid(void) {
+// The firmware's key that is this one, found by the key itself; NULL if none
+static const FuriHalOtpKey* furi_hal_otp_key_find(const uint8_t public_key[FURI_HAL_OTP_PUBLIC_SIZE]) {
+    for(size_t i = 0; i < COUNT_OF(furi_hal_otp_keys); i++) {
+        if(!memcmp(public_key, furi_hal_otp_keys[i].key, FURI_HAL_OTP_PUBLIC_SIZE)) {
+            return &furi_hal_otp_keys[i];
+        }
+    }
+    return NULL;
+}
+
+// Two ECDSA checks, about 140 ms: done again only after a block is written
+static void furi_hal_otp_check(bool* sign_valid, const FuriHalOtpKey** key) {
     static uint32_t checked_generation = UINT32_MAX;
     static bool valid = false;
+    static const FuriHalOtpKey* found = NULL;
 
     furi_hal_otp_acquire();
     if(checked_generation != furi_hal_otp_generation) {
         FuriHalOtpBlock1Data b1;
         FuriHalOtpBlock2Data b2;
         FuriHalOtpBlock3Data b3;
-        valid = furi_hal_otp_block_read(FuriHalOtpBlock1, &b1, sizeof(b1)) && furi_hal_otp_block_read(FuriHalOtpBlock2, &b2, sizeof(b2)) &&
-                furi_hal_otp_block_read(FuriHalOtpBlock3, &b3, sizeof(b3)) && furi_hal_otp_signatures_ok(&b1, &b2, &b3);
+        const bool b3_read = furi_hal_otp_block_read(FuriHalOtpBlock3, &b3, sizeof(b3));
+        found = b3_read ? furi_hal_otp_key_find(b3.public_key) : NULL;
+        valid = b3_read && furi_hal_otp_block_read(FuriHalOtpBlock1, &b1, sizeof(b1)) && furi_hal_otp_block_read(FuriHalOtpBlock2, &b2, sizeof(b2)) &&
+                furi_hal_otp_signatures_ok(&b1, &b2, &b3);
         checked_generation = furi_hal_otp_generation;
     }
-    const bool result = valid;
+    *sign_valid = valid;
+    *key = found;
     furi_hal_otp_release();
-    return result;
+}
+
+bool furi_hal_otp_sign_valid(void) {
+    bool sign_valid;
+    const FuriHalOtpKey* key;
+    furi_hal_otp_check(&sign_valid, &key);
+    return sign_valid;
+}
+
+const char* furi_hal_otp_key_name(void) {
+    bool sign_valid;
+    const FuriHalOtpKey* key;
+    furi_hal_otp_check(&sign_valid, &key);
+    return key ? key->name : NULL;
 }
 
 // Writing a block

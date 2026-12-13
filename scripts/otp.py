@@ -6,9 +6,9 @@ file with -o, and written on the device with `otp program OTP<n> <hex>`:
 
     otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --display default --chip-id <rp2350_hardware_uid> -o otp1.bin
     otp.py create-otp2 --eth0 ... --name ... -o otp2.bin
-    otp.py create-otp3 --private-key key.pem --key-id 0 --otp1 <hex or file> --otp2 <hex or file> -o otp3.bin
-    otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file>
-    otp.py load <hex or file>
+    otp.py create-otp3 --private-key key.pem --otp1 <hex or file> --otp2 <hex or file> -o otp3.bin
+    otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file> [--public-key FILE]
+    otp.py load <hex or file> [--public-key FILE]
 
 A block argument is the path of a file holding the block or, if there is no
 such file, hex as `otp dump OTP<n>` prints it (any case, spaces allowed). Sign
@@ -20,7 +20,8 @@ again, byte for byte. A block made anew differs (its timestamp at least) and
 the device refuses it, so -o never overwrites a file.
 
 Keys: the private key is PEM. A public key file is PEM, 64 raw bytes (X || Y),
-hex text of those 64 bytes, or furi_hal_otp_keys.h (the key by OTP3's key id).
+hex text of those 64 bytes, or furi_hal_otp_keys.h: its keys, by name, found by
+the key itself as the firmware does.
 
 Keys and signatures need the `cryptography` package, which the toolchain's Python has.
 
@@ -194,17 +195,16 @@ class Otp3(Block):
     """The signatures of OTP1 and OTP2, with the key that made them"""
 
     INDEX = 3
-    FORMAT = "<HH64s64s64s"
-    SIZE = 214
+    FORMAT = "<H64s64s64s"
+    SIZE = 212
 
-    key_id: int
     curve: int
     public_key: bytes  # X || Y
     otp1_signature: bytes  # r || s
     otp2_signature: bytes
 
     def values(self):
-        return self.key_id, self.curve, self.public_key, self.otp1_signature, self.otp2_signature
+        return self.curve, self.public_key, self.otp1_signature, self.otp2_signature
 
     @classmethod
     def from_values(cls, timestamp, values):
@@ -257,11 +257,11 @@ def parse_hex_text(text: str):
 
 
 def keys_header_table(text: str) -> list:
-    """Public keys of furi_hal_otp_keys.h, by key id"""
+    """(name, X || Y) of each key of furi_hal_otp_keys.h"""
     text = re.sub(r"//[^\n]*", "", text)
-    table = text[text.index("furi_hal_otp_keys") :]
-    table = table[table.index("{") + 1 : table.index("};")]
-    return [bytes(int(b, 16) for b in re.findall(r"0x([0-9a-fA-F]{2})", entry)) for entry in re.findall(r"\{([^{}]*)\}", table)]
+    table = text[text.index("furi_hal_otp_keys[]") :]
+    entries = re.findall(r'\.name\s*=\s*"([^"]*)"\s*,\s*\.key\s*=\s*\{([^{}]*)\}', table)
+    return [(name, bytes(int(b, 16) for b in re.findall(r"0x([0-9a-fA-F]{2})", key))) for name, key in entries]
 
 
 def public_bytes(public_key) -> bytes:
@@ -291,8 +291,9 @@ def load_private_key(path: str):
     return key
 
 
-def load_public_key(path: str, key_id: int) -> bytes:
-    """X || Y from a file: PEM, 64 raw bytes, hex text, or furi_hal_otp_keys.h (key key_id)"""
+def load_public_keys(path: str) -> list:
+    """(name, X || Y) of the keys of a file: PEM, 64 raw bytes or hex text hold
+    one, without a name; furi_hal_otp_keys.h holds the firmware's"""
     with open(path, "rb") as f:
         data = f.read()
     if data.lstrip().startswith(b"-----BEGIN PUBLIC KEY-----"):
@@ -300,21 +301,38 @@ def load_public_key(path: str, key_id: int) -> bytes:
 
         key = serialization.load_pem_public_key(data)
         check_curve(key, path)
-        return public_bytes(key)
+        return [(None, public_bytes(key))]
     if b"furi_hal_otp_keys" in data:
         keys = keys_header_table(data.decode("ascii"))
-        if key_id >= len(keys):
-            raise ValueError(f"{path}: no key id {key_id}, it has {len(keys)}")
-        return keys[key_id]
+        if not keys or any(len(key) != KEY_SIZE for _, key in keys):
+            raise ValueError(f"{path}: no table of {KEY_SIZE}-byte keys")
+        return keys
     if len(data) == KEY_SIZE:
-        return data
+        return [(None, data)]
     try:
         key = parse_hex_text(data.decode("ascii"))
     except UnicodeDecodeError:
         key = None
     if key is None or len(key) != KEY_SIZE:
         raise ValueError(f"{path}: not a public key: PEM, {KEY_SIZE} raw bytes, hex of them, or furi_hal_otp_keys.h")
-    return key
+    return [(None, key)]
+
+
+def expected_keys(args) -> tuple:
+    """(keys, where from): --public-key, or the furi_hal_otp_keys.h of this tree"""
+    if args.public_key:
+        return load_public_keys(args.public_key), args.public_key
+    if os.path.exists(KEYS_HEADER):
+        return load_public_keys(KEYS_HEADER), "the firmware's keys"
+    raise SystemExit("no --public-key, and no furi_hal_otp_keys.h next to this script")
+
+
+def key_found(keys: list, public_key: bytes):
+    """(found, name) of public_key among keys"""
+    for name, key in keys:
+        if key == public_key:
+            return True, name
+    return False, None
 
 
 def signed_data(chip_id: bytes, index: int, data: bytes) -> bytes:
@@ -374,7 +392,7 @@ def cmd_create_otp3(args):
         ecdsa = ec.ECDSA(hashes.SHA256(), deterministic_signing=True)
         r, s = decode_dss_signature(key.sign(signed_data(otp1.chip_id, index, data), ecdsa))
         signatures.append(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
-    show(Otp3(args.timestamp, args.key_id, CURVE_SECP256R1, public_bytes(key.public_key()), *signatures), args.output, args.hex)
+    show(Otp3(args.timestamp, CURVE_SECP256R1, public_bytes(key.public_key()), *signatures), args.output, args.hex)
 
 
 def cmd_verify(args):
@@ -386,15 +404,14 @@ def cmd_verify(args):
     (otp1, otp1_data), (_, otp2_data), (otp3, _) = read_block(args.otp1, Otp1), read_block(args.otp2, Otp2), read_block(args.otp3, Otp3)
     if otp3.curve != CURVE_SECP256R1:
         raise SystemExit(f"OTP3 curve {otp3.curve}: only {CURVE_SECP256R1} (P-256) is known")
-    if args.public_key:
-        expected, source = load_public_key(args.public_key, otp3.key_id), args.public_key
-    elif os.path.exists(KEYS_HEADER):
-        expected, source = load_public_key(KEYS_HEADER, otp3.key_id), f"the firmware's key id {otp3.key_id}"
+    keys, source = expected_keys(args)
+    ok, name = key_found(keys, otp3.public_key)
+    if ok:
+        print(f"Key: {name or 'the key'} of {source}")
     else:
-        raise SystemExit("no --public-key, and no furi_hal_otp_keys.h next to this script")
-    ok = otp3.public_key == expected
-    print(f"Key: {source}" if ok else f"Key: OTP3 carries another key than {source}")
-    public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + expected)
+        print(f"Key: OTP3 carries a key not in {source}")
+    # With the key OTP3 carries, as the firmware checks them
+    public = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + otp3.public_key)
     for index, data, signature in ((1, otp1_data, otp3.otp1_signature), (2, otp2_data, otp3.otp2_signature)):
         der = encode_dss_signature(int.from_bytes(signature[:32], "big"), int.from_bytes(signature[32:], "big"))
         try:
@@ -409,6 +426,10 @@ def cmd_verify(args):
 def cmd_load(args):
     block, data = read_block(args.block)
     show(block, hex_only=args.hex, data=data)
+    if args.public_key and isinstance(block, Otp3) and not args.hex:
+        keys, source = expected_keys(args)
+        found, name = key_found(keys, block.public_key)
+        print(f"  key            {(name or 'the key') if found else 'unknown'} ({source})")
 
 
 def parse_mac(text: str) -> bytes:
@@ -510,7 +531,6 @@ def main(argv=None):
     s = sub.add_parser("create-otp3", help="OTP3, the signatures of OTP1 and OTP2")
     add_output(s)
     s.add_argument("--private-key", required=True, help="private key file (PEM)")
-    s.add_argument("--key-id", type=parse_uint(16), required=True, help="the key's number in furi_hal_otp_keys.h")
     s.add_argument("--otp1", required=True, help=f"OTP1 as the device holds it: {block_help}")
     s.add_argument("--otp2", required=True, help=f"OTP2 as the device holds it: {block_help}")
     s.set_defaults(func=cmd_create_otp3)
@@ -525,6 +545,7 @@ def main(argv=None):
     s = sub.add_parser("load", help="print an OTP block")
     s.add_argument("block", help=block_help)
     s.add_argument("--hex", action="store_true", help="print only the block's hex")
+    s.add_argument("--public-key", help="for OTP3, name the key it carries among this file's (PEM, 64 raw bytes, hex, or furi_hal_otp_keys.h)")
     s.set_defaults(func=cmd_load)
 
     args = p.parse_args(argv)

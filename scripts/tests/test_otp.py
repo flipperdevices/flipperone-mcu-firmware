@@ -113,9 +113,19 @@ def test_region_is_two_letters_or_world():
             otp.parse_region(bad)
 
 
-def test_firmware_keys_header_is_read():
+def test_firmware_keys_are_named_as_device_info_needs():
+    """device_info prints the name, and unknown for a key the firmware lacks"""
     keys = otp.keys_header_table((ROOT / "targets/f1/furi_hal/furi_hal_otp_keys.h").read_text())
-    assert keys and all(len(key) == otp.KEY_SIZE for key in keys)
+    names = [name for name, _ in keys]
+    assert keys and all(len(key) == otp.KEY_SIZE for _, key in keys)
+    assert all(re.fullmatch(r"[a-z0-9-]+", name) and name != "unknown" for name in names), names
+    assert len(set(names)) == len(names) and len({key for _, key in keys}) == len(keys)
+
+
+def keys_header(*entries):
+    """A furi_hal_otp_keys.h of (name, key) entries, as the firmware writes it"""
+    body = "".join(f'    {{\n        .name = "{name}",\n        .key = {{ {", ".join(f"0x{b:02x}" for b in key)} }},\n    }},\n' for name, key in entries)
+    return f"static const FuriHalOtpKey furi_hal_otp_keys[] = {{\n{body}}};\n".encode()
 
 
 @pytest.fixture
@@ -126,7 +136,7 @@ def signed(tmp_path):
     assert run("generate-key", "--private-key", private, "--public-key", public) == 0
     otp1, otp2 = make_otp1().to_bytes().hex(), make_otp2().to_bytes().hex().upper()
     otp3 = tmp_path / "otp3.bin"
-    assert run("create-otp3", "--private-key", private, "--key-id", 0, "--otp1", otp1, "--otp2", otp2, "-o", otp3) == 0
+    assert run("create-otp3", "--private-key", private, "--otp1", otp1, "--otp2", otp2, "-o", otp3) == 0
     return tmp_path, public, otp1, otp2, otp3
 
 
@@ -140,12 +150,22 @@ def test_signed_blocks_verify_with_any_public_key_format(signed):
     formats = {
         "key.bin": raw,
         "key.pem": point.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo),
-        "keys.h": ("static const uint8_t furi_hal_otp_keys[][64] = {\n    {" + ", ".join(f"0x{b:02x}" for b in raw) + "},\n};\n").encode(),
+        "keys.h": keys_header(("dev", bytes(otp.KEY_SIZE)), ("prod-1", raw)),
     }
     for name, data in formats.items():
         (tmp_path / name).write_bytes(data)
     for path in [public] + [tmp_path / name for name in formats]:
         assert run("verify", "--otp1", otp1, "--otp2", otp2, "--otp3", otp3, "--public-key", path) == 0, path
+
+
+def test_load_names_the_key_of_otp3(signed, capsys):
+    tmp_path, public, _, _, otp3 = signed
+    (tmp_path / "keys.h").write_bytes(keys_header(("prod-1", bytes.fromhex(public.read_text()))))
+    assert run("load", otp3, "--public-key", tmp_path / "keys.h") == 0
+    assert "prod-1" in capsys.readouterr().out
+    (tmp_path / "other.h").write_bytes(keys_header(("dev", bytes(otp.KEY_SIZE))))
+    assert run("load", otp3, "--public-key", tmp_path / "other.h") == 0
+    assert "unknown" in capsys.readouterr().out
 
 
 def test_another_key_or_block_does_not_verify(signed):
@@ -161,7 +181,7 @@ def test_signing_is_deterministic(signed):
     tmp_path, _, otp1, otp2, otp3 = signed
     again = tmp_path / "again.bin"
     timestamp = otp.read_block(str(otp3))[0].timestamp
-    args = ("create-otp3", "--private-key", tmp_path / "key.pem", "--key-id", 0, "--otp1", otp1, "--otp2", otp2)
+    args = ("create-otp3", "--private-key", tmp_path / "key.pem", "--otp1", otp1, "--otp2", otp2)
     assert run(*args, "--timestamp", timestamp, "-o", again) == 0
     assert again.read_bytes() == otp3.read_bytes()
 
@@ -176,7 +196,7 @@ def test_blocks_are_signed_byte_for_byte(signed):
     otp2 = otp2_with_bytes_after_name()
     otp3 = tmp_path / "odd.otp3"
     args = ("--otp1", otp1, "--otp2", otp2.hex())
-    assert run("create-otp3", "--private-key", tmp_path / "key.pem", "--key-id", 0, *args, "-o", otp3) == 0
+    assert run("create-otp3", "--private-key", tmp_path / "key.pem", *args, "-o", otp3) == 0
     assert run("verify", *args, "--otp3", otp3, "--public-key", public) == 0
     signature = otp.Otp3.from_bytes(otp3.read_bytes()).otp2_signature
     key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), b"\x04" + bytes.fromhex(public.read_text()))
@@ -212,7 +232,7 @@ def test_bad_keys_fail_without_writing(signed):
     (tmp_path / "enc.pem").write_bytes(p256.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption))
     for key in ("p384.pem", "enc.pem", "missing.pem"):
         out = tmp_path / f"{key}.otp3"
-        assert run("create-otp3", "--private-key", tmp_path / key, "--key-id", 0, "--otp1", otp1, "--otp2", otp2, "-o", out) == 1, key
+        assert run("create-otp3", "--private-key", tmp_path / key, "--otp1", otp1, "--otp2", otp2, "-o", out) == 1, key
         assert not out.exists()
     assert run("verify", "--otp1", otp1, "--otp2", otp2, "--otp3", otp3, "--public-key", tmp_path / "missing.pub") == 1
 

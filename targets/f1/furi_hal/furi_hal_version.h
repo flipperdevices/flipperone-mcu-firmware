@@ -130,9 +130,9 @@ uint16_t furi_hal_version_get_hw_connect(void);
  */
 FuriHalVersionDisplay furi_hal_version_get_hw_display(void);
 
-/** Get hardware display name
+/** Get hardware display name, as otp.py names it
  *
- * @return     Display name, "Unknown" if not written or not known
+ * @return     Display name, NULL if not written, 0 or a code this firmware does not know
  */
 const char* furi_hal_version_get_hw_display_name(void);
 
@@ -141,9 +141,6 @@ bool furi_hal_version_is_otp_valid(FuriHalOtpBlock block);
 
 /** Whether the bootrom takes the USB white label OTP block 1 writes as written */
 bool furi_hal_version_is_usb_white_label_valid(void);
-
-/** Whether all OTP blocks are written and their signatures verify */
-bool furi_hal_version_is_otp_signed(void);
 
 /** When an OTP block was made, seconds since the epoch, 0 if not written */
 uint64_t furi_hal_version_get_otp_timestamp(FuriHalOtpBlock block);
@@ -160,15 +157,15 @@ const uint8_t* furi_hal_version_get_mac(FuriHalOtpMac mac);
  */
 FuriHalVersionColor furi_hal_version_get_hw_color(void);
 
-/** Get hardware body color name
+/** Get hardware body color name, as otp.py names it
  *
- * @return     Color name, "Unknown" if not written or not known
+ * @return     Color name, NULL if not written, 0 or a code this firmware does not know
  */
 const char* furi_hal_version_get_hw_color_name(void);
 
 /** Get hardware region name, two letters as OTP block 2 holds them
  *
- * @return     Hardware Region name, "Unknown" if unknown
+ * @return     Two capital letters or "00", NULL if not written or neither
  */
 const char* furi_hal_version_get_hw_region_name(void);
 
@@ -180,9 +177,6 @@ uint32_t furi_hal_version_get_ram_gb(void);
 
 /** UFS size OTP block 2 holds, in GB, 0 if not written */
 uint32_t furi_hal_version_get_ufs_gb(void);
-
-/** Key id OTP block 3 holds, 0 if not written */
-uint16_t furi_hal_version_get_sign_key_id(void);
 
 /** Curve OTP block 3 holds (FuriHalOtpCurve), 0 if not written */
 uint16_t furi_hal_version_get_sign_curve(void);
@@ -200,19 +194,19 @@ const uint8_t* furi_hal_version_get_otp_signature(FuriHalOtpBlock block);
 uint64_t furi_hal_version_get_hw_timestamp(void);
 
 /** Get hardware version code "<version>.F<target>.B<body>.C<connect>", as
- * OTP block 1 holds it, or "Unknown"
+ * OTP block 1 holds it, or NULL
  *
  * @return     Hardware version code C-string
  */
 const char* furi_hal_version_get_hw_version_code(void);
 
-/** Get model name OTP block 2 holds, or "Unknown"
+/** Get model name OTP block 2 holds, NULL if not written or not NUL terminated
  *
  * @return     Model name C-string
  */
 const char* furi_hal_version_get_model_ptr(void);
 
-/** Get device name OTP block 2 holds, or "Unknown"
+/** Get device name OTP block 2 holds, NULL if not written or not NUL terminated
  *
  * @return     Device name C-string
  */

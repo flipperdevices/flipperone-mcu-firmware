@@ -77,9 +77,8 @@ typedef struct __attribute__((packed)) {
 /* Block 3, version 1: the signatures */
 typedef struct __attribute__((packed)) {
     FuriHalOtpHeader header;
-    uint16_t key_id; /* a key the firmware carries, for furi_hal_otp_valid() */
     uint16_t curve; /* FuriHalOtpCurve */
-    uint8_t public_key[FURI_HAL_OTP_PUBLIC_SIZE]; /* equals the firmware's key_id, for furi_hal_otp_valid() */
+    uint8_t public_key[FURI_HAL_OTP_PUBLIC_SIZE]; /* the key that made the signatures */
     uint8_t block1_signature[FURI_HAL_OTP_SIGN_SIZE];
     uint8_t block2_signature[FURI_HAL_OTP_SIGN_SIZE];
     uint16_t crc;
@@ -131,12 +130,18 @@ FuriHalOtpError furi_hal_otp_block_program(FuriHalOtpBlock block, const void* da
  * it: permanent from the reset after the write */
 bool furi_hal_otp_block_locked(FuriHalOtpBlock block);
 
-/** Whether all three blocks are written and block 3's signatures verify with
- * a key the firmware carries */
-bool furi_hal_otp_valid(void);
+/** Whether all three blocks are written, block 1 carries this chip's id and
+ * block 3's signatures verify with the key block 3 carries. Says nothing of
+ * whom the key is: see furi_hal_otp_key_name(). */
+bool furi_hal_otp_sign_valid(void);
+
+/** Name of the firmware's key (furi_hal_otp_keys.h) that block 3 carries, NULL
+ * if block 3 is not written or the firmware does not carry its key. A trusted
+ * device has both furi_hal_otp_sign_valid() and a key name. */
+const char* furi_hal_otp_key_name(void);
 
 /** Whether the bootrom takes the USB white label as written: the flags of its
- * entries. Block 1 writes it; it is not part of furi_hal_otp_valid(). */
+ * entries. Block 1 writes it; signatures do not cover it. */
 bool furi_hal_otp_usb_white_label_valid(void);
 
 /** Whether the USB white label holds what block 1 writes for its board id:
@@ -153,5 +158,5 @@ bool furi_hal_otp_bootsel_led_supported(void);
 
 /** Whether the bootrom lights the board's BOOTSEL LED: BOOTSEL_LED_CFG holds
  * its pin and BOOT_FLAGS0.ENABLE_BOOTSEL_LED is set. Block 1 writes it; it is
- * not part of furi_hal_otp_valid(). False on a board without one. */
+ * not covered by the signatures. False on a board without one. */
 bool furi_hal_otp_bootsel_led_valid(void);
