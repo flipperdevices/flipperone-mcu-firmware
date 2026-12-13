@@ -4,7 +4,7 @@
 // Voltage field: 10 bits, in 50 mV units -> max 1023 * 50 = 51150 mV.
 // Current field: 10 bits, in 10 mA units -> max 1023 * 10 = 10230 mA.
 // Out-of-range values are silently truncated by the mask; validation is
-// done by ucsi_ppm_init (see plan/api.md §5.1).
+// done by ucsi_ppm_init (see docs/integration.md §2).
 #define PDO_FIXED_FIELD_MASK      0x3FFu
 #define PDO_FIXED_VOLTAGE_SHIFT   10
 #define PDO_FIXED_CURRENT_SHIFT   0
@@ -17,7 +17,7 @@
 
 // Source Fixed Supply PDO #1 flag bits (PD R3.0 Table 6-9).
 // Bits 28 (USB Suspend), 24 (Unchunked Ext Msgs), 23 (EPR Capable),
-// 21:20 (Peak Current) are fixed to zero per pd-scope.md §2.1.
+// 21:20 (Peak Current) are fixed to zero per docs/policy-engine.md §9.
 #define PDO_FIXED_SRC_DRP_BIT           (1u << 29)
 #define PDO_FIXED_SRC_UNCONSTRAINED_BIT (1u << 27)
 #define PDO_FIXED_SRC_USB_COMMS_BIT     (1u << 26)
@@ -25,7 +25,7 @@
 
 // Sink Fixed Supply PDO #1 flag bits (PD R3.0 Table 6-14).
 // Bits 24:23 (FRS required current) are fixed to zero — FRS is out of
-// scope (pd-scope.md §8). Bit 28 differs from source: here it means
+// scope (docs/policy-engine.md §9). Bit 28 differs from source: here it means
 // Higher Capability, in source it means USB Suspend Supported.
 #define PDO_FIXED_SNK_DRP_BIT           (1u << 29)
 #define PDO_FIXED_SNK_HIGHER_CAP_BIT    (1u << 28)

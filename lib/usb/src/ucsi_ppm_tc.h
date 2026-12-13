@@ -1,7 +1,7 @@
 #pragma once
 
 // L3 Type-C state machine — connector lifecycle.
-// Plan: lib/usb/plan/type-c-sm.md. This file is internal to ucsi_ppm.
+// Behaviour: docs/type-c.md. This file is internal to ucsi_ppm.
 //
 // Owns the Unattached ↔ AttachWait ↔ Attached transitions. Drives the
 // FUSB302 auto-TOGGLE feature for partner detection, picks CC orientation

@@ -42,7 +42,7 @@ uint16_t ucsi_ppm_pdo_fixed_voltage_mv(UcsiPpmPdo pdo);
 uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo);
 
 // The product's say on a PDO list the OPM wants to install with SET_PDOS
-// (commands.md §2.28), source_caps when `source`, sink_caps otherwise. The
+// (docs/ucsi-commands.md §7), source_caps when `source`, sink_caps otherwise. The
 // core has checked the shape already: 1..7 Fixed PDOs, the first at 5 V.
 // Return false to refuse: the command fails with PPM Policy Conflict and
 // nothing changes. Optional; NULL takes any well-formed list, which lets a
@@ -50,7 +50,7 @@ uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo);
 typedef bool (*UcsiPpmPdosAcceptFn)(void* ctx, bool source, const UcsiPpmPdoList* pdos);
 
 // Switches the sink path, our draw from the partner's VBUS, on or off: UCSI
-// SET_SINK_PATH (commands.md §2.26). Called only while attached as a sink,
+// SET_SINK_PATH (docs/ucsi-commands.md §7). Called only while attached as a sink,
 // and off only when has_alt_power says we survive it. Return false if the
 // hardware cannot do it; the command then fails with Set Sink Path
 // Rejected. Optional; NULL makes the command Not Supported. The core

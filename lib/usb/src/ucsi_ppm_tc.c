@@ -8,7 +8,7 @@
 #define TAG "UcsiTc"
 
 // Type-C CC debounce (Type-C R2.0 §5.3.3.5 — tCCDebounce, 100..200 ms).
-// We use the nominal lower bound from plan/type-c-sm.md.
+// We use the spec's lower bound (docs/type-c.md §10).
 #define UCSI_PPM_TC_CC_DEBOUNCE_MS 100u
 
 // Upper bound on time spent in AttachWait without seeing VBUS. The chip's
@@ -17,7 +17,7 @@
 // the would-be attach as bogus and re-arm toggling.
 #define UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS 500u
 
-// PD auto-retry count (PD R3.0 nRetryCount = 2 per plan/pd-scope.md §7).
+// PD auto-retry count (PD R3.0 nRetryCount = 2 per docs/protocol.md §1).
 #define UCSI_PPM_TC_PD_RETRIES 2u
 
 // tPDDebounce (Type-C R2.0 Table 4-30, 10..20 ms): how long a CC level has to
@@ -40,7 +40,7 @@
 #define UCSI_PPM_TC_PHY_CONFIG_RETRY_MS 10u
 
 // STATUS0.BC_LVL interpretation when measuring on the active CC pin with Rp
-// enabled (source side, fusb302.md §5.1):
+// enabled (source side, docs/type-c.md §2):
 //   0b00 — < 200 mV   (no Rd, but rare; partner not present)
 //   0b01 — Rd present, default-USB Rp current advertisement
 //   0b10 — Rd present, 1.5 A capability
@@ -222,7 +222,7 @@ UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm) {
 // Decodes a TOGSS value into orientation + role. Returns false if the value
 // is "still running" (0b000) or audio-accessory (0b111) — both unexpected
 // here: 0 shouldn't appear with I_TOGDONE asserted, and we don't support
-// audio mode (plan/fusb302.md §11).
+// audio mode (docs/type-c.md §2).
 static bool decode_togss(uint8_t togss, UcsiPpmPhyCc* out_cc, bool* out_is_src) {
     switch(togss) {
     case FUSB302_STATUS1A_TOGSS_SRCON_CC1:
@@ -260,7 +260,7 @@ static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     bool is_src;
     if(!decode_togss(event->u.togss, &cc, &is_src)) {
         // Audio accessory or undefined — re-arm toggle in the same mode and
-        // try again. (plan/type-c-sm.md treats audio as out of scope; we
+        // try again. (docs/type-c.md §2: audio is out of scope; we
         // bounce out of it rather than entering an audio state.)
         UcsiPpmPhyToggleMode toggle_mode;
         if(cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {

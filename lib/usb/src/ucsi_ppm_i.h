@@ -29,7 +29,7 @@ typedef struct {
 
 // PD Message Header Specification Revision, bits 7:6 (PD R3.0 §6.2.1.1.5).
 // 00b is R1.0 (deprecated) and 11b is reserved; neither is ever sent, and an
-// incoming 00b is read as R2.0 per prl-sm.md §8.
+// incoming 00b is read as R2.0 per docs/protocol.md §7.
 #define UCSI_PPM_SPEC_REV_2_0 0x1u
 #define UCSI_PPM_SPEC_REV_3_0 0x2u
 
@@ -54,10 +54,10 @@ typedef struct {
 #define UCSI_PPM_SIZE_RESERVED3     1u
 
 // CONTROL[0] is the Command opcode byte. A non-zero write to this byte
-// triggers command processing (architecture.md §2, api.md §6).
+// triggers command processing (docs/ucsi-commands.md §2, docs/integration.md §5).
 #define UCSI_PPM_OFFSET_CONTROL_COMMAND UCSI_PPM_OFFSET_CONTROL
 
-// UCSI command opcodes (commands.md §1.4, Table 6-87 / Appendix A.1).
+// UCSI command opcodes (UCSI 3.0 Table 6-87, Appendix A.1).
 #define UCSI_PPM_OPCODE_PPM_RESET                0x01u
 #define UCSI_PPM_OPCODE_CANCEL                   0x02u
 #define UCSI_PPM_OPCODE_CONNECTOR_RESET          0x03u
@@ -78,7 +78,7 @@ typedef struct {
 #define UCSI_PPM_OPCODE_SET_PDOS                 0x1Du
 #define UCSI_PPM_OPCODE_MAX                      0x22u
 
-// CCI bits (commands.md §1.1, Table 4-3).
+// CCI bits (UCSI 3.0 Table 4-3).
 #define UCSI_PPM_CCI_END_OF_MESSAGE         (1u << 0)
 #define UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT 1u
 #define UCSI_PPM_CCI_CONNECTOR_CHANGE_MASK  (0x7Fu << 1)
@@ -95,19 +95,20 @@ typedef struct {
 #define UCSI_PPM_CCI_ERROR                  (1u << 30)
 #define UCSI_PPM_CCI_COMMAND_COMPLETED      (1u << 31)
 
-// SET_NOTIFICATION_ENABLE bit positions (commands.md §2.5 Table 6-25).
-// Bits 1..15 mirror the Connector Status Change bitmap (Table 6-44) and
-// gate alerts raised via ucsi_ppm_notify_connector_change. Bit 0 gates the
-// L2 Command Completed alert independently.
+// SET_NOTIFICATION_ENABLE bit positions (UCSI 3.0 Table 6-25). Bits 1..15
+// line up with the Connector Status Change bitmap (Table 6-44) and gate the
+// alerts raised via ucsi_ppm_notify_connector_change; the one exception,
+// Sink Path Status Change (bit 16 here, bit 13 there), is never raised. Bit
+// 0 gates the L2 Command Completed alert independently.
 #define UCSI_PPM_NOTIF_CMD_COMPLETED         (1u << 0)
 
-// ACK_CC_CI bits in CONTROL (commands.md §2.4).
+// ACK_CC_CI bits in CONTROL (docs/ucsi-commands.md §7).
 // CONTROL bit 16 = byte 2 bit 0.
 #define UCSI_PPM_ACK_CC_CI_BYTE                       2u
 #define UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK       (1u << 0)
 #define UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK      (1u << 1)
 
-// Error Information bits (commands.md §2.18 GET_ERROR_STATUS).
+// Error Information bits (docs/ucsi-commands.md §7 GET_ERROR_STATUS).
 #define UCSI_PPM_ERR_UNRECOGNIZED_COMMAND       (1u << 0)
 #define UCSI_PPM_ERR_NONEXISTENT_CONNECTOR      (1u << 1)
 #define UCSI_PPM_ERR_INVALID_CMD_PARAMS         (1u << 2)
@@ -124,7 +125,7 @@ typedef struct {
 #define UCSI_PPM_ERR_REVERSE_CURRENT_PROTECTION (1u << 13)
 #define UCSI_PPM_ERR_SET_SINK_PATH_REJECTED     (1u << 14)
 
-// L2 command state machine (architecture.md §3.3).
+// L2 command state machine (docs/ucsi-commands.md §2).
 // Busy/Processing are reserved for later; in v1 all handlers are synchronous.
 typedef enum {
     UcsiPpmCmdStateIdle = 0,
@@ -144,26 +145,26 @@ struct UcsiPpm {
     // L2 command state.
     UcsiPpmCmdState cmd_state;
     // 17-bit notification mask set via SET_NOTIFICATION_ENABLE
-    // (commands.md §2.5). Defaults to 0 — all notifications off.
+    // (docs/ucsi-commands.md §7). Defaults to 0 — all notifications off.
     uint32_t notification_mask;
 
-    // Runtime CC mode after SET_CCOM (commands.md §2.8). Resets to
+    // Runtime CC mode after SET_CCOM (docs/ucsi-commands.md §7). Resets to
     // config.initial_cc_operation_mode on init / PPM_RESET.
     UcsiPpmCcOperationMode current_cc_operation_mode;
 
-    // Policy flags for swap requests from the partner (api.md §4, defaults
-    // section). Both default to true after init / PPM_RESET; updated by
+    // Policy flags for swap requests from the partner (docs/ucsi-commands.md §7
+    // SET_UOR, SET_PDR). Both default to true after init / PPM_RESET; updated by
     // SET_UOR bit 2 / SET_PDR bit 2.
     bool accept_dr_swap;
     bool accept_pr_swap;
 
-    // SET_SINK_PATH (commands.md §2.26): whether we are taking power from
+    // SET_SINK_PATH (docs/ucsi-commands.md §7): whether we are taking power from
     // the partner's VBUS. The OPM may switch it off while attached as a
     // sink; detach, init and PPM_RESET put it back on. Only meaningful with
     // config.sink_path_set, without it the command is Not Supported.
     bool sink_path_enabled;
 
-    // SET_PDOS may arrive in chunks (commands.md §2.28): the list collects
+    // SET_PDOS may arrive in chunks (docs/ucsi-commands.md §7): the list collects
     // here until End of Message, set_pdos_next_index is the Data Index the
     // next chunk must carry (0 between series, so any series starts over).
     UcsiPpmPdoList set_pdos_stage;
@@ -171,15 +172,16 @@ struct UcsiPpm {
     uint8_t set_pdos_next_index;
     bool set_pdos_stage_source;
 
-    // Accumulated Error Information bitmap (commands.md §2.18). Set on
-    // command failures; cleared on PPM_RESET or ACK_CC_CI that confirmed
-    // a CCI with Error Indicator (architecture.md §9).
+    // Error Information of the last failed command (docs/ucsi-commands.md
+    // §3): overwritten by the next failure, cleared when GET_ERROR_STATUS
+    // reads it or by PPM_RESET. ACK_CC_CI does not clear it: Linux ACKs the
+    // failed command before it reads the error.
     uint16_t error_info;
 
-    // Atomic flags set from ISR-context callers (notify_*); consumed in tick.
-    // api.md §8: v1 uses a simple volatile uint32_t with the single-writer-
-    // from-ISR / single-reader-from-task pattern (safe on Cortex-M without
-    // explicit barriers). Swap to FuriEventFlag if SMP is added.
+    // Flags set by the notify_* entry points, consumed in tick. Both sides
+    // do a plain read-modify-write, so a flag raised from an interrupt
+    // between the tick's load and store would be lost (docs/known-issues.md);
+    // today both notifications are called from the worker thread itself.
     volatile uint32_t pending_flags;
 
     // L4 PHY (ucsi_ppm_phy.c).
@@ -294,7 +296,7 @@ struct UcsiPpm {
     //                             because the partner was transmitting. Goes
     //                             out again, same MessageID, once the receive
     //                             side has been drained and nothing else is in
-    //                             flight; see prl-sm.md §13.1. The counter is
+    //                             flight; see docs/protocol.md §6. The counter is
     //                             consecutive collisions of this one frame.
     uint8_t prl_next_tx_msg_id;
     uint8_t prl_last_rx_msg_id;
@@ -358,7 +360,7 @@ struct UcsiPpm {
     uint16_t pe_src_max_current_ma;
     // Current PD RDO held by the explicit contract — sink side stores the
     // RDO we sent; source side stores partner's RDO. Surfaced through
-    // GET_CONNECTOR_STATUS (commands.md §2.17 bits 32..63).
+    // GET_CONNECTOR_STATUS (docs/ucsi-commands.md §7 bits 32..63).
     uint32_t pe_current_rdo;
     // Bounded retry count for self-initiated Hard Resets. PD R3.0 caps it at
     // nHardResetCount = 2 (Table 7.12). Reset on entry to *Ready.
@@ -391,14 +393,14 @@ struct UcsiPpm {
     // the connector is in PD mode, and resets the connector when it is not.
     bool pe_pr_swap_notify_pending;
 
-    // Accumulated Connector Status Change bitmap (commands.md §2.17 / Table
+    // Accumulated Connector Status Change bitmap (UCSI 3.0 Table
     // 6-44). PE / TC layers OR new bits in via ucsi_ppm_notify_connector_change;
     // GET_CONNECTOR_STATUS reads + clears it. Not gated by notification mask
-    // — the mask only filters the OPM-facing alert (architecture.md §4.3).
+    // — the mask only filters the OPM-facing alert (docs/ucsi-commands.md §4).
     uint16_t connector_status_change;
 };
 
-// Connector Status Change bit positions (Table 6-44 in commands.md §2.17).
+// Connector Status Change bit positions (UCSI 3.0 Table 6-44).
 #define UCSI_PPM_CSC_EXTERNAL_SUPPLY_CHANGE  (1u << 1)
 #define UCSI_PPM_CSC_POWER_OP_MODE_CHANGE    (1u << 2)
 #define UCSI_PPM_CSC_ATTENTION               (1u << 3)
@@ -417,7 +419,7 @@ struct UcsiPpm {
 // might care about. Accumulates `change_bits` in the change bitmap, stamps
 // CCI.Connector Change Indicator (=our port number), and raises the alert
 // callback IF any of the raised CSC bits intersect notification_mask
-// (architecture.md §4.3 — mask gates alert only; bitmap/CCI persist). Safe
+// (docs/ucsi-commands.md §4 — mask gates alert only; bitmap/CCI persist). Safe
 // to call multiple times in a single tick — bits OR together and the alert
 // fires once per call when gated through.
 void ucsi_ppm_notify_connector_change(UcsiPpm* ppm, uint16_t change_bits);

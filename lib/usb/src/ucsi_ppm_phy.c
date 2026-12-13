@@ -7,7 +7,7 @@
 #define TAG "UcsiPhy"
 
 // All POWER blocks on (bandgap, receiver/refs, measure, oscillator).
-// plan/fusb302.md §6 — full power for PD communication.
+// docs/protocol.md §2 — full power for PD communication.
 #define PHY_POWER_ALL_ON 0x0Fu
 
 // HOST_CUR field values (CONTROL0[3:2]).
@@ -117,7 +117,7 @@ static UcsiPpmStatus phy_rmw_reg(UcsiPpm* ppm, uint8_t reg, uint8_t mask, uint8_
 
 // --- masks -----------------------------------------------------------------
 
-// Default mask set per plan/fusb302.md §4.1.
+// Default mask set per docs/protocol.md §2.
 // "Mask=0" means "interrupt fires", "Mask=1" means "masked off".
 //
 // INTERRUPT: open BC_LVL, COLLISION, CRC_CHK, COMP_CHNG, VBUSOK. Mask WAKE,
@@ -215,8 +215,8 @@ UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm) {
     if(s != UcsiPpmStatusOk) return s;
 
     // Global INT_MASK = 0 (interrupts enabled to INT pin). CONTROL0 reset
-    // value is 0x24 (HOST_CUR=01b, INT_MASK=0); after SW_RESET we just
-    // make sure INT_MASK is clear. tx_flush/auto_pre stay 0.
+    // value is 0x24 (HOST_CUR=01b, INT_MASK=1), so after SW_RESET the pin is
+    // masked until this clears it. tx_flush/auto_pre stay 0.
     s = phy_rmw_reg(ppm, Fusb302RegControl0, 1u << 5 /* INT_MASK */, 0u);
     if(s != UcsiPpmStatusOk) return s;
 
@@ -403,7 +403,7 @@ UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
 
     // CONTROL3: AUTO_RETRY=1, N_RETRIES, AUTO_SOFTRESET=0, AUTO_HARDRESET=0.
     // We keep the higher-level reset logic in PE rather than letting the
-    // chip auto-fire it (plan/fusb302.md §1.4).
+    // chip auto-fire it (docs/protocol.md §2).
     if(n_retries > 3u) n_retries = 3u;
     const uint8_t mask = (uint8_t)((1u << 0 /* AUTO_RETRY */) | (3u << 1 /* N_RETRIES */) | (1u << 3 /* AUTO_SOFTRESET */) | (1u << 4 /* AUTO_HARDRESET */));
     const uint8_t val = (uint8_t)((1u << 0) | ((uint32_t)n_retries << 1));
@@ -447,7 +447,7 @@ UcsiPpmStatus ucsi_ppm_phy_send_hard_reset(UcsiPpm* ppm) {
 UcsiPpmStatus ucsi_ppm_phy_flush_tx(UcsiPpm* ppm) {
     // CONTROL0.TX_FLUSH = 1 (self-clearing), written over the shadow rather
     // than read back first: one transaction. No blocking wait — caller
-    // observes via STATUS1.TX_EMPTY if needed. plan/fusb302.md §8.2 fix #1.
+    // observes via STATUS1.TX_EMPTY if needed. docs/protocol.md §5.
     ppm->phy_tx_staged = false;
     return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | CONTROL0_TX_FLUSH));
 }
@@ -835,7 +835,7 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     }
 
     // INTERRUPT bits (datasheet Fusb302InterruptRegBits but unused — we go
-    // by raw bit positions per fusb302.md §4.1).
+    // by raw bit positions per docs/protocol.md §2).
     if(intr & (1u << 0)) { // I_BC_LVL
         UcsiPpmPhyEvent ev = {
             .kind = UcsiPpmPhyEventBcLvlChanged,
@@ -874,7 +874,8 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
         // Without the result there is no event to deliver: a made-up TOGSS
         // of 0 would read as "toggle still running" and TC would wait for
         // an edge the chip has already produced. The toggle FSM holds its
-        // result, so the next pump — or a poll — can still pick it up.
+        // result, but nothing reads it again today, so the attach is lost
+        // until the cable is replugged (docs/known-issues.md).
         UcsiPpmPhyTogss togss = 0u;
         if(ucsi_ppm_phy_read_toggle_result(ppm, &togss) == UcsiPpmStatusOk) {
             UcsiPpmPhyEvent ev = {

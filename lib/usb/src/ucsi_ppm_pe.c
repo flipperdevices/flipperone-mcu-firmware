@@ -801,7 +801,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     }
 
     // Tell external PSU to ramp; caller signals completion via
-    // ucsi_ppm_notify_power_supply_ready (api.md §5.4).
+    // ucsi_ppm_notify_power_supply_ready (docs/integration.md §6).
     (void)ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma);
 
     pe_set_state(ppm, (int)UcsiPpmPeSrcTransitionSupply);
@@ -1735,7 +1735,7 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
 }
 
 UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
-    // SET_PDOS cancels what SET_POWER_LEVEL did (commands.md §2.28): the caps
+    // SET_PDOS cancels what SET_POWER_LEVEL did (docs/ucsi-commands.md §7): the caps
     // were cut from a list that no longer exists.
     ppm->pe_src_max_power_mw = 0u;
     ppm->pe_src_max_current_ma = 0u;

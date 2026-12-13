@@ -50,7 +50,7 @@ void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm);
 void ucsi_ppm_pe_on_detach(UcsiPpm* ppm);
 
 // L2 notifies PE that the external PSU has settled at the requested
-// voltage/current (api.md §5.4 notify_power_supply_ready). In source-mode
+// voltage/current (docs/integration.md §6). In source-mode
 // SrcTransitionSupply this drives the PS_RDY emission and contract commit.
 void ucsi_ppm_pe_on_power_supply_ready(UcsiPpm* ppm);
 

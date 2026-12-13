@@ -95,8 +95,9 @@ typedef void (*UsbPdVbusSourceFn)(void* context, bool enable);
 typedef void (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
 /** Program the source supply to the requested voltage/current.
- * Called from the worker thread. Return false on failure — the PE will
- * treat it as a hard error on the contract.
+ * Called from the worker thread. Return false on failure: readiness is
+ * then not reported, and the policy engine Hard Resets the link when
+ * tPSTransition expires.
  *
  * If `power_supply_ready_async` is false (default), the library assumes the
  * rail settles synchronously and signals PS_RDY readiness right away.

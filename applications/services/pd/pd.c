@@ -424,7 +424,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->has_alt_power = pd_has_alt_power;
     config->pdos_accept = pd_pdos_accept;
     // No sink_path_set: the power service has no input-disable (HIZ) call
-    // yet, so UCSI SET_SINK_PATH answers Not Supported. See lib/usb/plan/todo.md.
+    // yet, so UCSI SET_SINK_PATH answers Not Supported. See lib/usb/docs/todo.md.
     config->ucsi_alert = pd_ucsi_alert;
     config->ucsi_lock = pd_ucsi_lock;
     config->ucsi_unlock = pd_ucsi_unlock;

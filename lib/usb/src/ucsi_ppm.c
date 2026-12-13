@@ -30,7 +30,7 @@ static bool ranges_overlap(uint16_t a_begin, uint16_t a_end, uint16_t b_begin, u
     return a_begin < b_end && b_begin < a_end;
 }
 
-// Check whether a write range touches an OPM-read-only region (api.md §6):
+// Check whether a write range touches an OPM-read-only region (docs/integration.md §5):
 // VERSION, CCI, MESSAGE_IN. RESERVED is not read-only — writes to it are
 // silently dropped, not rejected.
 static bool range_touches_readonly(uint16_t offset, uint16_t length) {
@@ -49,7 +49,7 @@ static bool range_touches_readonly(uint16_t offset, uint16_t length) {
 }
 
 // Fixed Supply PDO at vSafe5V: bits 31:30 == 00b, voltage field == 100
-// (5000 mV / 50 mV unit). See pd-scope.md §2.1, Table 6-9 / Table 6-14.
+// (5000 mV / 50 mV unit). See docs/policy-engine.md §9, Table 6-9 / Table 6-14 (PD R3.0).
 #define PDO_TYPE_MASK             0xC0000000u
 #define PDO_TYPE_FIXED            0x00000000u
 #define PDO_FIXED_VOLTAGE_FIELD   0x000FFC00u
@@ -62,7 +62,7 @@ static bool pdo_is_fixed_5v(UcsiPpmPdo pdo) {
 }
 
 static bool config_is_valid(const UcsiPpmConfig* c) {
-    // Required callbacks must be non-NULL (api.md §3 / §5.1).
+    // Required callbacks must be non-NULL (docs/integration.md §2).
     if(!c->time_ms) return false;
     if(!c->alert) return false;
     if(!c->i2c_read) return false;
@@ -71,7 +71,7 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     if(!c->power_supply_set) return false;
     if(!c->has_alt_power) return false;
 
-    // FUSB302 I2C address (fusb302.md §addressing).
+    // FUSB302 I2C address (the datasheet: 0x22..0x25).
     if(c->fusb302_i2c_addr < 0x22 || c->fusb302_i2c_addr > 0x25) return false;
 
     // PDO lists: at least one entry, no more than max, first is Fixed 5V.
@@ -91,7 +91,7 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     }
 
     // bmPowerSource: at least one of AC / Other / VBUS must be set
-    // (commands.md §2.6 GET_CAPABILITY bmAttributes).
+    // (docs/ucsi-commands.md §7 GET_CAPABILITY bmAttributes).
     if(!c->power_source_ac && !c->power_source_other && !c->power_source_vbus) {
         return false;
     }
@@ -99,7 +99,7 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     return true;
 }
 
-// Fill regfile with initial values (api.md §5.1 step 3):
+// Fill regfile with initial values (docs/integration.md §2):
 // VERSION = UCSI_PPM_VERSION_UCSI (BCD, little-endian 24 bits),
 // everything else zero.
 static void regfile_reset(UcsiPpm* ppm) {
@@ -120,7 +120,7 @@ UcsiPpm* ucsi_ppm_alloc(void) {
 void ucsi_ppm_free(UcsiPpm* ppm) {
     if(!ppm) return;
     if(ppm->lifecycle == UcsiPpmLifecycleInitialized) {
-        // api.md §2.1: free auto-deinits if still initialized.
+        // docs/integration.md §2: free auto-deinits if still initialized.
         (void)ucsi_ppm_deinit(ppm);
     }
     free(ppm);
@@ -136,7 +136,7 @@ UcsiPpmStatus ucsi_ppm_init(UcsiPpm* ppm, const UcsiPpmConfig* config) {
     ucsi_ppm_cmd_reset_state(ppm);
     ppm->pending_flags = 0u;
 
-    // api.md §5.1 step 4: bring up L4 (FUSB302). Any I²C error stops init.
+    // docs/integration.md §2: bring up L4 (FUSB302). Any I²C error stops init.
     UcsiPpmStatus s = ucsi_ppm_phy_init(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
@@ -173,7 +173,7 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
     ucsi_ppm_cmd_reset_state(ppm);
     ppm->pending_flags = 0u;
 
-    // api.md §5.2: full L4 re-init (SW_RESET + masks + INT_MASK clear) so
+    // docs/integration.md §5: full L4 re-init (SW_RESET + masks + INT_MASK clear) so
     // the chip is brought back to the same state as after init.
     UcsiPpmStatus s = ucsi_ppm_phy_init(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
@@ -209,7 +209,7 @@ UcsiPpmStatus ucsi_ppm_register_write(UcsiPpm* ppm, uint16_t offset, uint16_t le
     if(range_touches_readonly(offset, length)) return UcsiPpmStatusInvalidArg;
 
     // Apply byte-by-byte to skip the RESERVED zones silently
-    // (api.md §6: "Запись в RESERVED — игнор Ok").
+    // (docs/ucsi-commands.md §1).
     const uint16_t end = (uint16_t)(offset + length);
     for(uint16_t i = offset; i < end; ++i) {
         const bool in_reserved1 = (i == UCSI_PPM_OFFSET_RESERVED1);
@@ -220,7 +220,7 @@ UcsiPpmStatus ucsi_ppm_register_write(UcsiPpm* ppm, uint16_t offset, uint16_t le
     }
 
     // A non-zero write to CONTROL[0] (Command opcode byte) triggers L2
-    // command dispatch (architecture.md §2).
+    // command dispatch (docs/ucsi-commands.md §2).
     if(offset == UCSI_PPM_OFFSET_CONTROL_COMMAND && ppm->regfile[UCSI_PPM_OFFSET_CONTROL_COMMAND] != 0) {
         ucsi_ppm_cmd_dispatch(ppm);
         // A command that asked PE to talk to the partner — SET_PDR, SET_UOR,
@@ -318,7 +318,7 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
 UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
-    // ISR-safe: single-writer-from-ISR, single-reader-from-tick (api.md §8).
+    // ISR-safe: single-writer-from-ISR, single-reader-from-tick (docs/integration.md §2).
     ppm->pending_flags |= UCSI_PPM_PENDING_PHY_IRQ;
     return UcsiPpmStatusOk;
 }

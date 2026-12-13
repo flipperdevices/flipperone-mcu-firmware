@@ -1,7 +1,7 @@
 #pragma once
 
 // L3 PRL (Protocol Layer) — thin layer between PE and FUSB302.
-// Plan: lib/usb/plan/prl-sm.md. FUSB302 handles most of PRL in hardware
+// Behaviour: docs/protocol.md. FUSB302 handles most of PRL in hardware
 // (auto-GoodCRC, auto-retry, CRC32), so the software responsibilities
 // reduce to:
 //   - MessageID stamping on TX (PD R3.0 §6.2.1.1.4 / §6.8.1).
@@ -19,8 +19,8 @@
 extern "C" {
 #endif
 
-// Resets PRL counters to "session start" state. Called by ucsi_ppm_init
-// and on every Hard Reset / detach.
+// Resets PRL state to "session start". prl_init runs from ucsi_ppm_init;
+// prl_reset on every Hard Reset, Soft_Reset, detach and PPM reset.
 UcsiPpmStatus ucsi_ppm_prl_init(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm);
 

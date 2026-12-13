@@ -844,7 +844,7 @@ static bool test_cmd_ppm_reset(void) {
 }
 
 static bool test_cmd_reset_clears_on_next_cmd(void) {
-    // commands.md §1.1: Reset Completed clears on the next command.
+    // docs/ucsi-commands.md §2: Reset Completed clears on the next command.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -1135,7 +1135,7 @@ static bool test_cmd_ack_cc_ci_in_idle_ignored(void) {
 }
 
 static bool test_cmd_init_state_is_idle(void) {
-    // After init, runtime state matches api.md §4 defaults section.
+    // After init, runtime state matches docs/ucsi-commands.md §7 PPM_RESET.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -4883,7 +4883,7 @@ static bool test_cs_orientation_cc2_flipped(void) {
 }
 
 static bool test_cs_ack_clears_indicator_not_bitmap(void) {
-    // Architecture §9 / commands.md §2.4: ACK_CC_CI with Connector Change Ack
+    // docs/ucsi-commands.md §3, §7 ACK_CC_CI: ACK_CC_CI with Connector Change Ack
     // clears CCI.Connector Change Indicator, but the Connector Status Change
     // bitmap inside GET_CONNECTOR_STATUS is only cleared on read.
     UcsiPpm* ppm = mock_attach(false);
@@ -5479,7 +5479,7 @@ static bool test_set_power_level_source_needs_a_source_contract(void) {
     return true;
 }
 
-// --- SET_PDOS (commands.md §2.28) --------------------------------------------
+// --- SET_PDOS (docs/ucsi-commands.md §7) -------------------------------------
 
 // One chunk of a SET_PDOS series: `count` PDOs into MESSAGE_OUT, the CONTROL
 // fields around them. A whole list goes as index 0 with end set.
@@ -5816,7 +5816,7 @@ static UcsiPpm* mock_snk_ready(void) {
     return ppm;
 }
 
-// --- SET_SINK_PATH (commands.md §2.26) ---------------------------------------
+// --- SET_SINK_PATH (docs/ucsi-commands.md §7) --------------------------------
 
 static int g_stub_sink_path_calls;
 static bool g_stub_sink_path_last;
@@ -8356,7 +8356,7 @@ static bool test_prl_detach_resets_counter(void) {
     return true;
 }
 
-// --- notification mask filtering (architecture.md §4.3) -------------------
+// --- notification mask filtering (docs/ucsi-commands.md §4) ------------------
 
 static bool test_notify_mask_zero_blocks_alert(void) {
     // Default notification_mask = 0 after init. notify_connector_change must
@@ -8577,7 +8577,7 @@ static bool test_notify_mask_set_via_command_takes_effect(void) {
 
 // --- entry point -----------------------------------------------------------
 
-// --- Collisions (PD R3.0 §5.7, prl-sm.md §13.1) -----------------------------
+// --- Collisions (PD R3.0 §5.7, docs/protocol.md §6) --------------------------
 //
 // The FUSB302 does not wait for an idle bus. When the partner is already
 // driving CC it aborts our transmit, receives the partner's frame and raises
@@ -8841,7 +8841,7 @@ static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     return true;
 }
 
-// --- CONNECTOR_RESET (commands.md §2.3, UCSI 3.0 §6.5.3) ---------------------
+// --- CONNECTOR_RESET (docs/ucsi-commands.md §7, UCSI 3.0 §6.5.3) -------------
 
 // Issues CONNECTOR_RESET the way an OPM does: parameters first, opcode last.
 // CONTROL bits 16..22 carry the Connector Number and bit 23 the Reset Type
@@ -9271,7 +9271,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cs_ack_clears_indicator_not_bitmap),
     TEST_ENTRY(test_cs_failed_attach_does_not_notify),
 
-    // Notification mask filtering (architecture.md §4.3).
+    // Notification mask filtering (docs/ucsi-commands.md §4).
     TEST_ENTRY(test_notify_mask_zero_blocks_alert),
     TEST_ENTRY(test_notify_mask_enables_specific_bit),
     TEST_ENTRY(test_notify_mask_blocks_mismatched_bit),

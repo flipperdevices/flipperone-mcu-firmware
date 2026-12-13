@@ -42,7 +42,8 @@ UcsiPpmStatus ucsi_ppm_prl_init(UcsiPpm* ppm) {
 // above the partner's revision, so our outgoing revision is the lower of the
 // two. It only ratchets down — a partner that starts speaking R3.0 later in
 // the same connection does not lift us back up, because the messages we
-// already sent committed us. Detach and Hard Reset clear the ratchet.
+// already sent committed us. Only detach clears the ratchet; Soft_Reset and
+// Hard Reset keep it (ucsi_ppm_prl_reset).
 static void prl_observe_spec_rev(UcsiPpm* ppm, uint16_t header) {
     uint8_t peer = (uint8_t)((header & MSG_HDR_SPEC_REV_MASK) >> MSG_HDR_SPEC_REV_SHIFT);
     // 00b is the deprecated R1.0 encoding; treat it as R2.0 rather than as a
@@ -86,8 +87,9 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
 // transmission failed. PD 3.0 avoids collisions through Rp, so a partner that
 // keeps talking over us this many times in a row is either R2.0 and unlucky or
 // not listening to Rp at all; either way the Soft_Reset PE escalates to
-// resynchronises faster than another round. Three mirrors nRetryCount, the
-// budget the chip itself spends on a frame that draws no GoodCRC.
+// resynchronises faster than another round. Three retries is also what the
+// chip spends on a frame that draws no GoodCRC (nRetryCount 2 plus the
+// first attempt).
 #define PRL_COLLISION_RETRY_MAX 3u
 
 // A frame handed to the chip draws a verdict — I_TXSENT, I_RETRYFAIL or
@@ -652,7 +654,7 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // FIFO and gets drained right after this (the pump orders INTERRUPT
         // before INTERRUPTB). PD 2.0 PHYs are expected to wait for an idle bus
         // and then transmit (§5.7); the FUSB302 aborts and raises this instead,
-        // so the wait-and-retry is ours to do — prl-sm.md §13.1.
+        // so the wait-and-retry is ours to do — docs/protocol.md §6.
         if(!prl_frame_in_flight(ppm)) {
             // Not a message of ours, so a GoodCRC: the partner started its
             // retransmission before ours got out, did not see it, and will

@@ -1,7 +1,7 @@
 #pragma once
 
 // L4 PHY driver — minimal FUSB302 wrapper for the ucsi_ppm library.
-// Architecture: plan/architecture.md §7. Implementation notes: plan/fusb302.md.
+// What it does and why: docs/protocol.md.
 //
 // This driver intentionally has *no* PD or Type-C state-machine logic — it
 // only knows FUSB302 register layout and translates raw INT flags into
@@ -82,9 +82,9 @@ typedef void (*UcsiPpmPhyEventSink)(void* ctx, const UcsiPpmPhyEvent* event);
 // --- Lifecycle -------------------------------------------------------------
 
 // Brings up FUSB302: SW_RESET, POWER=0x0F (all blocks on), all relevant
-// interrupt masks open, global INT_MASK = 0. After init the chip is silent
-// — no TOGGLE running, no PD, no terminations. L3 starts the desired
-// activity via the calls below.
+// interrupt masks open, global INT_MASK = 0. After init the chip is silent:
+// no TOGGLE running, no PD, only the Rd on both pins that the reset leaves.
+// L3 starts the desired activity via the calls below.
 UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm);
 
 // Best-effort teardown: terminations Open (Rd/Rp/VCONN all off), AUTO_CRC
@@ -96,7 +96,7 @@ UcsiPpmStatus ucsi_ppm_phy_deinit(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_phy_sw_reset(UcsiPpm* ppm);
 
 // PD-only reset (RESET.PD_RESET = 1): clears FIFOs, MessageID counters,
-// retry counter. Used after Hard Reset / Soft Reset on the PE side.
+// retry counter. Used by ucsi_ppm_phy_enable_pd at attach.
 UcsiPpmStatus ucsi_ppm_phy_pd_reset(UcsiPpm* ppm);
 
 // --- Type-C primitives -----------------------------------------------------
@@ -177,7 +177,7 @@ void ucsi_ppm_phy_log_config(UcsiPpm* ppm, const char* when);
 UcsiPpmStatus ucsi_ppm_phy_send_hard_reset(UcsiPpm* ppm);
 
 // FIFO management. Both are non-blocking writes of the corresponding flush
-// bit; FUSB302 self-clears them. plan/fusb302.md §8.2 — fix #1.
+// bit; FUSB302 self-clears them. docs/protocol.md §5.
 UcsiPpmStatus ucsi_ppm_phy_flush_tx(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm);
 
@@ -191,9 +191,9 @@ UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm);
 //
 // The hardware computes CRC32, encodes BMC, and transmits. Completion
 // surfaces later via `pump` as TxSuccess (I_TXSENT) or TxRetryFail
-// (I_RETRYFAIL). This call does **not** flush the TX FIFO or wait for any
-// earlier transmission — caller orchestrates that via flush_tx and the
-// previous send's completion event (plan/fusb302.md §8.2 fix #1).
+// (I_RETRYFAIL). The TX FIFO is flushed first, so a staged GoodCRC or the
+// remains of a collided frame cannot go out in front of this one; waiting
+// for the previous frame's verdict is the caller's job (docs/protocol.md §5).
 //
 // The "Number of Data Objects" field (header bits 14:12) is overwritten to
 // match `object_count` so the spec invariant (PD R3.0 §6.2.1.1.5) holds
@@ -244,20 +244,20 @@ UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm);
 // Resolution is coarse — VBUS is divided by 10 inside the chip, so the
 // effective MDAC step is 420 mV. The threshold rounds **up** to keep
 // "above X mV" detections conservative (the actual threshold is >= X mV).
-// Used for vSafe0V / vSafe5V detection (plan/fusb302.md §2.6).
+// Used for vSafe0V / vSafe5V detection (docs/protocol.md §2).
 UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
 
 // Arms continuous VBUS threshold monitoring. Programs MEASURE the same way
 // as `measure_vbus_threshold` but doesn't read STATUS0 — instead, I_COMP_CHNG
 // fires whenever VBUS crosses the threshold in either direction (subsequent
 // `pump` calls emit `UcsiPpmPhyEventCompChanged` with `comp_above`).
-// Used by PE during Hard Reset / PR_Swap (plan/architecture.md §1 — direct
-// PE → L4 access).
+// Used by PE during Hard Reset / PR_Swap (docs/integration.md §1: the policy
+// engine drives the chip directly here).
 UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv);
 
 // Reads STATUS0.BC_LVL (2-bit field). Used by Type-C SM after polarity lock
 // to determine partner Rp current level for `Power Operation Mode` in
-// GET_CONNECTOR_STATUS (plan/fusb302.md §5.2):
+// GET_CONNECTOR_STATUS (docs/type-c.md §2):
 //   0b00 — < 200 mV (no Rd / not present)
 //   0b01 — > 200 mV, < 660 mV  (USB Default 80 µA / 500 mA)
 //   0b10 — > 660 mV, < 1.23 V  (1.5 A capability)
@@ -275,7 +275,7 @@ UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl);
 // `ucsi_ppm_notify_fusb302_irq` raised its flag.
 //
 // The sink callback is invoked synchronously from this function; it must
-// not call back into ucsi_ppm public API (api.md §8 reentrancy rules).
+// not call back into ucsi_ppm public API (docs/integration.md §2).
 UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* sink_ctx);
 
 // True while the chip holds INT_N low: an interrupt register has a bit the
