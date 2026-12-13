@@ -128,8 +128,11 @@ MU_TEST(nvm_not_found) {
 }
 
 static uint32_t _nvm_log_end(void) {
+    FURI_CRITICAL_ENTER();
     kvs_logkvs_context_t* context = kvs_global_instance()->context;
-    return context->free_space_offset;
+    uint32_t end = context->free_space_offset;
+    FURI_CRITICAL_EXIT();
+    return end;
 }
 
 MU_TEST(nvm_same_value_not_written) {
