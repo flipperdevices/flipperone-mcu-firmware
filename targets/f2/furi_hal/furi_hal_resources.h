@@ -105,6 +105,8 @@ extern const GpioPin gpio_touchpad_rdy;
 extern const GpioPin gpio_power_led_red;
 extern const GpioPin gpio_power_led_green;
 extern const GpioPin gpio_power_led_blue_dfu;
+/* The LED the bootrom lights in BOOTSEL mode, written to OTP with block 1 */
+#define FURI_HAL_RESOURCES_BOOTSEL_LED gpio_power_led_blue_dfu
 
 extern const GpioPin gpio_i2c_control_sda;
 extern const GpioPin gpio_i2c_control_scl;

@@ -74,10 +74,6 @@ bool furi_hal_version_is_usb_white_label_valid(void) {
     return furi_hal_otp_usb_white_label_valid();
 }
 
-bool furi_hal_version_is_otp_signed(void) {
-    return furi_hal_otp_valid();
-}
-
 uint64_t furi_hal_version_get_otp_timestamp(FuriHalOtpBlock block) {
     const FuriHalOtpHeader* header = furi_hal_version_get_otp_block(block);
     return header ? header->timestamp : 0;
@@ -92,6 +88,30 @@ const uint8_t* furi_hal_version_get_mac(FuriHalOtpMac mac) {
     furi_check(mac < FuriHalOtpMacCount);
     const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
     return device ? device->mac[mac] : NULL;
+}
+
+FuriHalVersionColor furi_hal_version_get_hw_color(void) {
+    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
+    return device ? device->color : FuriHalVersionColorUnknown;
+}
+
+const char* furi_hal_version_get_hw_color_name(void) {
+    switch(furi_hal_version_get_hw_color()) {
+    case FuriHalVersionColorBlack:
+        return "black";
+    default:
+        return NULL;
+    }
+}
+
+const char* furi_hal_version_get_hw_region_name(void) {
+    static char region[3];
+    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
+    if(!device) return NULL;
+    memcpy(region, device->region, 2);
+    // Two capital letters (ISO 3166-1 alpha-2), or 00 for the whole world
+    const bool letters = region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z';
+    return letters || (region[0] == '0' && region[1] == '0') ? region : NULL;
 }
 
 const uint8_t* furi_hal_version_get_cpu_id(void) {
@@ -109,32 +129,9 @@ uint32_t furi_hal_version_get_ufs_gb(void) {
     return device ? device->ufs_gb : 0;
 }
 
-uint16_t furi_hal_version_get_hw_color(void) {
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->color : 0;
-}
-
-uint16_t furi_hal_version_get_hw_display(void) {
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device ? device->display : 0;
-}
-
-const char* furi_hal_version_get_hw_region_name(void) {
-    static char region[3];
-    const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    if(!device) return "Unknown";
-    memcpy(region, device->region, 2);
-    return region;
-}
-
 const char* furi_hal_version_get_model_ptr(void) {
     const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device && memchr(device->model, '\0', sizeof(device->model)) ? device->model : "Unknown";
-}
-
-uint16_t furi_hal_version_get_sign_key_id(void) {
-    const FuriHalOtpBlock3Data* signatures = furi_hal_version_get_otp_block(FuriHalOtpBlock3);
-    return signatures ? signatures->key_id : 0;
+    return device && memchr(device->model, '\0', sizeof(device->model)) ? device->model : NULL;
 }
 
 uint16_t furi_hal_version_get_sign_curve(void) {
@@ -159,8 +156,9 @@ void furi_hal_version_init(void) {
     const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
     if(board) {
         FURI_LOG_I(TAG, "Board: version %u, F%uB%uC%u", board->hw_version, board->target, board->body, board->connect);
-        // Two ECDSA checks, about 140 ms; cached for furi_hal_otp_valid() callers
-        FURI_LOG_I(TAG, "OTP signatures: %s", furi_hal_otp_valid() ? "valid" : "not valid");
+        // Two ECDSA checks, about 140 ms; cached for later callers
+        const char* key = furi_hal_otp_key_name();
+        FURI_LOG_I(TAG, "OTP signatures: %s, key %s", furi_hal_otp_sign_valid() ? "valid" : "not valid", key ? key : "unknown");
     } else {
         FURI_LOG_W(TAG, "No board info in OTP");
     }
@@ -191,6 +189,20 @@ uint16_t furi_hal_version_get_hw_connect(void) {
     return board ? board->connect : 0;
 }
 
+FuriHalVersionDisplay furi_hal_version_get_hw_display(void) {
+    const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
+    return board ? board->display : FuriHalVersionDisplayUnknown;
+}
+
+const char* furi_hal_version_get_hw_display_name(void) {
+    switch(furi_hal_version_get_hw_display()) {
+    case FuriHalVersionDisplayDefault:
+        return "default";
+    default:
+        return NULL;
+    }
+}
+
 uint64_t furi_hal_version_get_hw_timestamp(void) {
     return furi_hal_version_get_otp_timestamp(FuriHalOtpBlock1);
 }
@@ -198,14 +210,14 @@ uint64_t furi_hal_version_get_hw_timestamp(void) {
 const char* furi_hal_version_get_hw_version_code(void) {
     static char code[32];
     const FuriHalOtpBlock1Data* board = furi_hal_version_get_board();
-    if(!board) return "Unknown";
+    if(!board) return NULL;
     snprintf(code, sizeof(code), "%u.F%u.B%u.C%u", board->hw_version, board->target, board->body, board->connect);
     return code;
 }
 
 const char* furi_hal_version_get_name_ptr(void) {
     const FuriHalOtpBlock2Data* device = furi_hal_version_get_device();
-    return device && memchr(device->name, '\0', sizeof(device->name)) ? device->name : "Unknown";
+    return device && memchr(device->name, '\0', sizeof(device->name)) ? device->name : NULL;
 }
 
 size_t furi_hal_version_uid_size(void) {
