@@ -38,7 +38,7 @@ void tud_cdc_line_state_cb(uint8_t instance, bool dtr, bool rts) {
     furi_check(instance < IF_NUM_MAX);
     // Invoked when cdc when line state changed e.g connected/disconnecte
     // DTR = false is counted as disconnected
-    cdc_ctrl_line_state[instance] = (dtr ? FuriHalUsbCdcCtrlLine_Dtr : 0) | (rts ? FuriHalUsbCdcCtrlLine_Rts : 0);
+    cdc_ctrl_line_state[instance] = (dtr ? FuriHalUsbCdcCtrlLineDtr : 0) | (rts ? FuriHalUsbCdcCtrlLineRts : 0);
 
     if(callbacks[instance] != NULL) {
         if(callbacks[instance]->ctrl_line_callback != NULL) {
