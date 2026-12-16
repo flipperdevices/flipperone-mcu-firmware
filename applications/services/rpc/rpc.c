@@ -255,7 +255,7 @@ void rpc_on_system_start(void* p) {
     rpc->busy_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
 
     CliRegistry* registry = furi_record_open(RECORD_CLI);
-    cli_registry_add_command(registry, "rpc", CliCommandFlagParallelSafe, rpc_cli_command_start_session, rpc);
+    cli_registry_add_command(registry, "rpc", CliCommandFlagDefault, rpc_cli_command_start_session, rpc);
     furi_record_close(RECORD_CLI);
 
     furi_record_create(RECORD_RPC, rpc);

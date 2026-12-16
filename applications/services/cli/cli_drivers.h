@@ -6,8 +6,8 @@
 extern "C" {
 #endif
 
-#define CLI_STATUS_OK    "RET: 0\r\n"
-#define CLI_STATUS_ERROR "RET: 1\r\n"
+int32_t cli_uart_srv(void* p);
+int32_t cli_vcp_srv(void* p);
 
 #ifdef __cplusplus
 }

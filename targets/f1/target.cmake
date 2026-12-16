@@ -39,6 +39,8 @@ fw_includes(
     applications/services
     lib/toolbox
     lib/corelibs/lib/furi
+    lib/corelibs/lib/furi/hal/mandatory
+    lib/corelibs/lib/furi/hal/optional
     lib/corelibs/lib/version
     lib/tusb
     lib/corelibs/lib

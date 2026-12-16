@@ -1,4 +1,5 @@
 #include <furi_hal_memory.h>
+#include <furi_hal_flash.h>
 #include <furi.h>
 
 #include <rp2350_linker.h>
@@ -48,4 +49,9 @@ void furi_hal_memory_set_heap_track_mode(FuriHalMemoryHeapTrackMode mode) {
 FuriHalMemoryHeapTrackMode furi_hal_memory_get_heap_track_mode(void) {
     // TODO: implement
     return FuriHalMemoryHeapTrackModeNone;
+}
+
+bool furi_hal_memory_is_address_in_flash(void* address) {
+    size_t addr_num = (size_t)address;
+    return (addr_num >= furi_hal_flash_get_base()) && (address < furi_hal_flash_get_free_end_address());
 }
