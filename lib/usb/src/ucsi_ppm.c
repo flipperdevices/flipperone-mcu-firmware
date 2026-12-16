@@ -182,6 +182,9 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
     (void)ucsi_ppm_prl_reset(ppm);
+    // The partner, if any, is gone with the session: the next one is met at
+    // R3.0 (docs/protocol.md §7).
+    ucsi_ppm_prl_reset_spec_rev(ppm);
     (void)ucsi_ppm_pe_reset(ppm);
 
     return UcsiPpmStatusOk;

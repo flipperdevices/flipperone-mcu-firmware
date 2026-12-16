@@ -42,14 +42,11 @@ Where the code of `lib/usb` differs from the documents in this directory. The do
 
 | Section | Document says | Code does | Where |
 |---|---|---|---|
-| §2 | a toggle result that cannot be read is read again at the next tick | the pump drops the event and nothing reads the result again; Type-C has no timeout in Unattached, so the attach is lost until the cable is replugged | `ucsi_ppm_phy_pump` in `src/ucsi_ppm_phy.c`, `ucsi_ppm_tc_tick` in `src/ucsi_ppm_tc.c` |
 | §3 | a verdict and a collision in one burst: the verdict is taken first, the collision is then a GoodCRC's | the pump emits the collision (INTERRUPT) before transmit success (INTERRUPTA), so the acknowledged frame is parked, re-sent as a duplicate and the policy engine's timer re-armed for it | `ucsi_ppm_phy_pump` in `src/ucsi_ppm_phy.c`, `ucsi_ppm_prl_handle_phy_event` in `src/ucsi_ppm_prl.c` |
-| §3 | the receive trusts the burst's STATUS1 only if nothing since has emptied the FIFO | the not-empty hint is set from the burst after the Hard Reset handlers have reset the chip and flushed the FIFO, so the receive after a Hard Reset in the same burst reads three bytes from an empty FIFO | `ucsi_ppm_phy_pump`, `ucsi_ppm_phy_recv_message_ex` in `src/ucsi_ppm_phy.c` |
 | §4 | the staged GoodCRC is staged again after a role change | it is matched on MessageID alone; a role change with no transmit in between leaves the staged frame with the old role bits | `prl_stage_goodcrc` in `src/ucsi_ppm_prl.c` |
 | §6 | the collision count belongs to the frame | it is cleared only by a real verdict with no retry parked; a retry presumed sent by the drain or the 15 ms wait leaves its count to the next frame | `prl_drain_rx_fifo`, `prl_frame_in_flight`, `ucsi_ppm_prl_handle_phy_event` in `src/ucsi_ppm_prl.c` |
 | §7 | verdicts from before a Hard Reset are not delivered | a transmit failure in the same burst as the Hard Reset reaches the policy engine after its restart; in SrcSendCapabilities it re-arms the advertisement timer | `ucsi_ppm_phy_pump` in `src/ucsi_ppm_phy.c`, `ucsi_ppm_pe_handle_phy_event` in `src/ucsi_ppm_pe.c` |
 | §7 | our Soft_Reset waits out a software GoodCRC on the wire | `ucsi_ppm_prl_reset`, which the policy engine calls before queueing the Soft_Reset, clears the GoodCRC-on-wire guard, so the Soft_Reset may be written over it | `ucsi_ppm_prl_reset` in `src/ucsi_ppm_prl.c`, `pe_request_soft_reset` in `src/ucsi_ppm_pe.c` |
-| §7 | the teardown a PPM_RESET does clears the revision | `ucsi_ppm_reset` resets the counters but not the revision, so the next partner after a PPM_RESET is met at the old partner's revision | `ucsi_ppm_reset` in `src/ucsi_ppm.c` |
 
 ## integration.md
 

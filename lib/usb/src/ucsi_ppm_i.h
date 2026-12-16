@@ -197,12 +197,19 @@ struct UcsiPpm {
     //                             has to beat the partner's tReceive.
     //   phy_rx_nonempty_hint    — the pump's burst saw STATUS1.RX_EMPTY clear,
     //                             so the next receive skips its own read of it.
+    //                             Cleared by whatever empties the FIFO in
+    //                             between: a reset, a flush.
+    //   phy_toggle_result_pending
+    //                           — the toggle finished but its result could
+    //                             not be read; TC reads it again from the
+    //                             tick (docs/protocol.md §2).
     //   phy_tx_staged / phy_tx_staged_msg_id
     //                           — a GoodCRC sits in the TX FIFO, to go out on
     //                             TX_START alone. Anything else written to the
     //                             FIFO flushes it first.
     uint8_t phy_control0;
     bool phy_rx_nonempty_hint;
+    bool phy_toggle_result_pending;
     bool phy_tx_staged;
     uint8_t phy_tx_staged_msg_id;
 

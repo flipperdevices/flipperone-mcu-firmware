@@ -244,6 +244,21 @@ static bool decode_togss(uint8_t togss, UcsiPpmPhyCc* out_cc, bool* out_is_src) 
 }
 
 static void tc_apply_attach_wait_config(UcsiPpm* ppm);
+static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
+
+// The toggle finished but the pump could not read where it settled. The chip
+// holds the result; read it from here until it comes (docs/protocol.md §2).
+// Outside Unattached the result is of no interest, as the event would not be.
+static void tc_read_toggle_result_again(UcsiPpm* ppm) {
+    if(ppm->tc_state != (int)UcsiPpmTcStateUnattached) {
+        ppm->phy_toggle_result_pending = false;
+        return;
+    }
+    UcsiPpmPhyEvent ev = {.kind = UcsiPpmPhyEventToggleDone};
+    if(ucsi_ppm_phy_read_toggle_result(ppm, &ev.u.togss) != UcsiPpmStatusOk) return;
+    ppm->phy_toggle_result_pending = false;
+    handle_toggle_done(ppm, &ev);
+}
 
 static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     if(ppm->tc_state != (int)UcsiPpmTcStateUnattached) {
@@ -722,6 +737,10 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
         // Whatever else is due, the chip has to be configured first.
         return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
     }
+    if(ppm->phy_toggle_result_pending && ppm->tc_state == (int)UcsiPpmTcStateUnattached) {
+        // A toggle result waits to be read; Unattached has no clock of its own.
+        return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
+    }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
         return tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS);
     }
@@ -857,6 +876,9 @@ void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm) {
 void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     if(ppm->tc_phy_config_pending) {
         tc_apply_phy_config(ppm);
+    }
+    if(ppm->phy_toggle_result_pending) {
+        tc_read_toggle_result_again(ppm);
     }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
         if(tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS) == 0u) {

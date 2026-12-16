@@ -129,6 +129,10 @@ static unsigned g_mock_fifos_nack_count = 0;
 // While non-zero, every register write fails (the bus is gone) and the count
 // goes down by one.
 static unsigned g_mock_write_fail_count = 0;
+// While the count is non-zero, a read that starts at this register fails and
+// the count goes down by one.
+static uint8_t g_mock_read_fail_reg = 0xFFu;
+static unsigned g_mock_read_fail_count = 0;
 
 // Clears only the transaction log, so a test can isolate what it triggered from
 // what setup left behind.
@@ -163,6 +167,8 @@ static void mock_i2c_reset(void) {
     g_mock_int_n_low = false;
     g_mock_fifos_nack_count = 0;
     g_mock_write_fail_count = 0;
+    g_mock_read_fail_reg = 0xFFu;
+    g_mock_read_fail_count = 0;
 }
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
@@ -187,6 +193,11 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     // 2-byte writes are register stores; update the simulated register file.
     if(len == 2u) {
         g_mock_regs[data[0]] = data[1];
+        // Either reset and RX_FLUSH empty the receive FIFO, as on the chip.
+        if((data[0] == Fusb302RegReset && (data[1] & 0x03u)) || (data[0] == Fusb302RegControl1 && (data[1] & (1u << 2)))) {
+            g_mock_fifo_len = 0;
+            g_mock_fifo_pos = 0;
+        }
     }
     return UcsiPpmStatusOk;
 }
@@ -197,6 +208,10 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
     const MockI2cTxn* last = &g_mock_txns[g_mock_txn_count - 1u];
     if(!last->is_write || last->len < 1u) return UcsiPpmStatusInternal;
     const uint8_t reg = last->data[0];
+    if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
+        g_mock_read_fail_count--;
+        return UcsiPpmStatusHalError;
+    }
     if(reg == Fusb302RegFifos) {
         // FIFOS is a port; each byte comes from the queue, not from
         // neighbouring register addresses.
@@ -2944,6 +2959,37 @@ static bool test_cmd_get_cable_property_needs_a_partner(void) {
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The toggle settled but the result could not be read with the event: the
+// chip still holds it, and TC reads it again from the tick rather than leave
+// the attach to the next replug.
+static bool test_tc_toggle_result_is_read_again_at_the_next_tick(void) {
+    UcsiPpm* ppm = mock_make_ppm();
+    mock_txns_reset();
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
+
+    const Fusb302InterruptARegBits inta = {.i_tog_done = 1};
+    g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
+    const Fusb302Status1ARegBits s1a = {.togss = FUSB302_STATUS1A_TOGSS_SRCON_CC1};
+    g_mock_regs[Fusb302RegStatus1A] = *(const uint8_t*)&s1a;
+    // Refused twice: once for the pump, once for the TC pass of the same tick.
+    g_mock_read_fail_reg = Fusb302RegStatus1A;
+    g_mock_read_fail_count = 2;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
+    TEST_ASSERT(ppm->phy_toggle_result_pending);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->phy_toggle_result_pending);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachWait);
+    TEST_ASSERT(ppm->tc_role_is_src);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -6850,6 +6896,50 @@ static bool test_prl_spec_rev_restored_on_detach(void) {
     return true;
 }
 
+// A PPM_RESET ends the session the same way: the next partner is met at R3.0.
+static bool test_prl_spec_rev_restored_by_ppm_reset(void) {
+    UcsiPpm* ppm = mock_snk_ready_rev(UCSI_PPM_SPEC_REV_2_0);
+    TEST_ASSERT(ppm->prl_our_spec_rev == UCSI_PPM_SPEC_REV_2_0);
+
+    TEST_ASSERT(ucsi_ppm_reset(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->prl_our_spec_rev == UCSI_PPM_SPEC_REV_3_0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Hard Reset and a frame in one burst: the rebuild empties the FIFO, so the
+// receive that follows in the same tick must not trust the burst's "not
+// empty" and read three bytes of nothing.
+static bool test_phy_hard_reset_in_the_burst_leaves_no_rx_hint(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+
+    uint8_t stream[64];
+    const size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, make_partner_header_rev(0x07u /* Get_Source_Cap */, 0, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0), NULL, 0);
+    mock_fifo_load(stream, n);
+    const Fusb302InterruptARegBits inta = {.i_hard_rst = 1};
+    g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
+    const Fusb302InterruptBRegBits intb = {.i_gcrc_sent = 1};
+    g_mock_regs[Fusb302RegInterruptB] = *(const uint8_t*)&intb;
+    g_mock_regs[Fusb302RegInterrupt] = 0;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    // The reset zeroed the count, and nothing was delivered after it.
+    TEST_ASSERT(ppm->prl_messages_delivered == 0u);
+    TEST_ASSERT(!ppm->phy_rx_nonempty_hint);
+    // Nothing was read out of the FIFO: the receive checked STATUS1 itself.
+    for(size_t i = 0; i < g_mock_txn_count; ++i) {
+        const MockI2cTxn* t = &g_mock_txns[i];
+        TEST_ASSERT(!(t->is_write && t->len == 1u && t->data[0] == Fusb302RegFifos));
+    }
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PD R3.0 §6.4.4.3 — a Structured VDM we do not implement is answered by
 // echoing the header with Command Type = NAK, not by Not_Supported.
 
@@ -9225,6 +9315,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_wireup_tick_idle_no_i2c),
 
     // L3 Type-C SM scaffold (Unattached + ToggleDone).
+    TEST_ENTRY(test_tc_toggle_result_is_read_again_at_the_next_tick),
     TEST_ENTRY(test_tc_init_drp_starts_drp_toggle),
     TEST_ENTRY(test_tc_init_rp_only_starts_src_toggle),
     TEST_ENTRY(test_tc_init_rd_only_starts_snk_toggle),
@@ -9389,6 +9480,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_spec_rev_survives_soft_reset),
     TEST_ENTRY(test_prl_retry_count_survives_the_hard_reset_rebuild),
     TEST_ENTRY(test_prl_spec_rev_restored_on_detach),
+    TEST_ENTRY(test_prl_spec_rev_restored_by_ppm_reset),
+    TEST_ENTRY(test_phy_hard_reset_in_the_burst_leaves_no_rx_hint),
     TEST_ENTRY(test_pe_structured_vdm_gets_nak),
     TEST_ENTRY(test_pe_structured_vdm_response_draws_no_reply),
     TEST_ENTRY(test_pe_get_sink_cap_answered_with_sink_caps),

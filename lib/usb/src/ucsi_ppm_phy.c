@@ -89,6 +89,7 @@ static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
         }
         ppm->phy_tx_staged = false;
         ppm->phy_rx_nonempty_hint = false;
+        ppm->phy_toggle_result_pending = false;
     }
     return UcsiPpmStatusOk;
 }
@@ -235,6 +236,8 @@ UcsiPpmStatus ucsi_ppm_phy_deinit(UcsiPpm* ppm) {
 // --- Type-C primitives -----------------------------------------------------
 
 UcsiPpmStatus ucsi_ppm_phy_start_toggle(UcsiPpm* ppm, UcsiPpmPhyToggleMode mode) {
+    // A new toggle: whatever result the old one left is of no interest.
+    ppm->phy_toggle_result_pending = false;
     // CONTROL2: TOGGLE=1, MODE, TOG_RD_ONLY=1 (settle on Rd only — see the
     // constant), TOG_SAVE_PWR=01b (40 ms tDIS), WAKE_EN=0.
     //
@@ -464,7 +467,9 @@ UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm) {
 
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
     // CONTROL1.RX_FLUSH = 1 (self-clearing).
-    return phy_rmw_reg(ppm, Fusb302RegControl1, 1u << 2, 1u << 2);
+    const UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl1, 1u << 2, 1u << 2);
+    if(s == UcsiPpmStatusOk) ppm->phy_rx_nonempty_hint = false;
+    return s;
 }
 
 // --- PD message TX ---------------------------------------------------------
@@ -826,6 +831,13 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
         return UcsiPpmStatusHalError;
     }
 
+    // The receive need not read STATUS1 again before its first frame, as long
+    // as nothing between here and the drain empties the FIFO: the rebuild
+    // after a Hard Reset and a flush clear the hint (phy_write_reg,
+    // ucsi_ppm_phy_flush_rx), so the receive reads STATUS1 itself then.
+    const bool rx_empty = (status1 & (1u << 5)) != 0u; // STATUS1.RX_EMPTY
+    ppm->phy_rx_nonempty_hint = !rx_empty;
+
     // Ground truth for anything the chip tells us, with STATUS0 next to the
     // edges that reported it: the handlers below act on its levels.
     if(intr || inta || intb) {
@@ -879,17 +891,18 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
         // Without the result there is no event to deliver: a made-up TOGSS
         // of 0 would read as "toggle still running" and TC would wait for
         // an edge the chip has already produced. The toggle FSM holds its
-        // result, but nothing reads it again today, so the attach is lost
-        // until the cable is replugged (docs/known-issues.md).
+        // result, so TC reads it again from the tick (docs/protocol.md §2).
         UcsiPpmPhyTogss togss = 0u;
         if(ucsi_ppm_phy_read_toggle_result(ppm, &togss) == UcsiPpmStatusOk) {
+            ppm->phy_toggle_result_pending = false;
             UcsiPpmPhyEvent ev = {
                 .kind = UcsiPpmPhyEventToggleDone,
                 .u.togss = togss,
             };
             sink(sink_ctx, &ev);
         } else {
-            UCSI_LOG_W(ppm, "togdone without a readable result, dropped");
+            ppm->phy_toggle_result_pending = true;
+            UCSI_LOG_W(ppm, "togdone without a readable result, read again at the next tick");
         }
     }
 
@@ -905,15 +918,12 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     // enable_pd) is sitting there with no interrupt to announce it. Draining
     // only on the interrupt leaves it at the head of the FIFO forever, where
     // it shadows every later message. STATUS1 came with the burst.
-    const bool rx_empty = (status1 & (1u << 5)) != 0u; // STATUS1.RX_EMPTY
     if(!rx_pending && !rx_empty) {
         UCSI_LOG_D(ppm, "rx fifo not empty without an interrupt (sts1=%02X)", (unsigned)status1);
         rx_pending = true;
     }
 
     if(rx_pending) {
-        // The receive need not read STATUS1 again before its first frame.
-        ppm->phy_rx_nonempty_hint = !rx_empty;
         emit(sink, sink_ctx, UcsiPpmPhyEventMessageRx);
         ppm->phy_rx_nonempty_hint = false;
     }
