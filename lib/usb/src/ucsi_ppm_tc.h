@@ -88,6 +88,14 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm);
 // cache ucsi_ppm_tc_update_source_rp keeps would skip the write.
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
 
+// Whether VBUS, read through the chip's comparator, is within a volt of
+// `voltage_mv`: the source's rail has moved to the voltage a Request asked
+// for (docs/protocol.md §2). Only while Attached as a source. The comparator
+// is borrowed from the CC detach threshold and given back here, so a COMP
+// edge this raises carries the CC level by the time the pump reads it. A
+// read failure counts as "not there".
+bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
+
 // Milliseconds until the next TC deadline (CCDebounce expiry or the
 // AttachWait give-up timeout), or UCSI_PPM_NO_TIMEOUT when the current
 // state has no timed transition. Backend for ucsi_ppm_next_timeout_ms.

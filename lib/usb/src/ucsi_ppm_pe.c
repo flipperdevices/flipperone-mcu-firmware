@@ -129,6 +129,9 @@
 #define UCSI_PPM_PE_VSAFE0V_MV         800u
 // The drain is polled over I2C the same way SourceOn polls VBUSOK.
 #define UCSI_PPM_PE_SOURCE_OFF_POLL_MS 10u
+// How often SrcTransitionSupply polls VBUS for the requested voltage once the
+// product has reported its supply ready; the regulator takes tens of ms.
+#define UCSI_PPM_PE_VBUS_AT_POLL_MS 10u
 
 // How long we hold a Sink-initiated AMS waiting for the Source to move its Rp
 // back to SinkTxOk. The spec gives no timer here — the Source is simply
@@ -800,12 +803,39 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         return;
     }
 
-    // Tell external PSU to ramp; caller signals completion via
-    // ucsi_ppm_notify_power_supply_ready (docs/integration.md §6).
-    (void)ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma);
+    // Tell the product's supply to move; it reports completion through
+    // ucsi_ppm_notify_power_supply_ready (docs/integration.md §6). A refusal
+    // is a Hard Reset at once: the Accept is already out, and the partner is
+    // waiting for a PS_RDY that cannot come.
+    ppm->pe_src_supply_ready = false;
+    if(ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma) != UcsiPpmStatusOk) {
+        UCSI_LOG_W(ppm, "supply refused %u mV %u mA", (unsigned)voltage_mv, (unsigned)current_ma);
+        pe_request_hard_reset(ppm);
+        return;
+    }
 
     pe_set_state(ppm, (int)UcsiPpmPeSrcTransitionSupply);
     pe_arm_timer(ppm); // PSTransitionTimer
+}
+
+// PS_RDY once both hold: the product has reported its supply ready, and VBUS
+// as the chip's comparator sees it is at the voltage the Request asked for.
+// The first alone is a promise about the regulator; the second is the wire,
+// and PS_RDY is a statement about the wire (PD R3.0 §8.3.3.2.6).
+static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
+    if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
+    if(!ppm->pe_src_supply_ready) return;
+    if(!ucsi_ppm_tc_src_vbus_at(ppm, ppm->pe_negotiated_voltage_mv)) return;
+    // Contract values were latched in pe_src_handle_request.
+    if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
+        pe_to_error(ppm);
+        return;
+    }
+    ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
+    ppm->pe_contract_rdo = ppm->pe_current_rdo;
+    pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+    ppm->pe_hard_reset_counter = 0u;
+    ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE | pe_take_pr_swap_notify_bits(ppm));
 }
 
 static void pe_commit_contract(UcsiPpm* ppm) {
@@ -1395,17 +1425,10 @@ void ucsi_ppm_pe_on_vbus_recovered(UcsiPpm* ppm) {
 
 void ucsi_ppm_pe_on_power_supply_ready(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
-    // PSU is at the requested voltage — tell partner the supply is ready and
-    // commit to SrcReady. Contract values were latched in pe_src_handle_request.
-    if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
-        pe_to_error(ppm);
-        return;
-    }
-    ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
-    ppm->pe_contract_rdo = ppm->pe_current_rdo;
-    pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
-    ppm->pe_hard_reset_counter = 0u;
-    ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE | pe_take_pr_swap_notify_bits(ppm));
+    ppm->pe_src_supply_ready = true;
+    // VBUS may be there already (a 5 V contract on a 5 V rail); if not, the
+    // tick polls for it until PSTransition runs out.
+    pe_src_try_ps_rdy(ppm);
 }
 
 void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
@@ -2062,8 +2085,12 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         // ever comes TC's tSrcRecover (armed in assert_rd) ends it.
         if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_SOURCE_ON_MS)) pe_request_hard_reset(ppm);
         break;
-    case(int)UcsiPpmPeSnkWaitForPsRdy:
     case(int)UcsiPpmPeSrcTransitionSupply:
+        pe_src_try_ps_rdy(ppm);
+        if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) break;
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
+        break;
+    case(int)UcsiPpmPeSnkWaitForPsRdy:
         if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
         break;
     case(int)UcsiPpmPeSrcSendCapabilities:
@@ -2147,8 +2174,13 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS);
     case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_ON_MS);
+    case(int)UcsiPpmPeSrcTransitionSupply: {
+        const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
+        if(!ppm->pe_src_supply_ready) return give_up;
+        // Polling VBUS over I2C for the new voltage, never past the give-up.
+        return UCSI_PPM_PE_VBUS_AT_POLL_MS < give_up ? UCSI_PPM_PE_VBUS_AT_POLL_MS : give_up;
+    }
     case(int)UcsiPpmPeSnkWaitForPsRdy:
-    case(int)UcsiPpmPeSrcTransitionSupply:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
     case(int)UcsiPpmPePendingHardResetSent:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);

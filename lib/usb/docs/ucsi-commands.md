@@ -51,7 +51,7 @@ A failure stores one bit of the 16-bit Error Information (UCSI 3.0 Table 6-47) a
 |   1 | Non-existent Connector      | Connector Number other than 1 (other than 0 or 1 for SET_PDOS) in the commands that check it (§2)                                        |
 |   2 | Invalid Command Parameters  | SET_CCOM with an empty mode set or Disabled without `supports_disabled_state`; SET_UOR/SET_PDR with both Initiate bits, SET_PDR all zero; SET_POWER_LEVEL without a contract in the role its Source/Sink bit names; GET_PDOS out of range; GET_CABLE_PROPERTY without a partner; a bad or out-of-order SET_PDOS list |
 |   4 | CC Communication Error      | a parked message was lost (§5); GET_PDOS for partner PDOs with none received                                                              |
-|   5 | Dead Battery                | CONNECTOR_RESET as a sink without other power                                                                                            |
+|   5 | Dead Battery                | CONNECTOR_RESET or SET_PDR Initiate Source as a sink without other power                                                                 |
 |   6 | Contract Negotiation Failure | the partner refused a Request that SET_POWER_LEVEL or SET_PDOS started (raised with the Error change, §4)                              |
 |   9 | Partner Rejected Swap       | the partner refused a swap that SET_UOR or SET_PDR started (raised with the Error change, §4)                                            |
 |  10 | Hard Reset                  | a Hard Reset ended an AMS the OPM started (raised with the Error change, §4)                                                             |
@@ -115,7 +115,7 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 
 **SET_UOR.** Both Initiate bits together is Invalid Command Parameters. Accept Swaps is stored whenever the command is valid, contract or not, and decides whether a partner's DR_Swap gets Accept or Reject. An Initiate bit asks for a DR_Swap: already in that role completes with nothing sent, contract or not; no contract is PPM Policy Conflict; otherwise the swap is sent or parked (§5). An accepted swap shows as Partner Changed, a refused one as Error with Partner Rejected Swap (§4).
 
-**SET_PDR.** All zero or both Initiate bits is Invalid Command Parameters. Accept Swaps is stored and decides the answer to a partner's PR_Swap. Initiate Source needs a contract as a sink, Initiate Sink one as a source, else PPM Policy Conflict. Sent or parked as for SET_UOR; an accepted swap shows as Power Direction Changed, a refused one as Error with Partner Rejected Swap (§4).
+**SET_PDR.** All zero or both Initiate bits is Invalid Command Parameters. Accept Swaps is stored and decides the answer to a partner's PR_Swap. Initiate Source as a sink without other power (`has_alt_power`, integration.md §6) is Dead Battery, as for CONNECTOR_RESET. Initiate Source needs a contract as a sink, Initiate Sink one as a source, else PPM Policy Conflict. Sent or parked as for SET_UOR; an accepted swap shows as Power Direction Changed, a refused one as Error with Partner Rejected Swap (§4).
 
 **GET_CURRENT_CAM.** Answers 0xFF, not in any alternate mode. Not Supported would be correct too, but the Linux driver sends this after partner changes when it has alternate modes registered for the partner, and logs an error on refusal; with no alternate modes in the library 0xFF is the truth.
 

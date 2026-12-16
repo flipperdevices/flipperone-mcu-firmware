@@ -867,6 +867,30 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
     tc_write_source_rp(ppm, want);
 }
 
+// How far from the requested voltage VBUS may read and still count as there.
+// The comparator steps 420 mV, so the spec's ±5 % (250 mV at 5 V) is below
+// its resolution; a volt either side still separates the Fixed PDO voltages
+// a source advertises (5, 9, 12, 15, 20 V).
+#define UCSI_PPM_TC_VBUS_AT_MARGIN_MV 1000u
+
+bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
+    if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) return false;
+    bool above_low = false;
+    bool above_high = true;
+    const uint16_t low = voltage_mv > UCSI_PPM_TC_VBUS_AT_MARGIN_MV ? (uint16_t)(voltage_mv - UCSI_PPM_TC_VBUS_AT_MARGIN_MV) : 0u;
+    const uint16_t high = (uint16_t)(voltage_mv + UCSI_PPM_TC_VBUS_AT_MARGIN_MV);
+    const bool read_ok = ucsi_ppm_phy_measure_vbus_threshold(ppm, low, &above_low) == UcsiPpmStatusOk &&
+                         ucsi_ppm_phy_measure_vbus_threshold(ppm, high, &above_high) == UcsiPpmStatusOk;
+    // The comparator goes back to the CC detach threshold for the Rp in
+    // force, whether or not the reads succeeded.
+    if(ppm->tc_source_rp_applied_valid) {
+        tc_write_source_rp(ppm, (UcsiPpmRpCurrent)ppm->tc_source_rp_applied);
+    } else {
+        ucsi_ppm_tc_apply_source_rp(ppm);
+    }
+    return read_ok && above_low && !above_high;
+}
+
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm) {
     // The chip was just re-initialised, so CONTROL0.HOST_CUR is back at its
     // reset value whatever our cache says. Write unconditionally.

@@ -84,12 +84,20 @@ static void mock_gpio_write_vbus_source(void* ctx, bool value) {
 static int g_mock_psu_calls = 0;
 static uint16_t g_mock_psu_last_voltage_mv = 0;
 static uint16_t g_mock_psu_last_current_ma = 0;
+// VBUS as the chip's comparator sees it when MEASURE.MEAS_VBUS is set. The
+// rail follows power_supply_set at once unless g_mock_psu_rail_lags, in which
+// case the test moves it by hand.
+static uint16_t g_mock_vbus_mv = 5000;
+static bool g_mock_psu_rail_lags = false;
+static bool g_mock_psu_refuses = false;
 static UcsiPpmStatus
     mock_power_supply_set(void* ctx, uint16_t voltage_mv, uint16_t current_limit_ma) {
     (void)ctx;
     g_mock_psu_calls++;
     g_mock_psu_last_voltage_mv = voltage_mv;
     g_mock_psu_last_current_ma = current_limit_ma;
+    if(g_mock_psu_refuses) return UcsiPpmStatusHalError;
+    if(!g_mock_psu_rail_lags) g_mock_vbus_mv = voltage_mv;
     return UcsiPpmStatusOk;
 }
 
@@ -169,6 +177,9 @@ static void mock_i2c_reset(void) {
     g_mock_write_fail_count = 0;
     g_mock_read_fail_reg = 0xFFu;
     g_mock_read_fail_count = 0;
+    g_mock_vbus_mv = 5000;
+    g_mock_psu_rail_lags = false;
+    g_mock_psu_refuses = false;
 }
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
@@ -227,6 +238,17 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
             // tests having to keep g_mock_regs[STATUS1] in sync by hand.
             if(cur_reg == Fusb302RegStatus1) {
                 if(g_mock_fifo_pos >= g_mock_fifo_len) {
+                    value |= (uint8_t)(1u << 5);
+                } else {
+                    value &= (uint8_t)~(1u << 5);
+                }
+            }
+            // STATUS0.COMP (bit 5) with the comparator on VBUS: the chip
+            // compares VBUS/10 against the MDAC reference, (MDAC + 1) x 42 mV.
+            // On CC it stays whatever the test wrote.
+            if(cur_reg == Fusb302RegStatus0 && (g_mock_regs[Fusb302RegMeasure] & (1u << 6))) {
+                const uint32_t threshold_mv = ((uint32_t)(g_mock_regs[Fusb302RegMeasure] & 0x3Fu) + 1u) * 420u;
+                if(g_mock_vbus_mv > threshold_mv) {
                     value |= (uint8_t)(1u << 5);
                 } else {
                     value &= (uint8_t)~(1u << 5);
@@ -1979,8 +2001,8 @@ static bool test_phy_measure_vbus_threshold_below(void) {
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
 
-    const Fusb302Status0RegBits s0 = {.comp = 0};
-    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    // VBUS at 4 V: below a 4.5 V threshold as the modelled comparator sees it.
+    g_mock_vbus_mv = 4000u;
 
     bool above = true;
     TEST_ASSERT(ucsi_ppm_phy_measure_vbus_threshold(ppm, 4500u, &above) == UcsiPpmStatusOk);
@@ -4544,6 +4566,70 @@ static bool test_pe_src_psu_ready_sends_ps_rdy(void) {
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x06u /* PS_RDY */) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The product refused the supply after the Accept went out: the partner
+// waits for a PS_RDY that cannot come, so the link is Hard Reset at once
+// rather than when PSTransition runs out.
+static bool test_pe_src_supply_refused_is_a_hard_reset(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    g_mock_psu_refuses = true;
+    mock_txns_reset();
+
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, 0x02u, &rdo, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x03u /* Accept */) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    const uint8_t c3 = g_mock_regs[Fusb302RegControl3];
+    const Fusb302Control3RegBits c3_bits = *((const Fusb302Control3RegBits*)&c3);
+    TEST_ASSERT(c3_bits.send_hard_reset == 1);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static UcsiPpm* mock_src_ready_two_pdos(void);
+
+// The product's "ready" is a promise about the regulator; PS_RDY is a
+// statement about the wire. With the rail still at 5 V after a 9 V Request,
+// PS_RDY waits, polled through the chip's comparator, and goes out once VBUS
+// is there. The comparator is given back to the CC detach threshold after
+// every look.
+static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    g_mock_psu_rail_lags = true;
+    mock_txns_reset();
+
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, 0x02u /* Request */, &rdo, 1);
+    simulate_tx_success(ppm); // Accept
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 9000u);
+
+    TEST_ASSERT(ucsi_ppm_notify_power_supply_ready(ppm) == UcsiPpmStatusOk);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x06u /* PS_RDY */) < 0);
+    TEST_ASSERT((g_mock_regs[Fusb302RegMeasure] & (1u << 6)) == 0u); // back on CC
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+
+    // Still 5 V ten ms later: still waiting.
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+
+    // The rail arrives.
+    g_mock_vbus_mv = 9000u;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x06u) >= 0);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT((g_mock_regs[Fusb302RegMeasure] & (1u << 6)) == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8037,9 +8123,7 @@ static bool test_pe_pr_swap_received_rejected_by_policy(void) {
 // VBUS as the chip's comparator sees it: STATUS0.COMP set means above the
 // MDAC threshold the PE programmed for vSafe0V.
 static void mock_set_vbus_above_safe0v(bool above) {
-    Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
-    s0.comp = above ? 1u : 0u;
-    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    g_mock_vbus_mv = above ? 5000u : 0u;
 }
 
 // SrcReady with an R3.0 partner: the first message of our own AMS waits out
@@ -8242,6 +8326,28 @@ static bool test_cmd_set_pdr_swap_to_sink_initiates(void) {
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
     // Parked behind tSinkTx or already on the wire — either way accepted.
     TEST_ASSERT(ppm->pe_deferred_ams != 0u || ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// `echo source > power_role` on a sink that runs on the partner's VBUS: the
+// swap would take that VBUS away, so it is refused as CONNECTOR_RESET is.
+static bool test_cmd_set_pdr_swap_to_source_refused_without_alt_power(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.has_alt_power = stub_no_alt_power;
+    mock_txns_reset();
+    uint8_t payload[7] = {0};
+    pack_role3(&payload[1], &payload[2], 0x05u); // swap to Source + accept swaps
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_SET_PDR;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_DEAD_BATTERY);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x0Au /* PR_Swap */) < 0);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9400,6 +9506,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_attach_sends_source_caps),
     TEST_ENTRY(test_pe_src_recv_request_sends_accept_and_drives_psu),
     TEST_ENTRY(test_pe_src_psu_ready_sends_ps_rdy),
+    TEST_ENTRY(test_pe_src_supply_refused_is_a_hard_reset),
+    TEST_ENTRY(test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage),
     TEST_ENTRY(test_pe_src_invalid_pdo_rejects),
     TEST_ENTRY(test_pe_src_ready_request_renegotiates),
     TEST_ENTRY(test_pe_src_ready_bad_request_rejected_contract_stays),
@@ -9522,6 +9630,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_src_source_on_timeout_hard_resets),
     TEST_ENTRY(test_pe_pr_swap_to_sink_outside_src_ready_errors),
     TEST_ENTRY(test_cmd_set_pdr_swap_to_sink_initiates),
+    TEST_ENTRY(test_cmd_set_pdr_swap_to_source_refused_without_alt_power),
     TEST_ENTRY(test_pe_vconn_swap_always_rejected_in_v1),
     TEST_ENTRY(test_pe_dr_swap_initiated_via_set_uor),
     TEST_ENTRY(test_pe_source_caps_during_our_dr_swap_parks_the_swap),

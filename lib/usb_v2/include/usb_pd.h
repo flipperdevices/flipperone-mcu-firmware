@@ -95,14 +95,14 @@ typedef void (*UsbPdVbusSourceFn)(void* context, bool enable);
 typedef void (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
 /** Program the source supply to the requested voltage/current.
- * Called from the worker thread. Return false on failure: readiness is
- * then not reported, and the policy engine Hard Resets the link when
- * tPSTransition expires.
+ * Called from the worker thread. Return false on failure: the policy engine
+ * Hard Resets the link at once, the Accept being already out.
  *
- * If `power_supply_ready_async` is false (default), the library assumes the
- * rail settles synchronously and signals PS_RDY readiness right away.
- * If true, the integrator must call usb_pd_notify_power_supply_ready()
- * once the rail has actually settled. */
+ * If `power_supply_ready_async` is false (default), the library reports the
+ * rail ready as soon as the call returns. If true, the integrator must call
+ * usb_pd_notify_power_supply_ready() once the rail has settled. Either way
+ * PS_RDY goes out only once VBUS, read through the FUSB302 comparator, is
+ * at the requested voltage. */
 typedef bool (*UsbPdPowerSupplySetFn)(void* context, uint16_t voltage_mv, uint16_t current_limit_ma);
 
 /** Whether the device currently has a power source other than VBUS

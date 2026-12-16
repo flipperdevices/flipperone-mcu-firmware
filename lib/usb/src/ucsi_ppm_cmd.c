@@ -482,6 +482,15 @@ static uint32_t handle_set_pdr(UcsiPpm* ppm) {
 
     ppm->accept_pr_swap = (role & ROLE_ACCEPT_SWAPS) != 0u;
 
+    // Becoming the source takes the partner's VBUS away, and as a sink that
+    // may be all that powers us (docs/integration.md §6): the same refusal
+    // CONNECTOR_RESET makes, before the contract is even looked at.
+    if((role & ROLE_INITIATE_PRIMARY) != 0u && ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk &&
+       !ppm->config.has_alt_power(ppm->config.hal_ctx)) {
+        UCSI_LOG_W(ppm, "set_pdr to source refused: sink on partner VBUS with no other power");
+        return fail_with_error(ppm, UCSI_PPM_ERR_DEAD_BATTERY);
+    }
+
     // Initiate a PR_Swap toward the requested role. Either needs an explicit
     // contract in the opposite role; PE refuses otherwise, and the spec wants
     // the command failed when there is no active connection to swap.

@@ -407,6 +407,9 @@ struct UcsiPpm {
     // none): the Linux ucsi driver reads it as "swap finished", checks that
     // the connector is in PD mode, and resets the connector when it is not.
     bool pe_pr_swap_notify_pending;
+    // In SrcTransitionSupply: the product has reported the supply ready. PS_RDY
+    // also waits for VBUS to be at the new voltage, polled from the tick.
+    bool pe_src_supply_ready;
 
     // Accumulated Connector Status Change bitmap (UCSI 3.0 Table
     // 6-44). PE / TC layers OR new bits in via ucsi_ppm_notify_connector_change;
