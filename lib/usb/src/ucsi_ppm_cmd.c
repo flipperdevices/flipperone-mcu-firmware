@@ -438,7 +438,11 @@ static uint32_t handle_set_ccom(UcsiPpm* ppm) {
         }
         chosen = UcsiPpmCcModeDisabled;
     }
+    const bool changed = chosen != ppm->current_cc_operation_mode;
     ppm->current_cc_operation_mode = chosen;
+    // With nobody attached the new mode goes on CC now; with a partner it
+    // waits for the detach (docs/ucsi-commands.md §7).
+    if(changed) ucsi_ppm_tc_cc_mode_changed(ppm);
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
@@ -708,6 +712,11 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
         if(total == 0u || total > UCSI_PPM_MAX_PDOS) {
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
+    } else if(index + 1u == ppm->set_pdos_next_index && source == ppm->set_pdos_stage_source) {
+        // The last chunk again, as the spec allows for a retry: it replaces
+        // what it added the first time.
+        UCSI_LOG_I(ppm, "set_pdos chunk %u repeated, replaced", (unsigned)index);
+        ppm->set_pdos_stage.count = (uint8_t)(ppm->set_pdos_stage.count - ppm->set_pdos_last_chunk);
     } else if(index != ppm->set_pdos_next_index || source != ppm->set_pdos_stage_source) {
         UCSI_LOG_W(ppm, "set_pdos chunk %u out of order, expected %u", (unsigned)index, (unsigned)ppm->set_pdos_next_index);
         ppm->set_pdos_next_index = 0u;
@@ -721,6 +730,7 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
     for(uint8_t i = 0; i < data_length / PDO_BYTES; ++i) {
         ppm->set_pdos_stage.pdos[ppm->set_pdos_stage.count++] = read_le32(&msg[i * PDO_BYTES]);
     }
+    ppm->set_pdos_last_chunk = (uint8_t)(data_length / PDO_BYTES);
     ppm->set_pdos_next_index = (uint8_t)(index + 1u);
     if(!end) {
         return UCSI_PPM_CCI_COMMAND_COMPLETED;
@@ -835,7 +845,9 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
 
     if(is_pd) {
         write_field(msg, CONNSTAT_OFF_RDO, 32u, ppm->pe_current_rdo);
-        write_field(msg, CONNSTAT_OFF_BCD_PD, 16u, UCSI_PPM_VERSION_PD);
+        // The revision the contract runs at (protocol.md §7), as BCD: the
+        // 2-bit Specification Revision code is one below the major number.
+        write_field(msg, CONNSTAT_OFF_BCD_PD, 16u, (uint16_t)(((uint32_t)ppm->prl_our_spec_rev + 1u) << 8));
     }
 
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, DATA_LEN_GET_CONNECTOR_STATUS);
@@ -880,10 +892,16 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm) {
     ppm->cmd_state = UcsiPpmCmdStateIdle;
     ppm->notification_mask = 0u;
     ppm->current_cc_operation_mode = ppm->config.initial_cc_operation_mode;
-    // Defaults documented in docs/ucsi-commands.md §7 PPM_RESET: accept swaps.
+    // Defaults documented in docs/ucsi-commands.md §7 PPM_RESET: accept swaps,
+    // the sink path on (through the product hook if the OPM had it off),
+    // the product's own PDO lists, no SET_PDOS series open.
     ppm->accept_dr_swap = true;
     ppm->accept_pr_swap = true;
-    ppm->sink_path_enabled = true;
+    ucsi_ppm_cmd_sink_path_restore(ppm);
+    ppm->config.source_caps = ppm->product_source_caps;
+    ppm->config.sink_caps = ppm->product_sink_caps;
+    ppm->set_pdos_next_index = 0u;
+    ppm->set_pdos_stage.count = 0u;
     ppm->error_info = 0u;
 }
 

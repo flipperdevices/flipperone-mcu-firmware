@@ -132,6 +132,11 @@ UcsiPpmStatus ucsi_ppm_init(UcsiPpm* ppm, const UcsiPpmConfig* config) {
     if(!config_is_valid(config)) return UcsiPpmStatusInvalidConfig;
 
     ppm->config = *config;
+    ppm->product_source_caps = config->source_caps;
+    ppm->product_sink_caps = config->sink_caps;
+    // The product's sink path is on at boot; the reset below only puts it
+    // back when the OPM switched it off.
+    ppm->sink_path_enabled = true;
     regfile_reset(ppm);
     ucsi_ppm_cmd_reset_state(ppm);
     ppm->pending_flags = 0u;

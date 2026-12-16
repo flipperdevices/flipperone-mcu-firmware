@@ -1690,11 +1690,12 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
-    if(!pe_in_ready(ppm)) return UcsiPpmStatusInvalidArg;
     if(ppm->pe_data_role_is_dfp == to_dfp) {
-        // Already in requested role — nothing to do.
+        // Already in the requested role: nothing to send, contract or not
+        // (docs/ucsi-commands.md §7 SET_UOR).
         return UcsiPpmStatusOk;
     }
+    if(!pe_in_ready(ppm)) return UcsiPpmStatusInvalidArg;
     if(!pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, to_dfp);
     }

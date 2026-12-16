@@ -506,6 +506,14 @@ static void tc_enter_unattached(UcsiPpm* ppm, const char* reason) {
     tc_start_detection(ppm, reason);
 }
 
+void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm) {
+    if(ppm->tc_state != (int)UcsiPpmTcStateUnattached && ppm->tc_state != (int)UcsiPpmTcStateDisabled) return;
+    // Nothing to tear down: no partner, no session. The toggle is stopped
+    // by the restart (the enable bit is written to zero first) and the
+    // terminations of a disabled port are opened by tc_start_detection.
+    tc_start_detection(ppm, "cc mode changed");
+}
+
 void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm) {
     // A detach, except that detection does not restart until tErrorRecovery
     // has passed, and the terminations are opened for real. The teardown's

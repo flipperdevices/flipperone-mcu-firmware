@@ -3145,6 +3145,59 @@ static bool test_tc_disabled_mode_opens_terminations(void) {
     return true;
 }
 
+static void send_set_ccom(UcsiPpm* ppm, uint8_t mode_bits) {
+    uint8_t payload[7] = {0};
+    pack_cc_op_mode(&payload[1], &payload[2], mode_bits);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_SET_CCOM;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+}
+
+static bool test_cmd_set_ccom_with_nobody_attached_takes_effect_now(void) {
+    // docs/ucsi-commands.md §7 SET_CCOM: with no partner the new mode goes on
+    // CC at once; the toggle restarts in it, Disabled opens the terminations,
+    // and a mode out of Disabled starts the toggle again.
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, true);
+    TEST_ASSERT(ppm);
+
+    mock_i2c_reset();
+    send_set_ccom(ppm, 0x01u); // Rp only
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    uint8_t c2 = g_mock_regs[Fusb302RegControl2];
+    Fusb302Control2RegBits c2_bits = *((const Fusb302Control2RegBits*)&c2);
+    TEST_ASSERT(c2_bits.toggle == 1);
+    TEST_ASSERT(c2_bits.mode == 0b11u); // SRC
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+
+    mock_i2c_reset();
+    send_set_ccom(ppm, 0x08u); // Disabled
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateDisabled);
+    TEST_ASSERT(mock_any_write_to(Fusb302RegSwitches0, 0x00u));
+    c2 = g_mock_regs[Fusb302RegControl2];
+    c2_bits = *((const Fusb302Control2RegBits*)&c2);
+    TEST_ASSERT(c2_bits.toggle == 0);
+
+    mock_i2c_reset();
+    send_set_ccom(ppm, 0x04u); // DRP
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+    c2 = g_mock_regs[Fusb302RegControl2];
+    c2_bits = *((const Fusb302Control2RegBits*)&c2);
+    TEST_ASSERT(c2_bits.toggle == 1);
+    TEST_ASSERT(c2_bits.mode == 0b01u); // DRP
+
+    // The same mode again is nothing to do.
+    mock_i2c_reset();
+    send_set_ccom(ppm, 0x04u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(!mock_any_write_with_bits(Fusb302RegControl2, 1u << 0 /* TOGGLE */));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_tc_toggle_done_src_cc2(void) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     mock_i2c_reset();
@@ -4976,6 +5029,20 @@ static bool test_cs_pd_contract_sets_pom_pd_and_rdo(void) {
     return true;
 }
 
+static UcsiPpm* mock_snk_ready_rev(uint8_t rev);
+
+static bool test_cs_bcd_pd_version_is_the_negotiated_revision(void) {
+    // docs/ucsi-commands.md §7 GET_CONNECTOR_STATUS: bcdPDVersion is the
+    // revision the contract runs at, not the one we support.
+    UcsiPpm* ppm = mock_snk_ready_rev(UCSI_PPM_SPEC_REV_2_0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    uint8_t resp[19];
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 70u, 16u) == 0x0200u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_cs_detach_sets_connect_change(void) {
     UcsiPpm* ppm = mock_attach(false);
     // Drain attach notification.
@@ -5799,6 +5866,84 @@ static bool test_cmd_set_pdos_in_chunks(void) {
     return true;
 }
 
+static bool test_cmd_set_pdos_last_chunk_again_replaces_it(void) {
+    // docs/ucsi-commands.md §7 SET_PDOS: the OPM that missed a completion
+    // sends the chunk again; the repeat takes the place of the first copy.
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    const uint32_t pdos[3] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true),
+    };
+    const uint32_t again[1] = {ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true)};
+    send_set_pdos_chunk(ppm, true, pdos, 1u, 3u, 0u, false);
+    send_set_pdos_chunk(ppm, true, &pdos[1], 1u, 3u, 1u, false);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->set_pdos_stage.count == 2u);
+
+    send_set_pdos_chunk(ppm, true, again, 1u, 3u, 1u, false);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->set_pdos_stage.count == 2u);
+
+    // The same index for the other list is not a retry.
+    send_set_pdos_chunk(ppm, false, again, 1u, 3u, 1u, false);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+
+    // The series is gone with the error; the new one lands as sent.
+    send_set_pdos_chunk(ppm, true, pdos, 1u, 3u, 0u, false);
+    send_set_pdos_chunk(ppm, true, &pdos[1], 1u, 3u, 1u, false);
+    send_set_pdos_chunk(ppm, true, again, 1u, 3u, 1u, false);
+    send_set_pdos_chunk(ppm, true, &pdos[2], 1u, 3u, 2u, true);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->config.source_caps.count == 3u);
+    TEST_ASSERT(ppm->config.source_caps.pdos[1] == again[0]);
+    TEST_ASSERT(ppm->config.source_caps.pdos[2] == pdos[2]);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_ppm_reset_restores_the_product_pdos(void) {
+    // docs/ucsi-commands.md §7 PPM_RESET: the product's own lists come back
+    // and a half-received series is dropped.
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    const uint32_t pdos[3] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, pdos, 3u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->config.source_caps.count == 3u);
+    send_set_pdos_chunk(ppm, false, pdos, 2u, 3u, 0u, false);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+
+    uint8_t op = UCSI_PPM_OPCODE_PPM_RESET;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
+    TEST_ASSERT(ppm->config.source_caps.count == cfg.source_caps.count);
+    TEST_ASSERT(ppm->config.source_caps.pdos[0] == cfg.source_caps.pdos[0]);
+    TEST_ASSERT(ppm->config.sink_caps.count == cfg.sink_caps.count);
+
+    // The rest of the sink series has nothing to continue.
+    send_set_pdos_chunk(ppm, false, &pdos[2], 1u, 3u, 1u, true);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    TEST_ASSERT(ppm->config.sink_caps.count == cfg.sink_caps.count);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_cmd_set_pdos_rejects_a_bad_list(void) {
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
@@ -6060,6 +6205,33 @@ static bool test_cmd_set_sink_path_switches_the_product_and_the_status(void) {
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_SET_SINK_PATH_REJECTED);
     TEST_ASSERT(connector_status_sink_path(ppm));
     g_stub_sink_path_answer = true;
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_ppm_reset_puts_the_sink_path_back_on(void) {
+    // docs/ucsi-commands.md §7 PPM_RESET: the sink path comes back on through
+    // the product hook when the OPM had it off, and the product is not asked
+    // when it is on already.
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_path_set = stub_sink_path_set;
+    g_stub_sink_path_calls = 0;
+    g_stub_sink_path_answer = true;
+    send_set_sink_path(ppm, false);
+    TEST_ASSERT(g_stub_sink_path_calls == 1);
+    TEST_ASSERT(!ppm->sink_path_enabled);
+
+    uint8_t op = UCSI_PPM_OPCODE_PPM_RESET;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
+    TEST_ASSERT(g_stub_sink_path_calls == 2);
+    TEST_ASSERT(g_stub_sink_path_last);
+    TEST_ASSERT(ppm->sink_path_enabled);
+    TEST_ASSERT(connector_status_sink_path(ppm));
+
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(g_stub_sink_path_calls == 2);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8487,6 +8659,35 @@ static bool test_pe_dr_swap_initiated_via_set_uor(void) {
     return true;
 }
 
+static bool test_cmd_set_uor_toward_the_held_role_needs_no_contract(void) {
+    // docs/ucsi-commands.md §7 SET_UOR: asking for the role we are in has
+    // nothing to send and completes, contract or not; the other role still
+    // needs one.
+    UcsiPpm* ppm = mock_attach(false);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSnkReady);
+    mock_txns_reset();
+
+    uint8_t payload[7] = {0};
+    pack_role3(&payload[1], &payload[2], 0x02u); // Initiate-UFP
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_SET_UOR;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x09u /* DR_Swap */) < 0);
+
+    pack_role3(&payload[1], &payload[2], 0x01u); // Initiate-DFP
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x09u) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A Source that repeats its advertisement just as our swap goes out never
 // heard the swap, and its Source_Capabilities is an AMS that takes
 // precedence over ours (PD R3.2 §6.9). Not_Supported, the old answer, left it
@@ -9533,6 +9734,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_toggle_stops_on_rd_only),
     TEST_ENTRY(test_tc_toggle_done_snk_asserts_rd),
     TEST_ENTRY(test_tc_disabled_mode_opens_terminations),
+    TEST_ENTRY(test_cmd_set_ccom_with_nobody_attached_takes_effect_now),
     TEST_ENTRY(test_tc_toggle_done_snk_cc1),
     TEST_ENTRY(test_tc_toggle_done_snk_cc2),
     TEST_ENTRY(test_tc_toggle_done_audio_rearms_toggle),
@@ -9628,6 +9830,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cs_attach_sets_connect_change_bitmap),
     TEST_ENTRY(test_cs_second_get_clears_bitmap),
     TEST_ENTRY(test_cs_pd_contract_sets_pom_pd_and_rdo),
+    TEST_ENTRY(test_cs_bcd_pd_version_is_the_negotiated_revision),
     TEST_ENTRY(test_cs_detach_sets_connect_change),
     TEST_ENTRY(test_cs_src_partner_type_and_direction),
     TEST_ENTRY(test_cs_orientation_cc2_flipped),
@@ -9740,6 +9943,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_set_pdr_swap_to_source_refused_without_alt_power),
     TEST_ENTRY(test_pe_vconn_swap_always_rejected_in_v1),
     TEST_ENTRY(test_pe_dr_swap_initiated_via_set_uor),
+    TEST_ENTRY(test_cmd_set_uor_toward_the_held_role_needs_no_contract),
     TEST_ENTRY(test_pe_source_caps_during_our_dr_swap_parks_the_swap),
     TEST_ENTRY(test_pe_source_caps_during_our_pr_swap_parks_the_swap),
     TEST_ENTRY(test_pe_dr_swap_initiator_accept_flips_role),
@@ -9793,10 +9997,13 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_set_pdos_source_readvertises),
     TEST_ENTRY(test_cmd_set_pdos_sink_requests_again),
     TEST_ENTRY(test_cmd_set_pdos_in_chunks),
+    TEST_ENTRY(test_cmd_set_pdos_last_chunk_again_replaces_it),
+    TEST_ENTRY(test_cmd_ppm_reset_restores_the_product_pdos),
     TEST_ENTRY(test_cmd_set_pdos_rejects_a_bad_list),
     TEST_ENTRY(test_cmd_set_pdos_asks_the_product),
     TEST_ENTRY(test_cmd_set_sink_path_without_a_switch_is_not_supported),
     TEST_ENTRY(test_cmd_set_sink_path_switches_the_product_and_the_status),
+    TEST_ENTRY(test_cmd_ppm_reset_puts_the_sink_path_back_on),
     TEST_ENTRY(test_cmd_set_sink_path_is_rejected_when_not_sinking),
     TEST_ENTRY(test_cmd_set_sink_path_comes_back_on_at_detach),
     TEST_ENTRY(test_set_power_level_without_contract_rejected),

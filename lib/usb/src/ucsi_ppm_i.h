@@ -176,6 +176,13 @@ struct UcsiPpm {
     uint8_t set_pdos_stage_total;
     uint8_t set_pdos_next_index;
     bool set_pdos_stage_source;
+    // PDOs the last accepted chunk added: a retry of that chunk replaces
+    // them instead of appending.
+    uint8_t set_pdos_last_chunk;
+    // The lists the product configured, put back by PPM_RESET in place of
+    // what SET_PDOS replaced (docs/ucsi-commands.md §7).
+    UcsiPpmPdoList product_source_caps;
+    UcsiPpmPdoList product_sink_caps;
 
     // Error Information of the last failed command (docs/ucsi-commands.md
     // §3): overwritten by the next failure, cleared when GET_ERROR_STATUS

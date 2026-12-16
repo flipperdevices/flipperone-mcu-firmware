@@ -47,6 +47,13 @@ UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm);
 // dead-battery check is the caller's: this does not look at who powers us.
 void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm);
 
+/** SET_CCOM stored a new CC operation mode. With nobody attached (Unattached,
+ * Disabled) detection restarts in it at once: the running toggle, or the
+ * open terminations of Disabled, are replaced. AttachWait and the attached
+ * states keep going; the mode is read when detection next starts
+ * (docs/ucsi-commands.md §7, type-c.md §1). */
+void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm);
+
 // Consumes one event from the PHY pump. Handles only events relevant to
 // the connector state machine (ToggleDone, VbusChanged today; CompChanged /
 // HardReset* once detach/recovery is in). Unknown events are dropped
