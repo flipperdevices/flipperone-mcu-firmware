@@ -212,7 +212,14 @@ UcsiPpmStatus ucsi_ppm_tc_deinit(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
+static void tc_teardown_session(UcsiPpm* ppm);
+
 UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm) {
+    // The session ends as a detach would (docs/ucsi-commands.md §7
+    // PPM_RESET): VBUS off if we sourced, the sink path back, the partner
+    // reported gone; the teardown's chip re-init is the PHY reset. Then
+    // detection starts over in the configured mode.
+    tc_teardown_session(ppm);
     return ucsi_ppm_tc_init(ppm);
 }
 

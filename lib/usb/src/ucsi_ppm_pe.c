@@ -276,7 +276,10 @@ static void pe_to_error(UcsiPpm* ppm) {
 
 // Forward declarations (Soft Reset can escalate to Hard Reset on failure).
 static void pe_request_hard_reset(UcsiPpm* ppm);
-static void pe_restart_after_hard_reset(UcsiPpm* ppm);
+static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset);
+static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
+static void pe_report_error(UcsiPpm* ppm, uint16_t error_bits);
+static void pe_opm_ams_refused(UcsiPpm* ppm, uint16_t error_bits);
 static bool pe_send_control(UcsiPpm* ppm, uint8_t msg_type);
 
 // Triggers a self-initiated Soft_Reset per PD R3.0 §6.3.13 / §8.3.3.4. Resets
@@ -778,6 +781,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         // keeps the Explicit Contract, so back to Ready on the old terms.
         if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
             pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
         }
         return;
     }
@@ -803,6 +807,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         }
         if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
             pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
         }
         return;
     }
@@ -848,6 +853,8 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     }
     ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
     ppm->pe_contract_rdo = ppm->pe_current_rdo;
+    ppm->pe_explicit_contract = true;
+    ppm->pe_ams_opm = false;
     pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
     ppm->pe_hard_reset_counter = 0u;
     ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE | pe_take_pr_swap_notify_bits(ppm));
@@ -869,6 +876,8 @@ static void pe_commit_contract(UcsiPpm* ppm) {
     ppm->pe_negotiated_current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
     ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
     ppm->pe_contract_rdo = ppm->pe_current_rdo;
+    ppm->pe_explicit_contract = true;
+    ppm->pe_ams_opm = false;
     pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
     ppm->pe_hard_reset_counter = 0u; // clean contract — fresh budget
     // Let OPM observe the new PD contract via GET_CONNECTOR_STATUS.
@@ -1050,6 +1059,35 @@ static bool pe_in_ready(const UcsiPpm* ppm) {
     return ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSrcReady;
 }
 
+bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm) {
+    return ppm->pe_explicit_contract;
+}
+
+// Stores the reason for GET_ERROR_STATUS and raises the Error connector
+// change (docs/ucsi-commands.md §4). The bits add up until the OPM reads them.
+static void pe_report_error(UcsiPpm* ppm, uint16_t error_bits) {
+    ppm->error_info |= error_bits;
+    ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_ERROR);
+}
+
+// The AMS in flight ended without what it asked for. The OPM was told the
+// command that started it completed, so this is where it learns otherwise;
+// an AMS of our own, or the partner's, ends quietly.
+static void pe_opm_ams_refused(UcsiPpm* ppm, uint16_t error_bits) {
+    if(!ppm->pe_ams_opm) return;
+    ppm->pe_ams_opm = false;
+    pe_report_error(ppm, error_bits);
+}
+
+// A parked AMS that will never go out (docs/ucsi-commands.md §5): the OPM
+// was told the command completed, so it is told now that nothing came of it.
+static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return;
+    UCSI_LOG_W(ppm, "deferred ams %u dropped: %s", (unsigned)ppm->pe_deferred_ams, why);
+    ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    pe_report_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
+}
+
 // --- PR_Swap source→sink (PD R3.0 §8.3.3.7.2) --------------------------------
 //
 // Initiator (partner Accepted our PR_Swap) and responder (we Accepted the
@@ -1062,8 +1100,11 @@ static void pe_pr_swap_src_begin_transition_to_off(UcsiPpm* ppm) {
     ppm->pe_received_pdo_count = 0u;
     ppm->pe_requested_pdo_index = 0u;
     ppm->pe_current_rdo = 0u;
+    ppm->pe_contract_pdo_index = 0u;
+    ppm->pe_contract_rdo = 0u;
     ppm->pe_negotiated_voltage_mv = 0u;
     ppm->pe_negotiated_current_ma = 0u;
+    ppm->pe_explicit_contract = false;
 
     ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
     // Nothing on our side pulls VBUS down once the supply is off; the partner
@@ -1120,7 +1161,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             pe_request_hard_reset(ppm);
             return;
         }
-        pe_restart_after_hard_reset(ppm);
+        pe_restart_after_reset(ppm, false);
         return;
     }
 
@@ -1222,12 +1263,13 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             // PD R3.2 §8.3.3.3.4. Without an Explicit Contract there is
             // nothing to fall back on: PE_SNK_Wait_for_Capabilities, where the
             // SinkWaitCapTimer Hard Resets unless the Source advertises again.
-            if(ppm->pe_negotiated_voltage_mv == 0u) {
+            if(!ppm->pe_explicit_contract) {
                 UCSI_LOG_I(ppm, "%s without a contract, waiting for capabilities", type == PD_MSG_TYPE_WAIT ? "wait" : "reject");
                 ppm->pe_requested_pdo_index = 0u;
                 ppm->pe_current_rdo = 0u;
                 pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
                 pe_arm_timer(ppm);
+                pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
                 break;
             }
             // With one, it stands: back to Ready on the old terms. Wait also
@@ -1243,6 +1285,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
                 pe_arm_timer(ppm);
             } else {
                 UCSI_LOG_I(ppm, "reject: contract stays at %u mV %u mA", (unsigned)ppm->pe_negotiated_voltage_mv, (unsigned)ppm->pe_negotiated_current_ma);
+                // A Wait is asked again after tSinkRequest and the OPM hears
+                // how that goes; a Reject is the answer.
+                pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
             }
         }
         break;
@@ -1255,7 +1300,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         if(type == PD_MSG_TYPE_ACCEPT) {
             // Soft reset acknowledged — restart contract negotiation from
             // wait-caps / send-caps (same as post-Hard-Reset).
-            pe_restart_after_hard_reset(ppm);
+            pe_restart_after_reset(ppm, false);
         } else if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT) {
             pe_request_hard_reset(ppm);
         }
@@ -1272,6 +1317,11 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         // either way we just stay as we were.
         if(type == PD_MSG_TYPE_ACCEPT || type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
             pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+            if(type == PD_MSG_TYPE_ACCEPT) {
+                ppm->pe_ams_opm = false;
+            } else {
+                pe_opm_ams_refused(ppm, UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
+            }
         }
         break;
     case(int)UcsiPpmPePrSwapSnkSendSwap:
@@ -1285,6 +1335,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             type == PD_MSG_TYPE_NOT_SUPPORTED) {
             // Partner refused — contract stays intact, we go back to SnkReady.
             pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
+            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
         }
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
@@ -1313,6 +1364,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             ppm->pe_contract_rdo = 0u;
             ppm->pe_negotiated_voltage_mv = 0u;
             ppm->pe_negotiated_current_ma = 0u;
+            ppm->pe_explicit_contract = false;
             ucsi_ppm_tc_apply_source_rp(ppm);
             (void)ucsi_ppm_phy_set_source_termination(
                 ppm, (UcsiPpmPhyCc)ppm->tc_orientation);
@@ -1329,6 +1381,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             type == PD_MSG_TYPE_NOT_SUPPORTED) {
             // Partner refused — we stay the source, contract intact.
             pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
         }
         break;
     case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
@@ -1378,6 +1431,8 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_typec_only = false;
     ppm->pe_pr_swap_notify_pending = false;
     ppm->pe_data_role_is_dfp = false;
+    ppm->pe_explicit_contract = false;
+    ppm->pe_ams_opm = false;
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
     ppm->pe_deferred_ams_current_ma = 0u;
     ppm->pe_deferred_ams_to_dfp = false;
@@ -1429,6 +1484,7 @@ void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_pe_on_detach(UcsiPpm* ppm) {
+    pe_drop_deferred_ams(ppm, "detach");
     (void)ucsi_ppm_pe_init(ppm);
 }
 
@@ -1492,7 +1548,21 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 // Restarts the contract negotiation flow after a Hard Reset (ours or
 // partner's). Sink waits for new Source_Capabilities; source resumes
 // Source_Capabilities advertisement.
-static void pe_restart_after_hard_reset(UcsiPpm* ppm) {
+static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
+    // What the OPM hears (docs/ucsi-commands.md §4): a Hard Reset as PD Reset
+    // Complete, and, when either reset ended an AMS a command started, an
+    // Error with the Hard Reset bit, or CC Communication Error for the
+    // Soft_Reset. A parked AMS is lost the same way.
+    pe_drop_deferred_ams(ppm, hard_reset ? "hard reset" : "soft reset");
+    uint16_t change = hard_reset ? UCSI_PPM_CSC_PD_RESET_COMPLETE : 0u;
+    if(ppm->pe_ams_opm) {
+        ppm->pe_ams_opm = false;
+        ppm->error_info |= hard_reset ? UCSI_PPM_ERR_HARD_RESET : UCSI_PPM_ERR_CC_COMMUNICATION;
+        change |= UCSI_PPM_CSC_ERROR;
+    }
+    if(change != 0u) {
+        ucsi_ppm_notify_connector_change(ppm, change);
+    }
     // PRL counter is reset by the PRL handler that also sees the HardReset*
     // event — we just need to reposition the state machine. The data role
     // is back at the default (PD R3.0 §6.8.2); TC already wrote it into the
@@ -1511,13 +1581,8 @@ static void pe_restart_after_hard_reset(UcsiPpm* ppm) {
         pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
         pe_arm_timer(ppm);
     }
-    // Drop any half-formed contract details — partner state is wiped. An AMS
-    // of ours parked for after the contract goes with it: the OPM will see
-    // the connector change and ask again if it still wants the swap.
-    if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone) {
-        UCSI_LOG_I(ppm, "deferred ams %u dropped by the hard reset", (unsigned)ppm->pe_deferred_ams);
-        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
-    }
+    // Drop any half-formed contract details — partner state is wiped.
+    ppm->pe_explicit_contract = false;
     ppm->pe_requested_pdo_index = 0u;
     ppm->pe_current_rdo = 0u;
     ppm->pe_contract_pdo_index = 0u;
@@ -1593,26 +1658,23 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     if(kind == PeDeferredAmsNone) return;
 
     // Parked from Ready, or from a swap of ours the Source interrupted with
-    // Source_Capabilities: the replay waits for the contract that is being
-    // negotiated. The initiators below refuse any other state, and the
-    // record would be lost to that refusal.
-    if(!pe_in_ready(ppm)) return;
+    // Source_Capabilities, or by a command that found an AMS in flight: the
+    // replay waits for Ready. The initiators below refuse any other state,
+    // and the record would be lost to that refusal. The give-up window and
+    // tSinkTx count from Ready, not from the command.
+    if(!pe_in_ready(ppm)) {
+        ppm->pe_deferred_ams_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+        return;
+    }
 
     if(!pe_ams_start_allowed(ppm)) {
         // Sink-side only in practice: the Source's own wait always ends.
         const uint32_t waited =
             (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
         if(waited >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
-            UCSI_LOG_W(ppm, "sink tx never became ok, dropping ams %u", (unsigned)kind);
-            ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
-            // The UCSI command that asked for this (SET_PDR, SET_UOR,
-            // SET_POWER_LEVEL) completed when the request was parked, so the
-            // OPM believes it went through. Raise the connector Error change
-            // and leave the reason for GET_ERROR_STATUS: the Source never
-            // released the bus, which is a CC communication failure, not a
-            // refusal by the partner.
-            ppm->error_info = UCSI_PPM_ERR_CC_COMMUNICATION;
-            ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_ERROR);
+            // The Source never released the bus: a CC communication failure,
+            // not a refusal by the partner.
+            pe_drop_deferred_ams(ppm, "sink tx never became ok");
         }
         return;
     }
@@ -1648,30 +1710,34 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsNone:
         break;
     }
-    ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
     // Losing the race is normal: the partner may have renegotiated or detached
     // while we waited, so the preconditions we checked on the way in are gone.
+    // The OPM is told all the same (docs/ucsi-commands.md §5).
     if(status != UcsiPpmStatusOk) {
         UCSI_LOG_I(ppm, "deferred ams %u no longer applies: %d", (unsigned)kind, (int)status);
+        pe_drop_deferred_ams(ppm, "no longer applies");
     }
+    ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_current_ma) {
     // Only sink-side, only with a live explicit contract — otherwise we'd
-    // have nothing to renegotiate against.
-    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) return UcsiPpmStatusInvalidArg;
-    if(ppm->pe_received_pdo_count == 0u || ppm->pe_requested_pdo_index == 0u) {
+    // have nothing to renegotiate against. An AMS in flight inside the
+    // contract parks the request (docs/ucsi-commands.md §5).
+    if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(ppm->pe_received_pdo_count == 0u || ppm->pe_contract_pdo_index == 0u) {
         return UcsiPpmStatusInvalidArg;
     }
-    const uint8_t pos = ppm->pe_requested_pdo_index;
+    const uint8_t pos = ppm->pe_contract_pdo_index;
     if(pos > ppm->pe_received_pdo_count) return UcsiPpmStatusInvalidArg;
 
     const uint32_t pdo = ppm->pe_received_pdos[pos - 1u];
     if(!pdo_is_fixed(pdo)) return UcsiPpmStatusInvalidArg;
 
-    if(!pe_ams_start_allowed(ppm)) {
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsRenegotiate, operating_current_ma, false);
     }
+    ppm->pe_ams_opm = true;
 
     // Clamp to advertised max so we never request more than the source offers.
     const uint16_t max_ma = pdo_fixed_current_ma(pdo);
@@ -1695,10 +1761,11 @@ UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
         // (docs/ucsi-commands.md §7 SET_UOR).
         return UcsiPpmStatusOk;
     }
-    if(!pe_in_ready(ppm)) return UcsiPpmStatusInvalidArg;
-    if(!pe_ams_start_allowed(ppm)) {
+    if(!ppm->pe_explicit_contract) return UcsiPpmStatusInvalidArg;
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, to_dfp);
     }
+    ppm->pe_ams_opm = true;
     if(!pe_send_control(ppm, PD_MSG_TYPE_DR_SWAP)) {
         return UcsiPpmStatusHalError;
     }
@@ -1712,10 +1779,11 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
     // Only sink-to-source is wired in v1. Source-to-sink would mirror the
     // protocol but with us turning VBUS off first — needs more careful PSU
     // teardown ordering.
-    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) return UcsiPpmStatusInvalidArg;
-    if(!pe_ams_start_allowed(ppm)) {
+    if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPrSwapToSource, 0u, false);
     }
+    ppm->pe_ams_opm = true;
     if(!pe_send_control(ppm, PD_MSG_TYPE_PR_SWAP)) {
         return UcsiPpmStatusHalError;
     }
@@ -1726,10 +1794,11 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) return UcsiPpmStatusInvalidArg;
-    if(!pe_ams_start_allowed(ppm)) {
+    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPrSwapToSink, 0u, false);
     }
+    ppm->pe_ams_opm = true;
     if(!pe_send_control(ppm, PD_MSG_TYPE_PR_SWAP)) {
         return UcsiPpmStatusHalError;
     }
@@ -1745,10 +1814,11 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
 // — or a frame the partner never acknowledges — is a Hard Reset (PD R3.2
 // §8.3.3.2.3), not another advertisement; the old contract is what is lost.
 static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) return UcsiPpmStatusInvalidArg;
-    if(!pe_ams_start_allowed(ppm)) {
+    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
     }
+    ppm->pe_ams_opm = true;
     if(!pe_src_send_caps(ppm)) {
         return UcsiPpmStatusHalError;
     }
@@ -1759,7 +1829,7 @@ static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_mw, uint16_t max_current_ma) {
-    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) return UcsiPpmStatusInvalidArg;
+    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
 
     UcsiPpmPdoList before;
     (void)pe_src_advertised_caps(ppm, &before);
@@ -1790,7 +1860,7 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
     // were cut from a list that no longer exists.
     ppm->pe_src_max_power_mw = 0u;
     ppm->pe_src_max_current_ma = 0u;
-    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) {
+    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) {
         return UcsiPpmStatusOk;
     }
     UCSI_LOG_I(ppm, "source caps replaced, %u pdos, re-advertising", (unsigned)ppm->config.source_caps.count);
@@ -1798,7 +1868,7 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
+    if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) {
         return UcsiPpmStatusOk;
     }
     if(ppm->pe_received_pdo_count == 0u) {
@@ -1815,9 +1885,10 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
         UCSI_LOG_I(ppm, "sink caps replaced, the contract still fits");
         return UcsiPpmStatusOk;
     }
-    if(!pe_ams_start_allowed(ppm)) {
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsSnkReselect, 0u, false);
     }
+    ppm->pe_ams_opm = true;
     UCSI_LOG_I(ppm, "sink caps replaced, requesting pdo%u at %u mA", (unsigned)pos, (unsigned)current_ma);
     if(!pe_transmit_request(ppm, rdo)) {
         pe_to_error(ppm);
@@ -1846,14 +1917,14 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // Our Hard Reset just completed BMC transmission. Counter was
         // already incremented in pe_request_hard_reset.
         if(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent) {
-            pe_restart_after_hard_reset(ppm);
+            pe_restart_after_reset(ppm, true);
         }
         break;
     case UcsiPpmPhyEventHardResetRx:
         // Partner-initiated Hard Reset. Don't bump our counter (we didn't
         // send it); just restart the flow.
         if(ppm->pe_state != (int)UcsiPpmPeStateIdle && ppm->pe_state != (int)UcsiPpmPeStateError) {
-            pe_restart_after_hard_reset(ppm);
+            pe_restart_after_reset(ppm, true);
         }
         break;
     case UcsiPpmPhyEventTxSuccess:
@@ -1993,7 +2064,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             const UcsiPpmPhyEvent sent = {.kind = UcsiPpmPhyEventHardResetSent};
             ucsi_ppm_tc_handle_phy_event(ppm, &sent);
             ucsi_ppm_prl_handle_phy_event(ppm, &sent);
-            pe_restart_after_hard_reset(ppm);
+            pe_restart_after_reset(ppm, true);
         }
         break;
     case(int)UcsiPpmPeSnkReady:

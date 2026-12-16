@@ -60,7 +60,7 @@ A failure stores one bit of the 16-bit Error Information (UCSI 3.0 Table 6-47) a
 
 Unrecognized Command is never stored: an unknown opcode answers Not Supported, not Error.
 
-A message the command queued cannot fail to be queued: the protocol layer always takes it. A frame lost on the wire is retried by the protocol layer and, failing that, ends in a Soft_Reset or Hard Reset, long after the command completed. A Hard Reset is reported as PD Reset Complete, with Error and the Hard Reset bit when it ended an AMS the OPM started (§4).
+A message the command queued cannot fail to be queued: the protocol layer always takes it. A frame lost on the wire is retried by the protocol layer and, failing that, ends in a Soft_Reset or Hard Reset, long after the command completed. A Hard Reset is reported as PD Reset Complete, with Error and the Hard Reset bit when it ended an AMS the OPM started; a Soft_Reset that ends one is Error with CC Communication Error (§4).
 
 ## 4. Connector change notifications
 
@@ -73,7 +73,7 @@ Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`.
 | PR_Swap done, then the partner proved not PD capable in the new role (the policy engine gave up waiting for Source_Capabilities or a Request) | Power Direction Changed, Partner Changed, later than ideal, but within the OPM's 5 s swap wait |
 | DR_Swap accepted, ours or the partner's                         | Partner Changed                                                                                        |
 | Parked AMS lost (§5)                                            | Error, with CC Communication Error in Error Information                                                |
-| Partner refused a swap or Request the OPM started               | Error, with Partner Rejected Swap or Contract Negotiation Failure                                       |
+| Partner refused a swap or Request the OPM started (a Wait to a Request is asked again after tSinkRequest first, and the retry's answer counts) | Error, with Partner Rejected Swap or Contract Negotiation Failure |
 | Hard Reset completed, ours or the partner's                     | PD Reset Complete; plus Error with the Hard Reset bit when it ended an AMS the OPM started              |
 
 Nothing raises External Supply Change, Attention, Supported Provider Capabilities Change, Supported CAM Change, Battery Charging Status Change or Sink Path Status Change (SET_SINK_PATH is the OPM's own doing, and the detach that restores the path raises Connect Change anyway).

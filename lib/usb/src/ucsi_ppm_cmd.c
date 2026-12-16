@@ -463,8 +463,12 @@ static uint32_t handle_set_uor(UcsiPpm* ppm) {
         // PD contract — otherwise there's nothing to swap.
         const bool to_dfp = (role & ROLE_INITIATE_PRIMARY) != 0u;
         const UcsiPpmStatus s = ucsi_ppm_pe_request_dr_swap(ppm, to_dfp);
-        if(s != UcsiPpmStatusOk) {
+        if(s == UcsiPpmStatusInvalidArg) {
+            // No contract to swap in (docs/ucsi-commands.md §3).
             return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+        }
+        if(s != UcsiPpmStatusOk) {
+            return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
         }
     }
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
@@ -502,8 +506,12 @@ static uint32_t handle_set_pdr(UcsiPpm* ppm) {
         const UcsiPpmStatus s = (role & ROLE_INITIATE_PRIMARY) != 0u ?
                                     ucsi_ppm_pe_request_pr_swap_to_source(ppm) :
                                     ucsi_ppm_pe_request_pr_swap_to_sink(ppm);
-        if(s != UcsiPpmStatusOk) {
+        if(s == UcsiPpmStatusInvalidArg) {
+            // No contract in the role the swap starts from (docs/ucsi-commands.md §3).
             return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+        }
+        if(s != UcsiPpmStatusOk) {
+            return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
         }
     }
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
@@ -618,24 +626,25 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
             return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
         }
     }
-    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
-        // No active sink contract to renegotiate.
+    if(!ucsi_ppm_pe_has_contract(ppm) || ppm->tc_role_is_src || ppm->pe_contract_pdo_index == 0u) {
+        // No sink contract to renegotiate.
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
+    uint16_t request_ma = op_current_ma;
     if(op_current_ma == 0u) {
-        // 0 = "PPM-decides" per spec — re-request the advertised max.
+        // 0 = "PPM-decides" per spec — re-request the contract PDO's max.
         // Fixed-Supply PDO bits 9:0 = Maximum Current in 10 mA units.
-        const uint32_t pdo = ppm->pe_received_pdos[ppm->pe_requested_pdo_index - 1u];
-        const uint16_t max_ma = (uint16_t)((pdo & 0x3FFu) * 10u);
-        if(ucsi_ppm_pe_request_renegotiate(ppm, max_ma) != UcsiPpmStatusOk) {
-            return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
-        }
-    } else {
-        if(ucsi_ppm_pe_request_renegotiate(ppm, op_current_ma) != UcsiPpmStatusOk) {
-            return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
-        }
+        const uint32_t pdo = ppm->pe_received_pdos[ppm->pe_contract_pdo_index - 1u];
+        request_ma = (uint16_t)((pdo & 0x3FFu) * 10u);
     }
-    return UCSI_PPM_CCI_COMMAND_COMPLETED;
+    switch(ucsi_ppm_pe_request_renegotiate(ppm, request_ma)) {
+    case UcsiPpmStatusOk:
+        return UCSI_PPM_CCI_COMMAND_COMPLETED;
+    case UcsiPpmStatusInvalidArg:
+        return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    default:
+        return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
+    }
 }
 
 // SET_SINK_PATH (docs/ucsi-commands.md §7). Whether the command exists at all is
@@ -816,7 +825,8 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     ppm->connector_status_change = 0u;
 
     const bool is_attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc || ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
-    const bool is_pd = ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSrcReady;
+    // The contract, an AMS in flight inside it or not (docs/ucsi-commands.md, Terms).
+    const bool is_pd = ucsi_ppm_pe_has_contract(ppm);
 
     if(is_attached) {
         const uint8_t pom = is_pd ? CONNSTAT_POM_PD : CONNSTAT_POM_USB_DEFAULT;
@@ -844,7 +854,7 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     }
 
     if(is_pd) {
-        write_field(msg, CONNSTAT_OFF_RDO, 32u, ppm->pe_current_rdo);
+        write_field(msg, CONNSTAT_OFF_RDO, 32u, ppm->pe_contract_rdo);
         // The revision the contract runs at (protocol.md §7), as BCD: the
         // 2-bit Specification Revision code is one below the major number.
         write_field(msg, CONNSTAT_OFF_BCD_PD, 16u, (uint16_t)(((uint32_t)ppm->prl_our_spec_rev + 1u) << 8));

@@ -104,6 +104,10 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm);
 // VBUS as part of the protocol.
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm);
 
+// True while an explicit contract is in force (docs/ucsi-commands.md,
+// Terms), an AMS in flight inside it included.
+bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm);
+
 // True while an AMS we initiated is still ours to finish, including one still
 // parked waiting for its licence. TC reads this to hold the Source's Rp at
 // SinkTxNG for the duration — see ucsi_ppm_tc_update_source_rp.

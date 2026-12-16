@@ -174,16 +174,14 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
 
-    regfile_reset(ppm);
+    // The command layer first: the notification mask goes to zero, so the
+    // detach the teardown reports waits in the Connector Status Change
+    // bitmap for the OPM's next GET_CONNECTOR_STATUS instead of an alert.
     ucsi_ppm_cmd_reset_state(ppm);
-    ppm->pending_flags = 0u;
 
-    // docs/integration.md §5: full L4 re-init (SW_RESET + masks + INT_MASK clear) so
-    // the chip is brought back to the same state as after init.
-    UcsiPpmStatus s = ucsi_ppm_phy_init(ppm);
-    if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
-
-    s = ucsi_ppm_tc_reset(ppm);
+    // Type-C tears the session down as a detach would and re-inits the chip
+    // on the way (docs/integration.md §5, docs/ucsi-commands.md §7 PPM_RESET).
+    const UcsiPpmStatus s = ucsi_ppm_tc_reset(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
     (void)ucsi_ppm_prl_reset(ppm);
@@ -192,6 +190,8 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
     ucsi_ppm_prl_reset_spec_rev(ppm);
     (void)ucsi_ppm_pe_reset(ppm);
 
+    regfile_reset(ppm);
+    ppm->pending_flags = 0u;
     return UcsiPpmStatusOk;
 }
 

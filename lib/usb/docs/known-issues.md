@@ -2,17 +2,6 @@
 
 Where the code of `lib/usb` differs from the documents in this directory. The documents describe the intended behaviour; an entry here is a defect to fix, and goes away with the fix. Each entry names the document section it contradicts and the code that does it.
 
-## ucsi-commands.md
-
-| Section | Document says | Code does | Where |
-|---|---|---|---|
-| §7 PPM_RESET | `usb_pd_reset` tears the session down as a detach would before re-initialising | `ucsi_ppm_tc_reset` is `ucsi_ppm_tc_init` and skips `tc_teardown_session`: with a partner attached there is no detach notification, VBUS stays driven if we sourced, the sink path is not restored, the Connector Status Change bitmap is not cleared | `ucsi_ppm_reset` in `src/ucsi_ppm.c`, `ucsi_ppm_tc_reset` in `src/ucsi_ppm_tc.c` |
-| §5, §4 | every loss of a parked AMS stores CC Communication Error and raises the Error connector change | only the SinkTxOk timeout does. A Hard Reset or Soft_Reset drops the parked AMS with a log line, a detach drops it silently through `ucsi_ppm_pe_init`, and a replay whose preconditions are gone is only logged | `pe_restart_after_hard_reset`, `pe_run_deferred_ams`, `ucsi_ppm_pe_on_detach` in `src/ucsi_ppm_pe.c` |
-| §3 | PPM Policy Conflict is for policy refusals | SET_UOR, SET_PDR and SET_POWER_LEVEL as a sink turn every non-Ok policy engine status into PPM Policy Conflict, a `UcsiPpmStatusHalError` included. Latent: the protocol layer always queues a message, so that status is never returned; the mapping is only wrong on paper | `handle_set_uor`, `handle_set_pdr`, `handle_set_power_level` in `src/ucsi_ppm_cmd.c` |
-| Terms, §2, §5, §7 | a contract lasts until a detach, Hard Reset or PR_Swap ends it; a command that needs it while an AMS is in flight is parked | "contract" is checked as "PE in SnkReady/SrcReady", so while a swap or re-advertise is in flight GET_CONNECTOR_STATUS reports USB Default without RDO or bcdPDVersion, SET_UOR/SET_PDR fail with PPM Policy Conflict, SET_POWER_LEVEL with Invalid Command Parameters, and SET_PDOS stores its list without re-advertising or re-requesting and still completes | `handle_get_connector_status`, `handle_set_power_level` in `src/ucsi_ppm_cmd.c`; `pe_in_ready`, `ucsi_ppm_pe_request_*`, `ucsi_ppm_pe_src_caps_changed`, `ucsi_ppm_pe_snk_caps_changed` in `src/ucsi_ppm_pe.c` |
-| §2, §3, §4, §7 | a partner's Reject, Wait or Not_Supported to a swap or Request the OPM started raises Error with Partner Rejected Swap or Contract Negotiation Failure | nothing is raised or stored; the swap states and SnkWaitForAccept just return to Ready, and the Linux driver gives up on its own 5 s timeout | `pe_handle_control_message` in `src/ucsi_ppm_pe.c` (WaitForDrSwapResponse, PrSwapSnkSendSwap, PrSwapSrcSendSwap, SnkWaitForAccept) |
-| §3, §4 | a Hard Reset is reported as PD Reset Complete, with Error and the Hard Reset bit when it ended an AMS the OPM started | neither is raised; `UCSI_PPM_CSC_PD_RESET_COMPLETE` and `UCSI_PPM_ERR_HARD_RESET` are defined and never used | `pe_restart_after_hard_reset` in `src/ucsi_ppm_pe.c` |
-
 ## type-c.md
 
 | Section | Document says | Code does | Where |
@@ -24,7 +13,7 @@ Where the code of `lib/usb` differs from the documents in this directory. The do
 | Section | Document says | Code does | Where |
 |---|---|---|---|
 | §3 | an acknowledged advertisement starts SenderResponse, and a Request that does not come is a Hard Reset | no SenderResponse runs in SrcSendCapabilities: every advertisement is repeated 150 ms later whether or not it was acknowledged, nCapsCount times, then the partner is Type-C only. A sink whose PD engine is wedged is never reset | `ucsi_ppm_pe_tick`, `ucsi_ppm_pe_on_tx_retried` in `src/ucsi_ppm_pe.c` |
-| §7 | a source Hard Reset cycles VBUS and VCONN and advertises after tSrcRecover | the engine re-advertises at once on the VBUS that is already up; VBUS and VCONN are not touched | `pe_restart_after_hard_reset` in `src/ucsi_ppm_pe.c` |
+| §7 | a source Hard Reset cycles VBUS and VCONN and advertises after tSrcRecover | the engine re-advertises at once on the VBUS that is already up; VBUS and VCONN are not touched | `pe_restart_after_reset` in `src/ucsi_ppm_pe.c` |
 | §4 Get_Status | "powered from the partner" while a sink contract exists | reported only in SnkReady; during an AMS inside the contract the answer is "battery" | `pe_send_status` in `src/ucsi_ppm_pe.c` |
 
 ## protocol.md

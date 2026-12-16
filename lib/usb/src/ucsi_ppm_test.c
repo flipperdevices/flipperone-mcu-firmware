@@ -9368,6 +9368,250 @@ static bool test_pe_sink_tx_ng_dropped_ams_reports_error_to_opm(void) {
     return true;
 }
 
+static bool test_reset_tears_the_session_down_like_a_detach(void) {
+    // docs/ucsi-commands.md §7 PPM_RESET: usb_pd_reset ends the session as a
+    // detach would before the stack re-inits: VBUS off if we sourced, the
+    // partner reported gone, the sink path back through the hook.
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    TEST_ASSERT(ucsi_ppm_pe_has_contract(ppm));
+    g_mock_vbus_source_calls = 0;
+    ppm->connector_status_change = 0u;
+
+    TEST_ASSERT(ucsi_ppm_reset(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(g_mock_vbus_source_calls >= 1);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_CONNECT_CHANGE);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateIdle);
+    TEST_ASSERT(!ucsi_ppm_pe_has_contract(ppm));
+    // The register file is clean; the detach waits in the bitmap.
+    TEST_ASSERT(read_cci(ppm) == 0u);
+    ucsi_ppm_free(ppm);
+
+    UcsiPpm* snk = mock_snk_ready();
+    snk->config.sink_path_set = stub_sink_path_set;
+    g_stub_sink_path_calls = 0;
+    g_stub_sink_path_answer = true;
+    send_set_sink_path(snk, false);
+    TEST_ASSERT(g_stub_sink_path_calls == 1);
+    TEST_ASSERT(ucsi_ppm_reset(snk) == UcsiPpmStatusOk);
+    TEST_ASSERT(g_stub_sink_path_calls == 2);
+    TEST_ASSERT(g_stub_sink_path_last);
+    ucsi_ppm_free(snk);
+    return true;
+}
+
+static bool test_pe_opm_swap_refused_is_an_error(void) {
+    // docs/ucsi-commands.md §4: a swap a command started and the partner
+    // refused is Error with Partner Rejected Swap; an accepted one is not,
+    // and neither is a swap of the partner's that we refuse.
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, 0x04u /* Reject */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
+
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, 0x10u /* Not_Supported */, NULL, 0);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
+
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, 0x0Cu /* Wait */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
+
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_PARTNER_CHANGED);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
+    TEST_ASSERT(ppm->error_info == 0u);
+
+    // The partner's swap, refused by policy: its business, not the OPM's.
+    ppm->accept_dr_swap = false;
+    ppm->connector_status_change = 0u;
+    simulate_pd_message(ppm, 0x09u /* DR_Swap */, NULL, 0);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
+    TEST_ASSERT(ppm->error_info == 0u);
+
+    ucsi_ppm_free(ppm);
+
+    UcsiPpm* src = mock_src_ready_rp_1a5();
+    src->connector_status_change = 0u;
+    src->error_info = 0u;
+    mock_src_initiate_pr_swap(src);
+    TEST_ASSERT(src->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap);
+    simulate_pd_message(src, 0x04u /* Reject */, NULL, 0);
+    TEST_ASSERT(src->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(src->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(src->error_info & UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
+    ucsi_ppm_free(src);
+    return true;
+}
+
+static bool test_pe_opm_request_refused_is_contract_negotiation_failure(void) {
+    // docs/ucsi-commands.md §4, §7 SET_POWER_LEVEL: the partner's Reject to a
+    // Request a command started is Error with Contract Negotiation Failure.
+    // A Wait is asked again after tSinkRequest first; the retry's answer counts.
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, 0x04u /* Reject */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, 0x0Cu /* Wait */, NULL, 0);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
+    TEST_ASSERT(ppm->error_info == 0u);
+    mock_txns_reset();
+    g_mock_time_ms += 110;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    simulate_pd_message(ppm, 0x04u /* Reject */, NULL, 0);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+    ucsi_ppm_free(ppm);
+
+    // As a source: the Request the sink makes to our re-advertisement is
+    // refused by us, and the OPM that asked for the cap hears the same.
+    UcsiPpm* src = mock_src_ready_two_pdos();
+    TEST_ASSERT(src_power_level_readvertised(src, 0u, 1500u) >= 0);
+    simulate_tx_success(src);
+    src->connector_status_change = 0u;
+    src->error_info = 0u;
+    const uint32_t rdo = make_request_rdo(1u, 3000u); // more than the 1500 mA cap
+    simulate_pd_message(src, 0x02u /* Request */, &rdo, 1);
+    TEST_ASSERT(src->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(src->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(src->error_info & UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+    ucsi_ppm_free(src);
+    return true;
+}
+
+static bool test_pe_hard_reset_is_pd_reset_complete(void) {
+    // docs/ucsi-commands.md §4: a Hard Reset is PD Reset Complete; with an
+    // AMS of the OPM's in flight also Error with the Hard Reset bit. A
+    // Soft_Reset that ends such an AMS is CC Communication Error.
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_PD_RESET_COMPLETE);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
+    TEST_ASSERT(ppm->error_info == 0u);
+    ucsi_ppm_free(ppm);
+
+    UcsiPpm* p2 = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(p2, true) == UcsiPpmStatusOk);
+    p2->connector_status_change = 0u;
+    p2->error_info = 0u;
+    simulate_hard_reset_rx(p2);
+    TEST_ASSERT(p2->connector_status_change & UCSI_PPM_CSC_PD_RESET_COMPLETE);
+    TEST_ASSERT(p2->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(p2->error_info & UCSI_PPM_ERR_HARD_RESET);
+    ucsi_ppm_free(p2);
+
+    UcsiPpm* p3 = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(p3, true) == UcsiPpmStatusOk);
+    p3->connector_status_change = 0u;
+    p3->error_info = 0u;
+    simulate_pd_message(p3, 0x0Du /* Soft_Reset */, NULL, 0);
+    TEST_ASSERT(p3->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(!(p3->connector_status_change & UCSI_PPM_CSC_PD_RESET_COMPLETE));
+    TEST_ASSERT(p3->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(p3->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
+    ucsi_ppm_free(p3);
+    return true;
+}
+
+static bool test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error(void) {
+    // docs/ucsi-commands.md §5: every loss of a parked AMS is Error with CC
+    // Communication Error, not just the SinkTxOk timeout.
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_source_rp(ppm, 0b10u /* SinkTxNG */);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
+    ucsi_ppm_free(ppm);
+
+    UcsiPpm* p2 = mock_snk_ready();
+    simulate_source_rp(p2, 0b10u /* SinkTxNG */);
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(p2, true) == UcsiPpmStatusOk);
+    TEST_ASSERT(p2->pe_deferred_ams != 0u);
+    p2->connector_status_change = 0u;
+    p2->error_info = 0u;
+    simulate_vbus_changed(p2, false);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(p2) == UcsiPpmStateUnattached);
+    TEST_ASSERT(p2->pe_deferred_ams == 0u);
+    TEST_ASSERT(p2->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(p2->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
+    ucsi_ppm_free(p2);
+    return true;
+}
+
+static bool test_contract_outlives_an_ams_in_flight(void) {
+    // docs/ucsi-commands.md, Terms: an AMS inside the contract does not end
+    // it. GET_CONNECTOR_STATUS keeps reporting PD with the contract's RDO,
+    // and a command that needs the contract is parked until Ready, not refused.
+    UcsiPpm* ppm = mock_snk_ready();
+    const uint32_t contract_rdo = ppm->pe_contract_rdo;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+
+    uint8_t resp[19];
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 3u); // Power Operation Mode PD
+    TEST_ASSERT((uint32_t)read_packed_field(resp, 32u, 32u) == contract_rdo);
+    TEST_ASSERT(read_packed_field(resp, 70u, 16u) == 0x0300u);
+
+    // SET_POWER_LEVEL as a sink: completes, parked until the swap is over.
+    mock_txns_reset();
+    TEST_ASSERT(send_set_power_level(ppm, false, 1000u) == UcsiPpmStatusOk);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x02u /* Request */) < 0);
+
+    // The swap ends, the Request goes out from Ready at the next tick.
+    simulate_pd_message(ppm, 0x04u /* Reject */, NULL, 0);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(((sent_request_rdo() >> 10) & 0x3FFu) == 100u); // 1000 mA
+
+    // Without a contract the same commands are refused as before.
+    ucsi_ppm_free(ppm);
+    UcsiPpm* bare = mock_attach(false);
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(bare, true) == UcsiPpmStatusInvalidArg);
+    TEST_ASSERT(send_set_power_level(bare, false, 1000u) == UcsiPpmStatusOk);
+    TEST_ASSERT(read_cci(bare) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(bare->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    ucsi_ppm_free(bare);
+    return true;
+}
+
 static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     // §5.6 item 3: inside an Explicit Contract an R3.0 Source's Rp is SinkTxNG
     // or SinkTxOk and nothing else. A port configured to advertise USB default
@@ -9981,6 +10225,12 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_collision_limit_escalates_like_retry_fail),
     TEST_ENTRY(test_prl_collision_retry_dropped_by_soft_reset_rx),
     TEST_ENTRY(test_pe_sink_tx_ng_dropped_ams_reports_error_to_opm),
+    TEST_ENTRY(test_reset_tears_the_session_down_like_a_detach),
+    TEST_ENTRY(test_pe_opm_swap_refused_is_an_error),
+    TEST_ENTRY(test_pe_opm_request_refused_is_contract_negotiation_failure),
+    TEST_ENTRY(test_pe_hard_reset_is_pd_reset_complete),
+    TEST_ENTRY(test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error),
+    TEST_ENTRY(test_contract_outlives_an_ams_in_flight),
     TEST_ENTRY(test_pe_dr_swap_initiated_same_role_is_no_op),
     TEST_ENTRY(test_cs_partner_type_reflects_data_role_after_dr_swap),
 

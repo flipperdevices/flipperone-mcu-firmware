@@ -404,6 +404,14 @@ struct UcsiPpm {
     // UCSI_PPM_PE_SINK_TX_WAIT_MS measured from _at_ms. Values are the
     // arguments of whichever ucsi_ppm_pe_request_* call was deferred; the kind
     // is a PeDeferredAms enum, private to ucsi_ppm_pe.c.
+    // An explicit contract is in force (docs/ucsi-commands.md, Terms): from
+    // the PS_RDY that made it until a detach, a Hard Reset or a PR_Swap ends
+    // it. An AMS inside it does not.
+    bool pe_explicit_contract;
+    // The AMS in flight was started by a UCSI command. The OPM was told the
+    // command completed, so a refusal, or a reset that ends the AMS, is
+    // reported as an Error change (docs/ucsi-commands.md §4).
+    bool pe_ams_opm;
     uint8_t pe_deferred_ams;
     uint16_t pe_deferred_ams_current_ma;
     bool pe_deferred_ams_to_dfp;
