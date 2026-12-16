@@ -242,6 +242,8 @@ target_link_libraries(${PROJECT_NAME}
     uart_pio
     tinyusb_device
     cli
+    cli_uart
+    cli_vcp
     containers
     strint
     supplemental_stdio_wrap

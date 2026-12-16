@@ -17,15 +17,6 @@ void furi_hal_nvm_wipe(void) {
     FURI_CRITICAL_EXIT();
 }
 
-FuriHalNvmBootMode furi_hal_nvm_get_boot_mode(void) {
-    return FuriHalRtcBootModeDummy;
-}
-
-void furi_hal_nvm_set_fault_data(uint32_t value) {
-    UNUSED(value);
-    /* This function does nothing */
-}
-
 void furi_hal_nvm_init(void) {
     // Initialize Key-Value Store
     storage_bd = furi_hal_nvm_storage_init();

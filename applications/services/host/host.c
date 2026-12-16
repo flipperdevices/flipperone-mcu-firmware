@@ -11,7 +11,7 @@
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <hardware/structs/powman.h>
-#include <furi_hal_power.h>
+#include <furi_hal_images.h>
 
 #define TAG "Host"
 
@@ -205,7 +205,7 @@ static void host_power_maskrom_internal(Host* instance) {
 
 static void host_enter_bootloader_internal(Host* instance) {
     host_reset_pd_and_charger(instance);
-    furi_hal_power_enter_bootsel();
+    furi_hal_images_enter_bootsel();
 }
 
 #define HOST_SYSTEM_REBOOT_ATTEMPTS 3

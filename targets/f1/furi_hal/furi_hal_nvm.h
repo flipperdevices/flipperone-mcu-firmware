@@ -1,3 +1,8 @@
+/**
+ * @file furi_hal_nvm.h
+ * Non-volatile memory HAL API
+ */
+
 #pragma once
 
 #include <furi.h>
@@ -15,18 +20,6 @@ typedef enum {
 typedef enum {
     FuriHalRtcBootModeDummy, //Just to get it to compile
 } FuriHalNvmBootMode;
-
-/** Get RTC boot mode
- *
- * @return     The RTC boot mode.
- */
-FuriHalNvmBootMode furi_hal_nvm_get_boot_mode(void);
-
-/** Store fault data
- *
- * @return     The fault data.
- */
-void furi_hal_nvm_set_fault_data(uint32_t value);
 
 /** Initialize NVM storage
  *
