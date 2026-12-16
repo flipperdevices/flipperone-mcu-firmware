@@ -4360,7 +4360,7 @@ static bool test_pe_sender_response_runs_from_the_goodcrc(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x02u /* Request */) < 0);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
 
     // 25 ms later the frame goes out and draws its GoodCRC.
     g_mock_time_ms += 25;
@@ -6105,7 +6105,7 @@ static bool test_prl_answer_waits_for_the_goodcrc_to_clear(void) {
     simulate_pd_message(ppm, 0x11u, NULL, 0);
     TEST_ASSERT(goodcrc_went_out());
     TEST_ASSERT(find_extended_fifo_burst(0x01u /* SCEDB */) < 0);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
     // The service is told when to come back for it.
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 2u);
 
@@ -6116,7 +6116,7 @@ static bool test_prl_answer_waits_for_the_goodcrc_to_clear(void) {
     g_mock_time_ms += 1;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_extended_fifo_burst(0x01u) >= 0);
-    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -6143,7 +6143,7 @@ static bool test_prl_goodcrc_collision_is_not_a_retry(void) {
     // The retried copy is acknowledged again, and still waits for the wire.
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u /* GoodCRC */) >= 0);
     TEST_ASSERT(find_extended_fifo_burst(0x01u) < 0);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
 
     let_goodcrc_clear(ppm);
     TEST_ASSERT(find_extended_fifo_burst(0x01u) >= 0);
@@ -6171,7 +6171,50 @@ static bool test_prl_soft_reset_drops_the_queued_answer(void) {
     const int idx = find_fifo_burst_by_msg_type(0x03u /* Accept */);
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_msg_id(idx) == 0u);
-    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Two frames in one drain draw two answers. Neither goes out from inside the
+// drain: both wait for the send point, and the second waits for the first's
+// verdict as well — in the order PE queued them, each with its own MessageID.
+static bool test_prl_two_answers_from_one_drain_leave_in_order(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    const uint8_t id_before = ppm->prl_next_tx_msg_id;
+
+    uint8_t stream[64];
+    size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, make_partner_header_rev(0x11u /* Get_Source_Cap_Extended */, 0, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0), NULL, 0);
+    g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
+    n += build_rx_stream(stream + n, FUSB302_RX_TOKEN_SOP, make_partner_header_rev(0x18u /* Get_Revision */, 0, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0), NULL, 0);
+    g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
+    mock_fifo_load(stream, n);
+    simulate_message_rx_event(ppm);
+
+    // The software GoodCRC for the first frame is all that left the drain.
+    TEST_ASSERT(goodcrc_went_out());
+    TEST_ASSERT(find_extended_fifo_burst(0x01u /* SCEDB */) < 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u /* Not_Supported */) < 0);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 2u);
+
+    // The GoodCRC clears the wire: the first answer goes, the second waits
+    // for its verdict.
+    let_goodcrc_clear(ppm);
+    const int scedb = find_extended_fifo_burst(0x01u);
+    TEST_ASSERT(scedb >= 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u) < 0);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 1u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
+
+    simulate_tx_success(ppm);
+    const int ns = find_fifo_burst_by_msg_type(0x10u);
+    TEST_ASSERT(ns >= 0);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
+    TEST_ASSERT(fifo_burst_msg_id(scedb) == id_before);
+    TEST_ASSERT(fifo_burst_msg_id(ns) == (uint8_t)((id_before + 1u) & 0x07u));
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -6190,12 +6233,12 @@ static bool test_prl_answer_waits_for_the_frame_in_flight(void) {
     TEST_ASSERT(ucsi_ppm_prl_send_message(ppm, &second) == UcsiPpmStatusOk);
     ucsi_ppm_prl_flush_tx(ppm);
     TEST_ASSERT(count_fifo_bursts() == 1);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
 
     simulate_tx_success(ppm);
     TEST_ASSERT(count_fifo_bursts() == 2);
-    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
     // Each with its own MessageID, in order.
     TEST_ASSERT(fifo_burst_msg_id(find_fifo_burst_by_msg_type(0x05u)) == 0u);
     TEST_ASSERT(fifo_burst_msg_id(find_fifo_burst_by_msg_type(0x07u)) == 1u);
@@ -6484,7 +6527,7 @@ static bool test_prl_flush_defers_to_the_pump_while_int_n_is_low(void) {
 
     simulate_pd_message(ppm, 0x11u, NULL, 0);
     TEST_ASSERT(goodcrc_went_out());
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
 
     g_mock_int_n_low = true;
     g_mock_time_ms += 2;
@@ -6495,14 +6538,14 @@ static bool test_prl_flush_defers_to_the_pump_while_int_n_is_low(void) {
     g_mock_regs[Fusb302RegInterruptB] = 0;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_extended_fifo_burst(0x01u /* SCEDB */) < 0);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
     TEST_ASSERT((ppm->pending_flags & UCSI_PPM_PENDING_PHY_IRQ) != 0u);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
 
     g_mock_int_n_low = false;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_extended_fifo_burst(0x01u) >= 0);
-    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -6524,7 +6567,7 @@ static bool test_prl_refused_write_is_retried_with_the_same_id(void) {
     g_mock_fifos_nack_count = 1;
     simulate_pd_message(ppm, 0x18u /* Get_Revision */, NULL, 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u /* Not_Supported */) < 0);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
     TEST_ASSERT(ppm->prl_tx_refused);
     TEST_ASSERT(ppm->prl_next_tx_msg_id == id_before);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
@@ -6541,7 +6584,7 @@ static bool test_prl_refused_write_is_retried_with_the_same_id(void) {
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_msg_id(idx) == id_before);
     TEST_ASSERT(ppm->prl_next_tx_msg_id == (uint8_t)((id_before + 1u) & 0x07u));
-    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
     TEST_ASSERT(!ppm->prl_tx_refused);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
@@ -6558,7 +6601,7 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
 
     g_mock_fifos_nack_count = 1000;
     simulate_pd_message(ppm, 0x18u /* Get_Revision */, NULL, 0);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
     TEST_ASSERT(ppm->prl_tx_refused);
     const uint32_t refused_at = g_mock_time_ms;
 
@@ -6567,7 +6610,7 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
         g_mock_time_ms += 5;
         ucsi_ppm_tick(ppm);
         TEST_ASSERT(ppm->prl_tx_refused);
-        TEST_ASSERT(ppm->prl_tx_pending);
+        TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
         TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     }
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u /* Not_Supported */) < 0);
@@ -6578,7 +6621,7 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(!ppm->prl_tx_refused);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
-    TEST_ASSERT(ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
 
     // Once the chip takes writes again the Soft_Reset goes out.
     g_mock_fifos_nack_count = 0;
@@ -6586,7 +6629,7 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x0Du /* Soft_Reset */) >= 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x10u) < 0);
-    TEST_ASSERT(!ppm->prl_tx_pending);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -6712,9 +6755,27 @@ static bool test_prl_spec_rev_drops_to_match_pd2_partner(void) {
     const int idx = find_fifo_burst_by_msg_type(0x02u);
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_spec_rev(idx) == UCSI_PPM_SPEC_REV_2_0);
-    // Stepping down changes only the headers PE builds — the chip's field was
-    // already pinned to R2.0 and stays there.
+    // Stepping down changes the headers PE builds, not the chip's revision
+    // field: that was already pinned to R2.0 and stays there.
     TEST_ASSERT(((g_mock_regs[Fusb302RegSwitches1] >> 5) & 0x3u) == UCSI_PPM_SPEC_REV_2_0);
+    // What it does change in the chip is the retry count: nRetryCount is 3
+    // for an R2.0 partner.
+    TEST_ASSERT(((g_mock_regs[Fusb302RegControl3] >> 1) & 0x3u) == 3u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The rebuild after a Hard Reset programs the chip afresh; the partner is
+// still R2.0, so it gets its three retries again, not the R3.0 default.
+static bool test_prl_retry_count_survives_the_hard_reset_rebuild(void) {
+    UcsiPpm* ppm = mock_snk_ready_rev(UCSI_PPM_SPEC_REV_2_0);
+    TEST_ASSERT(((g_mock_regs[Fusb302RegControl3] >> 1) & 0x3u) == 3u);
+    g_mock_regs[Fusb302RegControl3] = 0u;
+
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->prl_our_spec_rev == UCSI_PPM_SPEC_REV_2_0);
+    TEST_ASSERT(((g_mock_regs[Fusb302RegControl3] >> 1) & 0x3u) == 3u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9303,6 +9364,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_answer_waits_for_the_goodcrc_to_clear),
     TEST_ENTRY(test_prl_goodcrc_collision_is_not_a_retry),
     TEST_ENTRY(test_prl_soft_reset_drops_the_queued_answer),
+    TEST_ENTRY(test_prl_two_answers_from_one_drain_leave_in_order),
     TEST_ENTRY(test_prl_answer_waits_for_the_frame_in_flight),
     TEST_ENTRY(test_prl_overdue_verdict_frees_the_slot),
     TEST_ENTRY(test_prl_rx_retires_the_frame_in_flight),
@@ -9325,6 +9387,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_spec_rev_does_not_climb_back),
     TEST_ENTRY(test_pe_unsupported_drawn_as_reject_on_pd2),
     TEST_ENTRY(test_prl_spec_rev_survives_soft_reset),
+    TEST_ENTRY(test_prl_retry_count_survives_the_hard_reset_rebuild),
     TEST_ENTRY(test_prl_spec_rev_restored_on_detach),
     TEST_ENTRY(test_pe_structured_vdm_gets_nak),
     TEST_ENTRY(test_pe_structured_vdm_response_draws_no_reply),

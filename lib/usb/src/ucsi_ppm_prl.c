@@ -56,10 +56,23 @@ static void prl_observe_spec_rev(UcsiPpm* ppm, uint16_t header) {
         "spec rev: partner is %s, dropping ours to match",
         peer == UCSI_PPM_SPEC_REV_2_0 ? "PD 2.0" : "older");
     ppm->prl_our_spec_rev = peer;
-    // Nothing to push into the chip. SWITCHES1.SPEC_REV governs only the
-    // GoodCRC headers the chip builds itself, its encoding stops at R2.0, and it
-    // stays pinned there — see SWITCHES1_SPEC_REV_R2_0. The negotiated revision
-    // reaches the wire through the headers PE builds.
+    // The revision itself is not pushed into the chip. SWITCHES1.SPEC_REV
+    // governs only the GoodCRC headers the chip builds itself, its encoding
+    // stops at R2.0, and it stays pinned there — see SWITCHES1_SPEC_REV_R2_0.
+    // The negotiated revision reaches the wire through the headers PE builds.
+    // What does change is nRetryCount: an R2.0 partner expects three retries
+    // of an unacknowledged frame, and the chip does them.
+    const UcsiPpmStatus s = ucsi_ppm_phy_set_retries(ppm, ucsi_ppm_prl_retry_count(ppm));
+    if(s != UcsiPpmStatusOk) {
+        // The rebuild after a Hard Reset writes it again; until then the chip
+        // retries as for R3.0, one attempt short.
+        UCSI_LOG_W(ppm, "n_retries not written: %d", (int)s);
+    }
+}
+
+uint8_t ucsi_ppm_prl_retry_count(const UcsiPpm* ppm) {
+    // PD R3.0 counter parameters: nRetryCount is 2, and 3 for an R2.0 partner.
+    return ppm->prl_our_spec_rev >= UCSI_PPM_SPEC_REV_3_0 ? 2u : 3u;
 }
 
 // Soft_Reset and Hard Reset both land here. Neither renegotiates the PD
@@ -70,10 +83,11 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
     ppm->prl_next_tx_msg_id = 0u;
     ppm->prl_last_rx_msg_id = 0u;
     ppm->prl_last_rx_valid = false;
-    // A queued answer belongs to the exchange that just got reset. Sending it
-    // afterwards would put a stale MessageID on a counter that restarted at 0.
+    // Queued frames belong to the exchange that just got reset. Sending them
+    // afterwards would put stale MessageIDs on a counter that restarted at 0.
     // Same for a frame awaiting the chip's verdict or parked for a retry.
-    ppm->prl_tx_pending = false;
+    ppm->prl_tx_queue_head = 0u;
+    ppm->prl_tx_queue_count = 0u;
     ppm->prl_tx_inflight_valid = false;
     ppm->prl_tx_retry_pending = false;
     ppm->prl_tx_refused = false;
@@ -88,8 +102,8 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
 // keeps talking over us this many times in a row is either R2.0 and unlucky or
 // not listening to Rp at all; either way the Soft_Reset PE escalates to
 // resynchronises faster than another round. Three retries is also what the
-// chip spends on a frame that draws no GoodCRC (nRetryCount 2 plus the
-// first attempt).
+// chip spends on a frame that draws no GoodCRC from an R3.0 partner
+// (nRetryCount 2 plus the first attempt).
 #define PRL_COLLISION_RETRY_MAX 3u
 
 // A frame handed to the chip draws a verdict — I_TXSENT, I_RETRYFAIL or
@@ -118,6 +132,25 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
 
 static uint32_t prl_now_ms(const UcsiPpm* ppm) {
     return ppm->config.time_ms(ppm->config.hal_ctx);
+}
+
+// The frame PE queued first of those still waiting. Only with a non-empty
+// queue.
+static UcsiPpmPhyPdMsg* prl_queue_head(UcsiPpm* ppm) {
+    return &ppm->prl_tx_queue[ppm->prl_tx_queue_head];
+}
+
+static void prl_queue_pop(UcsiPpm* ppm) {
+    ppm->prl_tx_queue_head = (uint8_t)((ppm->prl_tx_queue_head + 1u) % UCSI_PPM_PRL_TX_QUEUE_LEN);
+    ppm->prl_tx_queue_count--;
+}
+
+// The frame the next write would hand to the chip: what PE queued goes before
+// a parked retry (docs/protocol.md §6). NULL with nothing to send.
+static UcsiPpmPhyPdMsg* prl_next_to_send(UcsiPpm* ppm) {
+    if(ppm->prl_tx_queue_count > 0u) return prl_queue_head(ppm);
+    if(ppm->prl_tx_retry_pending) return &ppm->prl_tx_retry_msg;
+    return NULL;
 }
 
 // True while a software GoodCRC may still be on the wire.
@@ -218,18 +251,22 @@ static UcsiPpmStatus prl_retransmit(UcsiPpm* ppm) {
 
 // The frame the chip keeps refusing is let go, and PE hears what it hears
 // when the chip gives up on a frame of its own: the message did not get
-// through.
+// through. The frames behind it stay queued; what PE does about the failure
+// usually clears them anyway (a Soft_Reset resets the whole layer).
 static void prl_give_up_refused(UcsiPpm* ppm) {
-    const UcsiPpmPhyPdMsg* msg = ppm->prl_tx_pending ? &ppm->prl_tx_msg : &ppm->prl_tx_retry_msg;
+    const UcsiPpmPhyPdMsg* msg = prl_next_to_send(ppm);
     UCSI_LOG_W(
         ppm,
         "type=0x%02X refused by the chip for %lu ms, giving up",
         (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
         (unsigned long)(prl_now_ms(ppm) - ppm->prl_tx_refused_at_ms));
-    ppm->prl_tx_pending = false;
-    ppm->prl_tx_retry_pending = false;
+    if(ppm->prl_tx_queue_count > 0u) {
+        prl_queue_pop(ppm);
+    } else {
+        ppm->prl_tx_retry_pending = false;
+        ppm->prl_tx_collisions = 0u;
+    }
     ppm->prl_tx_refused = false;
-    ppm->prl_tx_collisions = 0u;
     const UcsiPpmPhyEvent fail = {.kind = UcsiPpmPhyEventTxRetryFail};
     ucsi_ppm_pe_handle_phy_event(ppm, &fail);
 }
@@ -253,35 +290,30 @@ void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm) {
 // frames out of the receive FIFO. Short answers got away with it; the 30-byte
 // Source_Capabilities_Extended is on the wire roughly three times as long, and
 // that is exactly the message around which partners started retransmitting
-// their request and then Soft_Resetting. So finish receiving first — the drain
-// loop flushes this slot once the FIFO is empty.
+// their request and then Soft_Resetting. So finish receiving first — the send
+// points (ucsi_ppm_prl_flush_tx) put the frames out in this order, one per
+// verdict, once the FIFO is empty.
 UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     if(!msg) return UcsiPpmStatusInvalidArg;
 
-    // Two answers out of one drain. One slot: the first goes on the wire now
-    // if the chip can take it, and is dropped otherwise — the newer one speaks
-    // for the state PE is in now, the older for a state it has left.
-    if(ppm->prl_tx_pending) {
-        if(prl_tx_busy(ppm) || ppm->prl_tx_refused || prl_transmit(ppm, &ppm->prl_tx_msg) != UcsiPpmStatusOk) {
-            UCSI_LOG_W(
-                ppm,
-                "queued type=0x%02X dropped for type=0x%02X, chip %s",
-                (unsigned)(ppm->prl_tx_msg.header & MSG_HDR_MSG_TYPE_MASK),
-                (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
-                prl_tx_busy(ppm) ? "busy" : "refused it");
-        }
-        ppm->prl_tx_pending = false;
+    if(ppm->prl_tx_queue_count >= UCSI_PPM_PRL_TX_QUEUE_LEN) {
+        // More answers than one drain can draw: something upstream is
+        // queueing without a send point in between. The newest is the one
+        // dropped; it answers a frame the partner will ask about again.
+        UCSI_LOG_W(
+            ppm,
+            "tx queue full, type=0x%02X dropped",
+            (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK));
+        return UcsiPpmStatusBusy;
     }
-
-    ppm->prl_tx_msg = *msg;
-    ppm->prl_tx_pending = true;
-    // A fresh frame gets a fresh wait, whatever the chip did to the old one.
-    ppm->prl_tx_refused = false;
+    const uint8_t tail = (uint8_t)((ppm->prl_tx_queue_head + ppm->prl_tx_queue_count) % UCSI_PPM_PRL_TX_QUEUE_LEN);
+    ppm->prl_tx_queue[tail] = *msg;
+    ppm->prl_tx_queue_count++;
     return UcsiPpmStatusOk;
 }
 
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
-    if(!ppm->prl_tx_pending && !ppm->prl_tx_retry_pending) {
+    if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         return UCSI_PPM_NO_TIMEOUT;
     }
     // Something waits for the chip: come back when the wait is over, even if
@@ -319,7 +351,7 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
         ppm->pending_flags |= UCSI_PPM_PENDING_PHY_IRQ;
         return;
     }
-    if(!ppm->prl_tx_pending && !ppm->prl_tx_retry_pending) {
+    if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         // Nothing to send and nothing on its way: the FIFO is free for the
         // acknowledgement of whatever comes next.
         if(!prl_tx_busy(ppm)) {
@@ -345,14 +377,15 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
             return;
         }
     }
-    // What PE queued goes first. If it is an answer inside the partner's AMS,
-    // that AMS has to finish before the collided first message of our own may
-    // follow (PD R3.2 §7.2). The slot is cleared by the write that succeeds.
+    // What PE queued goes first, oldest first. If it is an answer inside the
+    // partner's AMS, that AMS has to finish before the collided first message
+    // of our own may follow (PD R3.2 §7.2). The frame leaves the queue with
+    // the write that succeeds; the next one waits for this one's verdict.
     UcsiPpmStatus s;
-    if(ppm->prl_tx_pending) {
-        s = prl_transmit(ppm, &ppm->prl_tx_msg);
+    if(ppm->prl_tx_queue_count > 0u) {
+        s = prl_transmit(ppm, prl_queue_head(ppm));
         if(s == UcsiPpmStatusOk) {
-            ppm->prl_tx_pending = false;
+            prl_queue_pop(ppm);
         }
     } else {
         s = prl_retransmit(ppm);
@@ -365,7 +398,7 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     if(!ppm->prl_tx_refused) {
         ppm->prl_tx_refused = true;
         ppm->prl_tx_refused_at_ms = now;
-        const UcsiPpmPhyPdMsg* msg = ppm->prl_tx_pending ? &ppm->prl_tx_msg : &ppm->prl_tx_retry_msg;
+        const UcsiPpmPhyPdMsg* msg = prl_next_to_send(ppm);
         UCSI_LOG_W(
             ppm,
             "chip refuses the write of type=0x%02X: %d, retrying",
@@ -558,13 +591,14 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
             // the previous numbering into the new one.
             ppm->prl_tx_retry_pending = false;
             ppm->prl_tx_collisions = 0u;
-            // An answer queued earlier in this drain belongs to the exchange
-            // the partner just abandoned; after the Accept it would carry a
-            // MessageID the partner expects on the Accept.
-            if(ppm->prl_tx_pending) {
-                UCSI_LOG_I(ppm, "soft reset: queued type=0x%02X dropped", (unsigned)(ppm->prl_tx_msg.header & MSG_HDR_MSG_TYPE_MASK));
-                ppm->prl_tx_pending = false;
+            // Answers queued earlier in this drain belong to the exchange
+            // the partner just abandoned; after the Accept they would carry
+            // MessageIDs the partner expects on the Accept.
+            while(ppm->prl_tx_queue_count > 0u) {
+                UCSI_LOG_I(ppm, "soft reset: queued type=0x%02X dropped", (unsigned)(prl_queue_head(ppm)->header & MSG_HDR_MSG_TYPE_MASK));
+                prl_queue_pop(ppm);
             }
+            ppm->prl_tx_refused = false;
         }
 
         // SOP duplicate detection (PD R3.0 §6.8.1.1). SOP'/SOP'' aren't in

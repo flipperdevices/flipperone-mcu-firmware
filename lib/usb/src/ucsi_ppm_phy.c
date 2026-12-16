@@ -410,6 +410,11 @@ UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     return phy_rmw_reg(ppm, Fusb302RegControl3, mask, val);
 }
 
+UcsiPpmStatus ucsi_ppm_phy_set_retries(UcsiPpm* ppm, uint8_t n_retries) {
+    if(n_retries > 3u) n_retries = 3u;
+    return phy_rmw_reg(ppm, Fusb302RegControl3, (uint8_t)(3u << 1 /* N_RETRIES */), (uint8_t)((uint32_t)n_retries << 1));
+}
+
 void ucsi_ppm_phy_log_config(UcsiPpm* ppm, const char* when) {
     // The registers that decide whether the chip can receive a PD frame and
     // answer it with GoodCRC. Read individually — they are not contiguous.

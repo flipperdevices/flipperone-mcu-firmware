@@ -162,8 +162,13 @@ UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src
 
 // Enables PD reception: SWITCHES1.AUTO_CRC = 1, CONTROL3.{AUTO_RETRY,
 // N_RETRIES}. Pass n_retries in 0..3 (datasheet field is "retries beyond
-// the initial attempt"; 2 is the PD spec value nRetryCount).
+// the initial attempt"; nRetryCount, 2 or 3 by the partner's revision —
+// ucsi_ppm_prl_retry_count).
 UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries);
+
+// Rewrites CONTROL3.N_RETRIES alone, for when the partner's revision becomes
+// known after PD was enabled.
+UcsiPpmStatus ucsi_ppm_phy_set_retries(UcsiPpm* ppm, uint8_t n_retries);
 
 // Disables AUTO_CRC. Used when partner detaches.
 UcsiPpmStatus ucsi_ppm_phy_disable_pd(UcsiPpm* ppm);

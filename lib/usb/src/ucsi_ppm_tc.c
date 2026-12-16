@@ -17,9 +17,6 @@
 // the would-be attach as bogus and re-arm toggling.
 #define UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS 500u
 
-// PD auto-retry count (PD R3.0 nRetryCount = 2 per docs/protocol.md §1).
-#define UCSI_PPM_TC_PD_RETRIES 2u
-
 // tPDDebounce (Type-C R2.0 Table 4-30, 10..20 ms): how long a CC level has to
 // hold before we believe it. Readings taken while the line carries BMC data
 // are discarded outright, but even idle ones need to settle.
@@ -311,7 +308,7 @@ static void tc_enter_unattached(UcsiPpm* ppm, const char* reason);
 // roles its auto-GoodCRC headers carry, then AUTO_CRC itself.
 static void tc_apply_attached_pd_config(UcsiPpm* ppm) {
     if(tc_phy(ppm, ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->tc_role_is_src)) != UcsiPpmStatusOk) return;
-    (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, UCSI_PPM_TC_PD_RETRIES));
+    (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, ucsi_ppm_prl_retry_count(ppm)));
 }
 
 // Commits AttachWait → Attached.{Src,Snk} when both conditions hold:

@@ -43,6 +43,12 @@ uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm);
  * collided with the advertisement. Nothing to do when no retry is parked. */
 void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm);
 
+/** The chip's retry count for the partner's revision: nRetryCount, 2 for
+ * R3.0 and 3 for R2.0 (docs/protocol.md §1). TC writes it at attach and at
+ * the rebuild after a Hard Reset; PRL rewrites it when the revision steps
+ * down. */
+uint8_t ucsi_ppm_prl_retry_count(const UcsiPpm* ppm);
+
 /** Restores the advertised PD revision to R3.0. Belongs to detach only: the
  * revision describes the partner, so it outlives Soft_Reset and Hard Reset and
  * dies with the connection. */

@@ -11,6 +11,11 @@ extern "C" {
 // Maximum number of Data Objects in a PD message (spec: 7).
 #define UCSI_PPM_PHY_MAX_OBJECTS 7
 
+// Frames PE may have queued and not yet on the wire. One drain of the receive
+// FIFO answers each frame it delivers at most once, and PE's own AMS adds one
+// more; the FIFO holds three frames at the most.
+#define UCSI_PPM_PRL_TX_QUEUE_LEN 4u
+
 // SOP* destination for outgoing / incoming PD messages.
 // v1 only originates SOP (port partner); SOP'/SOP'' are reserved for future
 // cable communication and are accepted by the encoder for forward compat.
@@ -274,11 +279,13 @@ struct UcsiPpm {
     //                             R3.0 and only ever drops (PD R3.0 §6.2.1.1.5:
     //                             a port must not operate above its partner's
     //                             revision). Reset on detach / Hard Reset.
-    //   prl_tx_pending / prl_tx_msg
-    //                           — one deferred outgoing message. PE answers from
-    //                             inside the RX drain and the PHY is half
-    //                             duplex, so the answer waits here until the
-    //                             receive FIFO is empty.
+    //   prl_tx_queue / prl_tx_queue_head / prl_tx_queue_count
+    //                           — outgoing frames in the order PE queued them.
+    //                             PE answers from inside the RX drain and the
+    //                             PHY is half duplex, so an answer waits here
+    //                             until the receive FIFO is empty; the frames
+    //                             leave one at a time, each after the previous
+    //                             one's verdict (docs/protocol.md §5).
     //   prl_tx_inflight_valid / prl_tx_inflight_msg / prl_tx_inflight_at_ms
     //                           — the frame last handed to the chip, MessageID
     //                             already stamped, until the chip reports its
@@ -302,8 +309,9 @@ struct UcsiPpm {
     uint8_t prl_last_rx_msg_id;
     bool prl_last_rx_valid;
     uint8_t prl_our_spec_rev;
-    bool prl_tx_pending;
-    UcsiPpmPhyPdMsg prl_tx_msg;
+    UcsiPpmPhyPdMsg prl_tx_queue[UCSI_PPM_PRL_TX_QUEUE_LEN];
+    uint8_t prl_tx_queue_head;
+    uint8_t prl_tx_queue_count;
     bool prl_tx_inflight_valid;
     UcsiPpmPhyPdMsg prl_tx_inflight_msg;
     uint32_t prl_tx_inflight_at_ms;
@@ -312,8 +320,8 @@ struct UcsiPpm {
     bool prl_tx_retry_pending;
     UcsiPpmPhyPdMsg prl_tx_retry_msg;
     uint8_t prl_tx_collisions;
-    // The chip refused the FIFO write of the frame waiting in prl_tx_msg or
-    // prl_tx_retry_msg (NACK on the bus — it does that for a while after the
+    // The chip refused the FIFO write of the next frame due out, the queue's
+    // head or prl_tx_retry_msg (NACK on the bus — it does that for a while after the
     // power-role flip). The frame stays where it is and the write is tried
     // again; prl_tx_refused_at_ms bounds the whole wait, prl_tx_write_at_ms
     // paces the attempts.
