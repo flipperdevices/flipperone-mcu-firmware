@@ -791,6 +791,21 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     }
     const uint16_t voltage_mv = pdo_fixed_voltage_mv(pdo);
     const uint16_t current_ma = pdo_fixed_current_ma(pdo);
+    // The operating current is what the sink will draw; more than the PDO
+    // offers cannot be met (PD R3.0 §8.3.3.2.5: Reject). The maximum current
+    // field is a wish, flagged as a capability mismatch, not a demand.
+    const uint16_t op_current_ma = (uint16_t)(((rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu) * PDO_FIXED_CURRENT_UNIT_MA);
+    if(op_current_ma > current_ma) {
+        UCSI_LOG_W(ppm, "request for %u mA from a %u mA pdo: reject", (unsigned)op_current_ma, (unsigned)current_ma);
+        if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
+            pe_to_error(ppm);
+            return;
+        }
+        if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
+            pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+        }
+        return;
+    }
 
     // Cache the agreed contract so PS_RDY commits the right values.
     ppm->pe_requested_pdo_index = obj_pos;
@@ -1374,6 +1389,10 @@ UcsiPpmStatus ucsi_ppm_pe_reset(UcsiPpm* ppm) {
     return ucsi_ppm_pe_init(ppm);
 }
 
+void ucsi_ppm_pe_data_role_to_default(UcsiPpm* ppm) {
+    ppm->pe_data_role_is_dfp = ppm->tc_role_is_src;
+}
+
 void ucsi_ppm_pe_on_attach_snk(UcsiPpm* ppm) {
     (void)ucsi_ppm_pe_init(ppm);
     // Type-C convention: sink is UFP, source is DFP at attach. DR_Swap can
@@ -1440,6 +1459,11 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         UCSI_LOG_I(ppm, "partner started talking PD after all");
         ppm->pe_typec_only = false;
         ppm->pe_hard_reset_counter = 0u;
+        // The clock that ran out while we concluded is started afresh: a
+        // sink's wait for capabilities, a source's advertising budget and
+        // spacing. Otherwise the next tick would conclude the same again.
+        ppm->pe_caps_counter = 0u;
+        pe_arm_timer(ppm);
     }
 
     if(ppm->pe_state == (int)UcsiPpmPeStateIdle || ppm->pe_state == (int)UcsiPpmPeStateError) {
@@ -1470,7 +1494,10 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 // Source_Capabilities advertisement.
 static void pe_restart_after_hard_reset(UcsiPpm* ppm) {
     // PRL counter is reset by the PRL handler that also sees the HardReset*
-    // event — we just need to reposition the state machine.
+    // event — we just need to reposition the state machine. The data role
+    // is back at the default (PD R3.0 §6.8.2); TC already wrote it into the
+    // chip's GoodCRC header with the rebuild.
+    ucsi_ppm_pe_data_role_to_default(ppm);
     if(ppm->tc_role_is_src) {
         pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
         ppm->pe_caps_counter = 0u;
@@ -1878,6 +1905,19 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeSrcReadvertise:
             // The same Protocol Error, with an Explicit Contract this time:
             // PD R3.2 §8.3.3.2.3 makes it a Hard Reset.
+            pe_request_hard_reset(ppm);
+            break;
+        case(int)UcsiPpmPePrSwapSnkSendSwap:
+        case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
+        case(int)UcsiPpmPePrSwapSnkSourceOn:
+        case(int)UcsiPpmPePrSwapSrcSendSwap:
+        case(int)UcsiPpmPePrSwapSrcTransitionToOff:
+        case(int)UcsiPpmPePrSwapSrcAssertRd:
+        case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
+            // A frame lost at any step of a PR_Swap: the two sides no longer
+            // agree on who sources, and only a Hard Reset settles that
+            // (docs/policy-engine.md §7). Waiting for the state's timer
+            // would only delay the same outcome.
             pe_request_hard_reset(ppm);
             break;
         default:

@@ -320,9 +320,10 @@ static void tc_apply_attach_wait_config(UcsiPpm* ppm) {
 static void tc_enter_unattached(UcsiPpm* ppm, const char* reason);
 
 // What an attached port needs from the chip on top of the CC routing: the
-// roles its auto-GoodCRC headers carry, then AUTO_CRC itself.
+// roles its auto-GoodCRC headers carry, then AUTO_CRC itself. The data role
+// is PE's: the default at attach and after a Hard Reset, swapped in between.
 static void tc_apply_attached_pd_config(UcsiPpm* ppm) {
-    if(tc_phy(ppm, ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->tc_role_is_src)) != UcsiPpmStatusOk) return;
+    if(tc_phy(ppm, ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp)) != UcsiPpmStatusOk) return;
     (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, ucsi_ppm_prl_retry_count(ppm)));
 }
 
@@ -414,9 +415,9 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
     // Data Role have to say what we say. Nothing wrote the role bits before,
     // which left a source acknowledging frames as "Sink". Done ahead of
     // enable_pd so no GoodCRC can go out with stale roles: at attach the data
-    // role follows the power role by Type-C convention (source = DFP), the same
-    // assignment ucsi_ppm_pe_on_attach_* makes a few lines below, and only a
-    // later DR_Swap separates the two.
+    // role follows the power role by Type-C convention (source = DFP), and
+    // only a later DR_Swap separates the two.
+    ucsi_ppm_pe_data_role_to_default(ppm);
     tc_apply_attached_pd_config(ppm);
     ucsi_ppm_phy_log_config(ppm, "pd enabled");
 
@@ -649,6 +650,9 @@ static void tc_rearm_phy_after_hard_reset(UcsiPpm* ppm) {
     if(!attached) return;
 
     UCSI_LOG_I(ppm, "hard reset: re-arming phy for %s", tc_state_str(ppm->tc_state));
+    // A Hard Reset puts the data role back at the default (PD R3.0 §6.8.2);
+    // the rebuild writes it into the GoodCRC header, so it is set first.
+    ucsi_ppm_pe_data_role_to_default(ppm);
     tc_rebuild_phy_attached(ppm);
     ucsi_ppm_phy_log_config(ppm, "pd re-armed");
 }

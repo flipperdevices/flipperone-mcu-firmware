@@ -4635,6 +4635,24 @@ static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
     return true;
 }
 
+// The RDO's operating current is what the sink will draw; more than the
+// PDO offers is Rejected, and the supply is left alone.
+static bool test_pe_src_request_over_the_pdo_current_is_rejected(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    mock_txns_reset();
+    g_mock_psu_calls = 0;
+
+    const uint32_t rdo = make_request_rdo(1u, 3500u); // PDO 1 offers 3 A
+    simulate_pd_message(ppm, 0x02u, &rdo, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x04u /* Reject */) >= 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x03u /* Accept */) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(g_mock_psu_calls == 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_src_invalid_pdo_rejects(void) {
     UcsiPpm* ppm = mock_attach(true);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
@@ -5302,6 +5320,27 @@ static bool test_pe_snk_typec_only_recovers_when_pd_arrives(void) {
 
     TEST_ASSERT(!ppm->pe_typec_only);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A message other than Source_Capabilities withdraws the conclusion too, and
+// the wait for capabilities starts afresh rather than expiring at once.
+static bool test_pe_snk_typec_only_withdrawn_restarts_the_wait(void) {
+    UcsiPpm* ppm = mock_snk_exhaust_hard_resets();
+    TEST_ASSERT(ppm->pe_typec_only);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+
+    g_mock_time_ms += 5000;
+    simulate_pd_message(ppm, 0x05u /* Ping */, NULL, 0);
+    TEST_ASSERT(!ppm->pe_typec_only);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) > 400u);
+
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -7328,6 +7367,33 @@ static bool test_pe_src_caps_exhausted_settles_type_c_only(void) {
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) < 0);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
 
+    // Until the partner says something: then the advertising starts over,
+    // with a fresh nCapsCount, not a repeat of the conclusion.
+    simulate_pd_message(ppm, 0x05u /* Ping */, NULL, 0);
+    TEST_ASSERT(!ppm->pe_typec_only);
+    TEST_ASSERT(ppm->pe_caps_counter == 0u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 150u);
+    mock_txns_reset();
+    g_mock_time_ms += 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u /* Source_Capabilities */) >= 0);
+    TEST_ASSERT(!ppm->pe_typec_only);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A frame lost at any step of a PR_Swap is a Hard Reset at once, not when
+// the state's timer runs out.
+static bool test_pe_pr_swap_tx_failure_is_a_hard_reset(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
+
+    simulate_tx_retry_fail(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -7404,6 +7470,42 @@ static bool test_pe_dr_swap_received_accepted_flips_data_role(void) {
     const uint16_t hdr = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
     TEST_ASSERT((hdr & (1u << 5)) == 0u); // old data role = UFP
     TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_PARTNER_CHANGED);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Hard Reset puts the data role back at the default for the power role, in
+// the engine and in the chip's auto-GoodCRC header alike.
+static bool test_pe_hard_reset_puts_the_data_role_back(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_pd_message(ppm, 0x09u /* DR_Swap */, NULL, 0);
+    simulate_tx_success(ppm); // Accept
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) != 0u); // DATAROLE = DFP
+
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The rebuild after a failed configuration write puts the engine's data
+// role into the chip, not the power role: a sink that became DFP stays DFP.
+static bool test_tc_rebuild_keeps_the_swapped_data_role(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_pd_message(ppm, 0x09u /* DR_Swap */, NULL, 0);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+
+    ppm->tc_phy_config_pending = true;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->tc_phy_config_pending);
+    TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) != 0u);
+    TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 7)) == 0u); // POWERROLE = sink
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9508,6 +9610,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_psu_ready_sends_ps_rdy),
     TEST_ENTRY(test_pe_src_supply_refused_is_a_hard_reset),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage),
+    TEST_ENTRY(test_pe_src_request_over_the_pdo_current_is_rejected),
     TEST_ENTRY(test_pe_src_invalid_pdo_rejects),
     TEST_ENTRY(test_pe_src_ready_request_renegotiates),
     TEST_ENTRY(test_pe_src_ready_bad_request_rejected_contract_stays),
@@ -9551,6 +9654,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_hard_reset_rx_restarts_without_counter_bump),
     TEST_ENTRY(test_pe_snk_no_pd_partner_settles_on_typec),
     TEST_ENTRY(test_pe_snk_typec_only_recovers_when_pd_arrives),
+    TEST_ENTRY(test_pe_snk_typec_only_withdrawn_restarts_the_wait),
     TEST_ENTRY(test_pe_hard_reset_counter_resets_on_ready),
 
     // Public contract API + commit-current (regressions from bring-up).
@@ -9605,12 +9709,15 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_soft_reset_timeout_escalates_to_hard_reset),
     TEST_ENTRY(test_pe_src_retry_fail_retries_caps_instead_of_resetting),
     TEST_ENTRY(test_pe_src_caps_exhausted_settles_type_c_only),
+    TEST_ENTRY(test_pe_pr_swap_tx_failure_is_a_hard_reset),
     TEST_ENTRY(test_pe_tx_retry_fail_in_wait_soft_reset_escalates_hard),
     TEST_ENTRY(test_pe_rx_soft_reset_accepted_and_restarts),
     TEST_ENTRY(test_prl_soft_reset_rx_resets_state_before_dedup),
 
     // L3 PE swap handling (DR / PR / VCONN — PD §6.3.10 / §8.3.3.8 / .9).
     TEST_ENTRY(test_pe_dr_swap_received_accepted_flips_data_role),
+    TEST_ENTRY(test_pe_hard_reset_puts_the_data_role_back),
+    TEST_ENTRY(test_tc_rebuild_keeps_the_swapped_data_role),
     TEST_ENTRY(test_pe_dr_swap_received_rejected_by_policy),
     TEST_ENTRY(test_pe_dr_swap_received_outside_ready_ignored),
     TEST_ENTRY(test_pe_pr_swap_initiated_sends_swap),

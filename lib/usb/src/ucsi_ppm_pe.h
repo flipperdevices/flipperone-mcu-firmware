@@ -47,6 +47,12 @@ UcsiPpmStatus ucsi_ppm_pe_reset(UcsiPpm* ppm);
 // drops PE back to Idle and clears any half-formed contract.
 void ucsi_ppm_pe_on_attach_snk(UcsiPpm* ppm);
 void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm);
+
+/** Puts the data role back at the default for the power role: a source is
+ * DFP, a sink UFP. The Type-C convention at attach, and what a Hard Reset
+ * restores (PD R3.0 §6.8.2); a DR_Swap moves it in between. TC calls this
+ * before it writes the roles into the chip's auto-GoodCRC header. */
+void ucsi_ppm_pe_data_role_to_default(UcsiPpm* ppm);
 void ucsi_ppm_pe_on_detach(UcsiPpm* ppm);
 
 // L2 notifies PE that the external PSU has settled at the requested
