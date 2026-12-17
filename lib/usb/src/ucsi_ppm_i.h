@@ -389,6 +389,10 @@ struct UcsiPpm {
     // The advertisement in SrcSendCapabilities got its GoodCRC: the partner
     // has a PD engine, SenderResponse runs instead of SourceCapability.
     bool pe_src_caps_acked;
+    // SrcSendCapabilities, no contract, a Request refused: PE_SRC_Wait_New_
+    // Capabilities (PD R3.2 §9.2.3.13). No timer runs; cleared by the next
+    // advertisement and on leaving the state.
+    bool pe_src_wait_new_caps;
     // SrcRecover: tPSHardReset is over and our VBUS is off, draining.
     bool pe_src_recover_vbus_off;
     // SrcRecover: VBUS has drained to vSafe0V and tSrcRecover is running.

@@ -107,7 +107,7 @@
 // transactions, the chip never reported the reset, and PE waited for it for
 // good — a dead port that a replug does not revive.
 #define UCSI_PPM_PE_HARD_RESET_COMPLETE_MS 20u
-#define UCSI_PPM_PE_PS_SOURCE_OFF_MS   750u // tPSSourceOff (PR_Swap §6.6.x)
+#define UCSI_PPM_PE_PS_SOURCE_OFF_MS   800u // tPSSourceOff, 750..920 ms from the Accept's GoodCRC
 #define UCSI_PPM_PE_PS_SOURCE_ON_MS    480u // tPSSourceOn
 // Empirical settle delay after the sink→source SWITCHES0 flip + OTG enable
 // before the chip's FUSB302 BMC modulator reliably accepts the first source-
@@ -248,6 +248,9 @@ static void pe_set_state(UcsiPpm* ppm, int new_state) {
     UCSI_LOG_I(ppm, "%s -> %s", pe_state_str(ppm->pe_state), pe_state_str(new_state));
     ppm->pe_state = new_state;
     ppm->pe_ams_started = false;
+    // PE_SRC_Wait_New_Capabilities is a posture of SrcSendCapabilities and
+    // ends with it.
+    ppm->pe_src_wait_new_caps = false;
 }
 
 static void pe_arm_timer(UcsiPpm* ppm) {
@@ -452,6 +455,8 @@ static bool pe_src_send_caps(UcsiPpm* ppm, bool ams_first) {
     for(uint8_t i = 0; i < list->count; ++i) {
         msg.objects[i] = pe_pdo_on_wire(list->pdos[i], i);
     }
+    // An advertisement, whoever asked for it, is what PE_SRC_Wait_New_Capabilities waits for.
+    ppm->pe_src_wait_new_caps = false;
     return ucsi_ppm_prl_send_message(ppm, &msg) == UcsiPpmStatusOk;
 }
 
@@ -565,7 +570,8 @@ static bool pe_send_extended(UcsiPpm* ppm, uint8_t ext_type, const uint8_t* data
 
 // Byte 23 is the SPR Source PDP Rating in whole watts, valid 0..100. Derived
 // rather than written down so it cannot drift away from what we actually
-// advertise in source_caps.
+// advertise in source_caps, and rounded: a 9 V 2.22 A PDO is the 20 W rating
+// it was cut from, not 19.
 static uint8_t scedb_spr_pdp_watts(const UcsiPpm* ppm) {
     uint32_t best_mw = 0u;
     for(uint8_t i = 0; i < ppm->config.source_caps.count; ++i) {
@@ -575,7 +581,7 @@ static uint8_t scedb_spr_pdp_watts(const UcsiPpm* ppm) {
             ((uint32_t)pdo_fixed_voltage_mv(pdo) * pdo_fixed_current_ma(pdo)) / 1000u;
         if(mw > best_mw) best_mw = mw;
     }
-    const uint32_t watts = best_mw / 1000u;
+    const uint32_t watts = (best_mw + 500u) / 1000u;
     return (uint8_t)(watts > 100u ? 100u : watts);
 }
 
@@ -819,15 +825,36 @@ static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
+// PE_SRC_Capability_Response after the Reject went out (PD R3.2 §9.2.3.8).
+static void pe_src_after_reject(UcsiPpm* ppm) {
+    // A re-advertisement the Sink answered badly: PD R3.2 §8.3.3.2.4
+    // keeps the Explicit Contract, so back to Ready on the old terms.
+    if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
+        pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+        pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+        return;
+    }
+    // No contract: PE_SRC_Wait_New_Capabilities. The advertisement's
+    // SenderResponse stops here; the sink's own timer, a Request of its
+    // own or new capabilities from the OPM (SET_PDOS) move things on.
+    if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities) {
+        UCSI_LOG_I(ppm, "no contract after the reject, waiting for new capabilities");
+        ppm->pe_src_wait_new_caps = true;
+    }
+}
+
 // PE_SRC_Negotiate_Capability: the partner sent a Request, from
 // SrcSendCapabilities for its first contract or from SrcReady to change it.
 // Validate the object position, send Accept, kick off the PSU transition.
 //
 // A Request we cannot serve gets Reject and leaves us where we were
 // (PE_SRC_Capability_Response): in SrcReady the old contract stands, in
-// SrcSendCapabilities there is none and the Sink's SinkWaitCapTimer decides
-// what happens next. Not an error state of ours either way — a partner must
-// not be able to park the port with one bad message.
+// SrcSendCapabilities there is none, and PD R3.2 §9.2.3.8 takes the source
+// to PE_SRC_Wait_New_Capabilities: no timer of its own, the Sink's
+// SinkWaitCapTimer or new capabilities from the OPM decide what happens next.
+// The SenderResponse the advertisement started must not run on into a Hard
+// Reset. Not an error state of ours either way — a partner must not be able
+// to park the port with one bad message.
 static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if(msg->object_count != 1u) return; // malformed — ignore in v1
 
@@ -841,12 +868,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
             pe_to_error(ppm);
             return;
         }
-        // A re-advertisement the Sink answered badly: PD R3.2 §8.3.3.2.4
-        // keeps the Explicit Contract, so back to Ready on the old terms.
-        if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
-            pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
-            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
-        }
+        pe_src_after_reject(ppm);
         return;
     }
 
@@ -869,10 +891,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
             pe_to_error(ppm);
             return;
         }
-        if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
-            pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
-            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
-        }
+        pe_src_after_reject(ppm);
         return;
     }
 
@@ -1725,7 +1744,8 @@ static bool pe_message_place(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, boo
     *response = PeProtocolErrorSoftReset;
     switch(ppm->pe_state) {
     case(int)UcsiPpmPeSrcSendCapabilities:
-        *started = ppm->pe_src_caps_acked;
+        // Waiting for new capabilities there is no AMS of ours under way.
+        *started = ppm->pe_src_caps_acked && !ppm->pe_src_wait_new_caps;
         *expected = request;
         break;
     case(int)UcsiPpmPeSrcReadvertise:
@@ -2273,6 +2293,20 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
     // were cut from a list that no longer exists.
     ppm->pe_src_max_power_mw = 0u;
     ppm->pe_src_max_current_ma = 0u;
+    if(ppm->pe_src_wait_new_caps) {
+        // PE_SRC_Wait_New_Capabilities -> PE_SRC_Send_Capabilities (PD R3.2
+        // §9.2.3.13): the new list goes out at once, as the first one did.
+        UCSI_LOG_I(ppm, "source caps replaced, %u pdos, advertising again", (unsigned)ppm->config.source_caps.count);
+        ppm->pe_src_caps_acked = false;
+        ppm->pe_caps_counter = 0u;
+        if(!pe_src_send_caps(ppm, true)) {
+            return UcsiPpmStatusHalError;
+        }
+        ppm->pe_caps_counter = 1u;
+        pe_arm_timer(ppm);
+        ucsi_ppm_prl_flush_tx(ppm);
+        return UcsiPpmStatusOk;
+    }
     if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) {
         return UcsiPpmStatusOk;
     }
@@ -2359,6 +2393,18 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             ppm->pe_ams_started = true;
             pe_arm_timer(ppm);
             break;
+        case(int)UcsiPpmPePrSwapSnkWaitForSourceOff: {
+            // PSSourceOff runs from the GoodCRC of the Accept we sent to the
+            // partner's PR_Swap (PD R3.2 §7.31.5.2); after an Accept we
+            // received it was armed on the reception and nothing of ours
+            // is in flight here but a GoodCRC.
+            const uint16_t header = ppm->prl_tx_inflight_msg.header;
+            const bool accept = (header & 0x1Fu) == PD_MSG_TYPE_ACCEPT && ((header >> 12) & 0x07u) == 0u;
+            if(accept) {
+                pe_arm_timer(ppm);
+            }
+            break;
+        }
         case(int)UcsiPpmPeSrcTransitionSupply:
             // The Accept's GoodCRC starts tSrcTransition (pe_src_command_supply).
             if(!ppm->pe_src_accept_acked) {
@@ -2685,6 +2731,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         // Resend Source_Capabilities periodically until partner replies with
         // a Request, capped at nCapsCount (partner is Type-C only after that).
         if(ppm->pe_typec_only) break;
+        // PE_SRC_Wait_New_Capabilities has no timer (PD R3.2 §9.2.3.13).
+        if(ppm->pe_src_wait_new_caps) {
+            break;
+        }
         if(ppm->pe_src_caps_acked) {
             // Acknowledged and still no Request: a PD engine that is wedged,
             // and the Hard Reset, with its VBUS cycle, is what brings it back
@@ -2813,7 +2863,9 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPePendingHardResetSent:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
     case(int)UcsiPpmPeSrcSendCapabilities:
-        if(ppm->pe_typec_only) return UCSI_PPM_NO_TIMEOUT;
+        if(ppm->pe_typec_only || ppm->pe_src_wait_new_caps) {
+            return UCSI_PPM_NO_TIMEOUT;
+        }
         return pe_timer_remaining_ms(ppm, ppm->pe_src_caps_acked ? UCSI_PPM_PE_SENDER_RESPONSE_MS : UCSI_PPM_PE_SOURCE_CAP_MS);
     case(int)UcsiPpmPeSrcRecover: {
         if(!ppm->pe_src_recover_vbus_off) {

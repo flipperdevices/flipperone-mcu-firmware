@@ -4378,6 +4378,25 @@ static bool test_pe_get_source_cap_extended_answered(void) {
     return true;
 }
 
+static bool test_pe_scedb_pdp_is_rounded(void) {
+    // 9 V at 2.22 A is the 20 W rating the PDO was cut from, not 19.
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2220, true, false, true, true);
+    ppm->config.source_caps.count = 2;
+    mock_txns_reset();
+
+    simulate_pd_message(ppm, 0x11u /* Get_Source_Cap_Extended */, NULL, 0);
+    let_goodcrc_clear(ppm);
+
+    uint8_t scedb[32] = {0};
+    uint16_t size = 0;
+    TEST_ASSERT(extended_tx_payload(0x01u /* ext Source_Capabilities_Extended */, scedb, sizeof(scedb), &size));
+    TEST_ASSERT(scedb[23] == 20u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // Status is the short extended message: 2 byte header + 6 byte block = 8, an
 // exact 2-object fit with no padding. Same Extended and Chunked framing as
 // SCEDB, so if a partner takes one and refuses the other the difference is
@@ -4839,6 +4858,65 @@ static bool test_pe_src_invalid_pdo_rejects(void) {
     // happens next.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PE_SRC_Wait_New_Capabilities (PD R3.2 §9.2.3.8, §9.2.3.13): a Reject with no
+// contract behind it ends the advertisement's SenderResponse, which used to
+// run on into a Hard Reset 30 ms after the GoodCRC. No timer of ours runs
+// there; the sink's own, or a Request it thinks better of, moves things on.
+static bool test_pe_src_reject_without_contract_waits_for_new_capabilities(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    simulate_tx_success(ppm); // the advertisement acknowledged: SenderResponse runs
+    mock_i2c_reset();
+
+    const uint32_t bad = make_request_rdo(5u, 1000u);
+    simulate_pd_message(ppm, 0x02u /* Request */, &bad, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x04u /* Reject */) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+    simulate_tx_success(ppm); // the Reject's GoodCRC
+
+    mock_txns_reset();
+    g_mock_time_ms += 1000;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u /* Source_Capabilities */) < 0);
+
+    // The sink asks again, for something we have: served as before.
+    const uint32_t good = make_request_rdo(1u, 1000u);
+    simulate_pd_message(ppm, 0x02u /* Request */, &good, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x03u /* Accept */) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_new_capabilities_end_the_wait(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    simulate_tx_success(ppm);
+    const uint32_t bad = make_request_rdo(5u, 1000u);
+    simulate_pd_message(ppm, 0x02u /* Request */, &bad, 1);
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+    simulate_tx_success(ppm); // the Reject's GoodCRC
+    mock_txns_reset();
+
+    // SET_PDOS: the new list goes out at once, with the usual clocks behind it.
+    ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2220, true, false, true, true);
+    ppm->config.source_caps.count = 2;
+    TEST_ASSERT(ucsi_ppm_pe_src_caps_changed(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u /* Source_Capabilities */) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) != UCSI_PPM_NO_TIMEOUT);
+
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 31;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u); // SenderResponse, as for any advertisement
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8895,6 +8973,31 @@ static bool test_pe_pr_swap_source_off_timeout_is_error_recovery(void) {
     return true;
 }
 
+// PSSourceOff runs from the GoodCRC of the Accept we send (PD R3.2
+// §7.31.5.2), not from its queueing: a frame that leaves the slot late must
+// not shorten the partner's 750 ms.
+static bool test_pe_pr_swap_accepted_ps_source_off_runs_from_the_goodcrc(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    simulate_pd_message(ppm, 0x0Au /* PR_Swap */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
+
+    // The Accept leaves the slot 20 ms after it was queued.
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // the Accept's GoodCRC
+
+    g_mock_time_ms += 790;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_pr_swap_initiated_outside_snk_ready_errors(void) {
     UcsiPpm* ppm = mock_attach(false);
     TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusInvalidArg);
@@ -11262,6 +11365,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_skips_non_fixed_pdos),
     TEST_ENTRY(test_pe_extended_message_refused_not_misparsed),
     TEST_ENTRY(test_pe_get_source_cap_extended_answered),
+    TEST_ENTRY(test_pe_scedb_pdp_is_rounded),
     TEST_ENTRY(test_pe_get_status_answered),
     TEST_ENTRY(test_pe_extended_tx_pads_to_object_boundary),
     TEST_ENTRY(test_pe_snk_accept_then_ps_rdy_completes_contract),
@@ -11289,6 +11393,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage),
     TEST_ENTRY(test_pe_src_request_over_the_pdo_current_is_rejected),
     TEST_ENTRY(test_pe_src_invalid_pdo_rejects),
+    TEST_ENTRY(test_pe_src_reject_without_contract_waits_for_new_capabilities),
+    TEST_ENTRY(test_pe_src_new_capabilities_end_the_wait),
     TEST_ENTRY(test_pe_src_ready_request_renegotiates),
     TEST_ENTRY(test_pe_src_ready_bad_request_rejected_contract_stays),
     TEST_ENTRY(test_pe_src_source_cap_timer_resends),
@@ -11412,6 +11518,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_request_clears_the_acknowledgement),
     TEST_ENTRY(test_pe_pr_swap_reject_keeps_sink),
     TEST_ENTRY(test_pe_pr_swap_source_off_timeout_is_error_recovery),
+    TEST_ENTRY(test_pe_pr_swap_accepted_ps_source_off_runs_from_the_goodcrc),
     TEST_ENTRY(test_pe_pr_swap_initiated_outside_snk_ready_errors),
     TEST_ENTRY(test_pe_pr_swap_in_progress_blocks_sink_detach),
     TEST_ENTRY(test_pe_pr_swap_received_as_sink_accepted),
