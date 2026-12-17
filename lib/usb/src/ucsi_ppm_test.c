@@ -11123,7 +11123,7 @@ static bool test_pe_partner_caps_refused_leave_an_empty_list(void) {
 
 static bool test_pe_partner_caps_unanswered_is_no_reset(void) {
     // SenderResponse runs out on our Get_Sink_Cap: PE_DR_SNK_Get_Sink_Cap goes
-    // back to Ready (PD R3.2 §9.2), no Hard Reset, no Soft_Reset.
+    // back to Ready (PD R3.2 §9.2.20.9.1), no Hard Reset, no Soft_Reset.
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
     simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
@@ -11215,6 +11215,69 @@ static bool test_pe_opm_ams_goes_before_our_query(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u /* Get_Sink_Cap */) == 1u);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_refused_sink_caps_ask_no_source_caps(void) {
+    // No Sink_Capabilities, no Dual-Role Power seen: the source list is
+    // settled empty, Get_Source_Cap never goes out.
+    UcsiPpm* ppm = mock_src_contract_query_parked();
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, 0x10u /* Not_Supported */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_partner_src_known);
+    mock_txns_reset();
+    g_mock_time_ms += 50;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x07u /* Get_Source_Cap */) == 0u);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_partner_caps_accept_is_a_protocol_error(void) {
+    // An Accept is no answer to a Get_Sink_Cap: a Protocol Error, a
+    // Soft_Reset in a contract (PD R3.2 Table 7.1), not a wait for the timer.
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    mock_txns_reset();
+
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x0Du /* Soft_Reset */) == 1u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_hard_reset_empties_the_partner_lists(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ppm->pe_partner_snk_pdo_count == 1u);
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->pe_partner_snk_pdo_count == 0u);
+
+    // Back in a contract, before the new query is answered: empty, not old.
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    uint8_t resp[4];
+    const uint32_t cci = send_get_pdos_partner_role(ppm, false, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -12019,6 +12082,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_source_caps_over_our_get_sink_cap_are_evaluated),
     TEST_ENTRY(test_pe_partner_caps_asked_again_after_a_hard_reset),
     TEST_ENTRY(test_pe_opm_ams_goes_before_our_query),
+    TEST_ENTRY(test_pe_src_refused_sink_caps_ask_no_source_caps),
+    TEST_ENTRY(test_pe_partner_caps_accept_is_a_protocol_error),
+    TEST_ENTRY(test_pe_hard_reset_empties_the_partner_lists),
     TEST_ENTRY(test_pe_get_source_cap_answered_while_sink),
     TEST_ENTRY(test_pe_snk_ready_recv_source_caps_renegotiates),
     TEST_ENTRY(test_get_contract_reports_none_when_no_contract),

@@ -27,9 +27,10 @@ typedef enum {
     UcsiPpmPePendingHardResetSent, // Hard Reset triggered, waiting for HARDSENT
     UcsiPpmPeWaitForSoftResetAccept, // Soft_Reset sent, armed SenderResponseTimer
     UcsiPpmPeWaitForDrSwapResponse, // DR_Swap sent, armed SenderResponseTimer
-    // The partner's capabilities asked for inside a contract (PD R3.2 §9.2:
-    // PE_SRC_Get_Sink_Cap, PE_DR_SNK_Get_Sink_Cap, PE_DR_SRC_Get_Source_Cap),
-    // armed SenderResponseTimer; every outcome returns to *Ready.
+    // The partner's capabilities asked for inside a contract (PD R3.2
+    // §9.2.3.12 PE_SRC_Get_Sink_Cap, §9.2.20.9.1 PE_DR_SNK_Get_Sink_Cap,
+    // §9.2.20.7.1 PE_DR_SRC_Get_Source_Cap), armed SenderResponseTimer; the
+    // answer, a refusal and the timeout return to *Ready.
     UcsiPpmPeWaitForPartnerSinkCaps, // Get_Sink_Cap sent
     UcsiPpmPeWaitForPartnerSourceCaps, // Get_Source_Cap sent, as a source
     // PR_Swap initiator path, sink→source direction (PD R3.0 §8.3.3.7).

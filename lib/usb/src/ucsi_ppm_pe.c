@@ -77,7 +77,7 @@
 #define PDO_FIXED_VOLTAGE_UNIT_MV 50u
 #define PDO_FIXED_CURRENT_MASK    0x3FFu
 #define PDO_FIXED_CURRENT_UNIT_MA 10u
-// Sink Fixed Supply PDO (PD R3.2 Table 6.17): the partner can source too.
+// Fixed 5V Sink PDO (PD R3.2 Table 6.9): the partner can source too.
 #define PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT (1u << 29)
 
 // --- Request RDO layout (PD R3.0 §6.4.2 Fixed/Variable RDO) ----------------
@@ -1106,6 +1106,29 @@ static void pe_store_partner_pdos(uint32_t* dst, uint8_t* dst_count, const UcsiP
     *dst_count = count;
 }
 
+// The partner's sink list is settled, filled or empty: as a source the
+// Source_Capabilities are asked for only from a partner whose first sink PDO
+// says Dual-Role Power (PD R3.2 §7.17); any other outcome leaves the source
+// list empty with nothing more asked.
+static void pe_partner_sink_list_settled(UcsiPpm* ppm) {
+    if(!ppm->tc_role_is_src || ppm->pe_partner_src_known) {
+        return;
+    }
+    const bool drp = ppm->pe_partner_snk_pdo_count > 0u && (ppm->pe_partner_snk_pdos[0] & PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT) != 0u;
+    if(!drp) {
+        ppm->pe_partner_src_known = true;
+        ppm->pe_partner_src_pdo_count = 0u;
+    }
+}
+
+// A query ends with its list as it is; the engine is back in Ready.
+static void pe_partner_query_done(UcsiPpm* ppm) {
+    if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps) {
+        pe_partner_sink_list_settled(ppm);
+    }
+    pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+}
+
 static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     const uint8_t type = (uint8_t)(msg->header & PD_HDR_MSG_TYPE_MASK);
 
@@ -1115,12 +1138,7 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps && type == PD_MSG_TYPE_SINK_CAPS_DATA) {
         pe_store_partner_pdos(ppm->pe_partner_snk_pdos, &ppm->pe_partner_snk_pdo_count, msg);
         UCSI_LOG_I(ppm, "partner sink caps: %u pdos", (unsigned)ppm->pe_partner_snk_pdo_count);
-        // Only a partner that can source has Source_Capabilities to ask for.
-        if(ppm->tc_role_is_src && ppm->pe_partner_snk_pdo_count > 0u && (ppm->pe_partner_snk_pdos[0] & PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT) == 0u) {
-            ppm->pe_partner_src_known = true;
-            ppm->pe_partner_src_pdo_count = 0u;
-        }
-        pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+        pe_partner_query_done(ppm);
         return;
     }
     if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps && type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
@@ -1158,6 +1176,7 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         if(our_snk_query_in_flight) {
             UCSI_LOG_I(ppm, "source re-advertised during our Get_Sink_Cap, asked again after the new contract");
             ppm->pe_partner_snk_known = false;
+            ppm->pe_partner_snk_pdo_count = 0u;
         }
         if(our_snk_swap_in_flight) {
             const bool dr_swap = ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse;
@@ -1271,6 +1290,7 @@ static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
         if(next == PD_MSG_TYPE_GET_SINK_CAP) {
             ppm->pe_partner_snk_known = true;
             ppm->pe_partner_snk_pdo_count = 0u;
+            pe_partner_sink_list_settled(ppm);
         } else if(next == PD_MSG_TYPE_GET_SOURCE_CAP) {
             ppm->pe_partner_src_known = true;
             ppm->pe_partner_src_pdo_count = 0u;
@@ -1578,12 +1598,15 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         break;
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
-        // A partner with no such list says so: Not_Supported from R3.0,
-        // Reject from R2.0 (PD R3.2 §6.3.7 Get_Source_Cap, §6.3.8 Get_Sink_Cap).
-        // The list stays empty, nothing is told to the OPM.
-        if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
+        // A partner with no such list says so: Not_Supported from an R3.0
+        // partner (PD R3.2 §6.3.16), Reject from an R2.0 one. The spec's
+        // states end only on the answer or the timer; a refusal is taken as
+        // the answer "none". The list stays empty, nothing is told to the
+        // OPM. An Accept or a Wait is no answer to a Get_*_Cap: a Protocol
+        // Error, handled before this (pe_unexpected_message).
+        if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
             UCSI_LOG_I(ppm, "partner has no %s caps", ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps ? "sink" : "source");
-            pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+            pe_partner_query_done(ppm);
         }
         break;
     case(int)UcsiPpmPePrSwapSnkSendSwap:
@@ -1617,6 +1640,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             // The partner's Source_Capabilities were ours to evaluate as a
             // sink; as a source they are asked for (docs/policy-engine.md §5).
             ppm->pe_partner_src_known = false;
+            ppm->pe_partner_src_pdo_count = 0u;
             // Drop the old sink contract first — we'll start fresh as source.
             // The Rp policy below reads "contract in place" off the negotiated
             // voltage, and with the sink contract still on record it would
@@ -1825,6 +1849,7 @@ static bool pe_message_place(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, boo
     const bool request = data && type == PD_MSG_TYPE_REQUEST_DATA;
     const bool ps_rdy = control && type == PD_MSG_TYPE_PS_RDY;
     const bool answer = control && (type == PD_MSG_TYPE_ACCEPT || type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED);
+    const bool refusal = control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_NOT_SUPPORTED);
     *started = ppm->pe_ams_started;
     *response = PeProtocolErrorSoftReset;
     switch(ppm->pe_state) {
@@ -1862,11 +1887,12 @@ static bool pe_message_place(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, boo
         *expected = answer;
         break;
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
-        // The source's repeated advertisement has a place here as a sink.
-        *expected = answer || (data && type == PD_MSG_TYPE_SINK_CAPS_DATA) || (caps && !ppm->tc_role_is_src);
+        // The answer or a refusal; the source's repeated advertisement has a
+        // place here as a sink. An Accept or a Wait has none.
+        *expected = refusal || (data && type == PD_MSG_TYPE_SINK_CAPS_DATA) || (caps && !ppm->tc_role_is_src);
         break;
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
-        *expected = answer || caps;
+        *expected = refusal || caps;
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
     case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
@@ -1915,11 +1941,9 @@ bool ucsi_ppm_pe_tx_answered_by(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) 
     case(int)UcsiPpmPeWaitForSoftResetAccept:
         return control && type == PD_MSG_TYPE_ACCEPT;
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
-        return (data && type == PD_MSG_TYPE_SINK_CAPS_DATA) ||
-               (control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED));
+        return (data && type == PD_MSG_TYPE_SINK_CAPS_DATA) || (control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_NOT_SUPPORTED));
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
-        return (data && type == PD_MSG_TYPE_SOURCE_CAPS_DATA) ||
-               (control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED));
+        return (data && type == PD_MSG_TYPE_SOURCE_CAPS_DATA) || (control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_NOT_SUPPORTED));
     default:
         return false;
     }
@@ -2096,7 +2120,9 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
         // The partner starts over too: its capabilities are asked for again
         // after the new contract (docs/policy-engine.md §5).
         ppm->pe_partner_snk_known = false;
+        ppm->pe_partner_snk_pdo_count = 0u;
         ppm->pe_partner_src_known = false;
+        ppm->pe_partner_src_pdo_count = 0u;
     }
     if(ppm->tc_role_is_src && hard_reset) {
         // PE_SRC_Transition_to_default (PD R3.2 §8.3.3.2.9): the supply cycle
@@ -2278,9 +2304,11 @@ static uint8_t pe_partner_query_next(const UcsiPpm* ppm) {
     return 0u;
 }
 
-// PE_SRC_Get_Sink_Cap, PE_DR_SNK_Get_Sink_Cap, PE_DR_SRC_Get_Source_Cap (PD
-// R3.2 §9.2): an AMS of ours from Ready, gated like the swaps. Each list is asked for once: the answer fills it, a refusal or
-// silence leaves it empty, and the OPM hears nothing of either.
+// PE_SRC_Get_Sink_Cap (PD R3.2 §9.2.3.12), PE_DR_SNK_Get_Sink_Cap
+// (§9.2.20.9.1), PE_DR_SRC_Get_Source_Cap (§9.2.20.7.1): an AMS of ours from
+// Ready, gated like the swaps. Each list is asked for once: the answer fills
+// it, a refusal or silence leaves it empty, and the OPM hears nothing of
+// either.
 static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
     const uint8_t type = pe_partner_query_next(ppm);
     if(type == 0u || !ppm->pe_explicit_contract) {
@@ -2760,10 +2788,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
         // No answer within SenderResponse: back to Ready, the list stays
-        // empty (PD R3.2 §9.2, the Get_*_Cap states), no reset.
+        // empty (PD R3.2 §9.2.3.12, §9.2.20.7.1, §9.2.20.9.1), no reset.
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) {
             UCSI_LOG_I(ppm, "partner's caps not answered");
-            pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+            pe_partner_query_done(ppm);
         }
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:

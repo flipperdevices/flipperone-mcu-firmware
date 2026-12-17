@@ -85,7 +85,7 @@ Nothing raises External Supply Change, Attention, Supported CAM Change, Battery 
 
 A command that needs a message sent (SET_UOR, SET_PDR, SET_POWER_LEVEL, and SET_PDOS when the new list changes the contract) does not wait for collision avoidance or for an AMS already in flight: the policy engine parks the first message of the AMS and the command completes at once. A sink's parked message goes out when the source's Rp shows SinkTxOk; a source with a PD R3.x partner parks every AMS of its own for tSinkTx (20 ms) after dropping its Rp to SinkTxNG, so for a source the parking is the rule, not the exception. Only one AMS of whatever kind is parked at a time; a newer one replaces it silently, the OPM having been told both completed.
 
-A parked message can be lost: the source never shows SinkTxOk within the give-up window (500 ms), a Soft_Reset or Hard Reset wipes the session, the partner detaches, or the preconditions checked when the command ran are gone by the time it can be sent (the partner renegotiated). The OPM was already told the command completed, so every loss stores CC Communication Error and raises the Error connector change.
+A parked message can be lost: the source never shows SinkTxOk within the give-up window (500 ms), a Soft_Reset or Hard Reset wipes the session, the partner detaches, or the preconditions checked when the command ran are gone by the time it can be sent (the partner renegotiated). The OPM was already told the command completed, so every loss stores CC Communication Error and raises the Error connector change; a capability query of the engine's own (policy-engine.md §5) is parked the same way and lost quietly.
 
 ## 6. Order of a typical Linux session
 
