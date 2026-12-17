@@ -64,22 +64,32 @@ struct Pd {
     // stack from its worker, where a trip to the I2C bus is not welcome.
     FuriEventLoopTimer* alt_power_timer;
     volatile bool alt_power_ok;
+
+    // The charger's input limits as the stack last decided them, applied by
+    // this service's thread. Written on the UsbPd worker, read here, under
+    // the critical section; one apply message is in the queue at a time, so
+    // a value that changes twice before the thread gets to it is applied
+    // once, at its latest, and never dropped.
+    uint16_t input_limit_ma;
+    bool input_limit_probe_allowed;
+    uint16_t input_voltage_limit_mv;
+    uint8_t input_limits_dirty; // PD_INPUT_LIMIT_* bits
+    bool input_limits_queued;
 };
 
 typedef enum {
     PdMessageTypeResetConfig,
-    PdMessageTypeSetInputLimit,
-    PdMessageTypeSetInputVoltageLimit,
+    PdMessageTypeApplyInputLimits,
 } PdMessageType;
 
 typedef struct {
     PdMessageType type;
     FuriApiLock lock;
     bool* result;
-    uint16_t input_limit_ma;
-    uint16_t input_voltage_limit_mv;
-    bool probe_allowed;
 } PdMessage;
+
+#define PD_INPUT_LIMIT_CURRENT (1u << 0)
+#define PD_INPUT_LIMIT_VOLTAGE (1u << 1)
 
 // --- UsbPd callbacks (UsbPd worker thread) ---------------------------------
 
@@ -139,8 +149,12 @@ static void pd_alt_power_refresh(void* context) {
         FURI_LOG_W(TAG, "alt power: soc read failed, assuming no battery");
     } else {
         Bq28z620StdCmdBatteryStatusRegBits status = {0};
-        fully_discharged = power_bq28z620_get_battery_status(instance->power, &status) && status.fully_discharged;
-        ok = soc >= PD_ALT_POWER_MIN_SOC_PERCENT && !fully_discharged;
+        if(!power_bq28z620_get_battery_status(instance->power, &status)) {
+            FURI_LOG_W(TAG, "alt power: battery status read failed, assuming no battery");
+        } else {
+            fully_discharged = status.fully_discharged;
+            ok = soc >= PD_ALT_POWER_MIN_SOC_PERCENT && !fully_discharged;
+        }
     }
 
     if(ok != instance->alt_power_ok) {
@@ -173,9 +187,10 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
 }
 
 // UsbPd worker thread, same as pd_vbus_source_set and with the same blocking
-// trip to the power service. Only ever called inside a source→sink PR_Swap,
-// between OTG going off and VBUS reaching vSafe0V, when the partner is
-// waiting on our PS_RDY and nothing on the bus needs servicing. The bq25792
+// trip to the power service. Only ever called between OTG going off and VBUS
+// reaching vSafe0V, in a source→sink PR_Swap, when the partner is waiting on
+// our PS_RDY, or in a Hard Reset as source, when the partner is reset and
+// nothing on the bus needs servicing. The bq25792
 // pull-down is 6 kΩ — ~0.8 mA at 5 V — so this helps a partner without a
 // bleed of its own but is no substitute for one on large bulk capacitance.
 static void pd_vbus_discharge_set(void* context, bool enable) {
@@ -194,6 +209,27 @@ static bool pd_power_supply_set(void* context, uint16_t voltage_mv, uint16_t cur
         return false;
     }
     return true;
+}
+
+// Asks the service thread to apply the input limits in the slots. One
+// message at a time: while one is queued the slots are read when it runs,
+// so a newer value only has to be in them. A queue full of reset requests,
+// which never happens in practice, leaves the slots dirty for the next
+// message of any kind to apply.
+static void pd_queue_apply_input_limits(Pd* instance) {
+    FURI_CRITICAL_ENTER();
+    const bool queue = !instance->input_limits_queued;
+    instance->input_limits_queued = true;
+    FURI_CRITICAL_EXIT();
+    if(!queue) return;
+
+    const PdMessage msg = {.type = PdMessageTypeApplyInputLimits};
+    if(furi_message_queue_put(instance->message_queue, &msg, 0) != FuriStatusOk) {
+        FURI_LOG_W(TAG, "input limits wait for the next message, queue full");
+        FURI_CRITICAL_ENTER();
+        instance->input_limits_queued = false;
+        FURI_CRITICAL_EXIT();
+    }
 }
 
 // Applies what the port allows us to draw to the charger's input limit.
@@ -221,16 +257,14 @@ static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPp
     // thread and then talks I2C on the same bus the FUSB302 is on, so calling
     // it from here stalls PD exactly when frames need servicing. Hand it to
     // our own thread instead and return immediately.
-    const PdMessage msg = {
-        .type = PdMessageTypeSetInputLimit,
-        // Never leave the charger above what the port grants;
-        // PD_SINK_MIN_INPUT_MA keeps it alive when nothing is granted at all.
-        .input_limit_ma = current_ma > 0u ? current_ma : PD_SINK_MIN_INPUT_MA,
-        .probe_allowed = probe_allowed,
-    };
-    if(furi_message_queue_put(instance->message_queue, &msg, 0) != FuriStatusOk) {
-        FURI_LOG_W(TAG, "input limit %u mA dropped, queue full", msg.input_limit_ma);
-    }
+    FURI_CRITICAL_ENTER();
+    // Never leave the charger above what the port grants;
+    // PD_SINK_MIN_INPUT_MA keeps it alive when nothing is granted at all.
+    instance->input_limit_ma = current_ma > 0u ? current_ma : PD_SINK_MIN_INPUT_MA;
+    instance->input_limit_probe_allowed = probe_allowed;
+    instance->input_limits_dirty |= PD_INPUT_LIMIT_CURRENT;
+    FURI_CRITICAL_EXIT();
+    pd_queue_apply_input_limits(instance);
 }
 
 // The host reads the UCSI register file straight out of the stack's image
@@ -304,13 +338,11 @@ static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
 
     // Same reasoning as the input current limit: we are on the UsbPd worker
     // thread and the power service call blocks on I2C.
-    const PdMessage msg = {
-        .type = PdMessageTypeSetInputVoltageLimit,
-        .input_voltage_limit_mv = (uint16_t)vindpm_mv,
-    };
-    if(furi_message_queue_put(instance->message_queue, &msg, 0) != FuriStatusOk) {
-        FURI_LOG_W(TAG, "vindpm %lu mV dropped, queue full", (unsigned long)vindpm_mv);
-    }
+    FURI_CRITICAL_ENTER();
+    instance->input_voltage_limit_mv = (uint16_t)vindpm_mv;
+    instance->input_limits_dirty |= PD_INPUT_LIMIT_VOLTAGE;
+    FURI_CRITICAL_EXIT();
+    pd_queue_apply_input_limits(instance);
 }
 
 static void pd_usb_pd_event(const void* message, void* context) {
@@ -346,6 +378,45 @@ static bool pd_handle_reset_config(Pd* instance) {
     return true;
 }
 
+// Service thread. Takes the dirty slots and applies them to the charger.
+static void pd_apply_input_limits(Pd* instance) {
+    FURI_CRITICAL_ENTER();
+    const uint8_t dirty = instance->input_limits_dirty;
+    const uint16_t limit_ma = instance->input_limit_ma;
+    const bool probe_allowed = instance->input_limit_probe_allowed;
+    const uint16_t vindpm_mv = instance->input_voltage_limit_mv;
+    instance->input_limits_dirty = 0u;
+    instance->input_limits_queued = false;
+    FURI_CRITICAL_EXIT();
+
+    if(dirty & PD_INPUT_LIMIT_CURRENT) {
+        // Order matters on the way up: stop the optimizer before raising the
+        // ceiling, so it cannot be mid-probe with the new number.
+        if(!probe_allowed && !power_bq2579x_ico_enable(instance->power, false)) {
+            FURI_LOG_W(TAG, "ico disable failed");
+        }
+        if(!power_bq2579x_set_input_current_limit_ma(instance->power, limit_ma)) {
+            FURI_LOG_W(TAG, "input limit %u mA failed", limit_ma);
+        }
+        if(probe_allowed && !power_bq2579x_ico_enable(instance->power, true)) {
+            FURI_LOG_W(TAG, "ico enable failed");
+        }
+        // No read-back here on purpose. Verifying what the charger ended up
+        // with costs two more I2C transactions on the bus the FUSB302 shares,
+        // issued from a blocking cross-thread call, and this path runs on every
+        // contract change. That delay lands squarely inside PD negotiation: the
+        // partner's request goes unserviced, its SenderResponseTimer expires and
+        // it Soft_Resets, which drops the contract and brings us straight back
+        // here. Diagnostics do not belong on a bus the protocol depends on.
+    }
+    if(dirty & PD_INPUT_LIMIT_VOLTAGE) {
+        if(!power_bq2579x_set_input_voltage_limit_mv(instance->power, vindpm_mv)) {
+            FURI_LOG_W(TAG, "vindpm %u mV failed", vindpm_mv);
+        }
+        // Same reasoning as above: no verification read on the shared bus.
+    }
+}
+
 static void pd_message_queue_callback(FuriEventLoopObject* object, void* context) {
     Pd* instance = context;
     furi_assert(object == instance->message_queue);
@@ -358,33 +429,8 @@ static void pd_message_queue_callback(FuriEventLoopObject* object, void* context
     case PdMessageTypeResetConfig:
         result = pd_handle_reset_config(instance);
         break;
-    case PdMessageTypeSetInputLimit:
-        // Order matters on the way up: stop the optimizer before raising the
-        // ceiling, so it cannot be mid-probe with the new number.
-        if(!msg.probe_allowed && !power_bq2579x_ico_enable(instance->power, false)) {
-            FURI_LOG_W(TAG, "ico disable failed");
-        }
-        result = power_bq2579x_set_input_current_limit_ma(instance->power, msg.input_limit_ma);
-        if(!result) {
-            FURI_LOG_W(TAG, "input limit %u mA failed", msg.input_limit_ma);
-        }
-        if(msg.probe_allowed && !power_bq2579x_ico_enable(instance->power, true)) {
-            FURI_LOG_W(TAG, "ico enable failed");
-        }
-        // No read-back here on purpose. Verifying what the charger ended up
-        // with costs two more I2C transactions on the bus the FUSB302 shares,
-        // issued from a blocking cross-thread call, and this path runs on every
-        // contract change. That delay lands squarely inside PD negotiation: the
-        // partner's request goes unserviced, its SenderResponseTimer expires and
-        // it Soft_Resets, which drops the contract and brings us straight back
-        // here. Diagnostics do not belong on a bus the protocol depends on.
-        break;
-    case PdMessageTypeSetInputVoltageLimit:
-        result = power_bq2579x_set_input_voltage_limit_mv(instance->power, msg.input_voltage_limit_mv);
-        if(!result) {
-            FURI_LOG_W(TAG, "vindpm %u mV failed", msg.input_voltage_limit_mv);
-        }
-        // Same reasoning as above: no verification read on the shared bus.
+    case PdMessageTypeApplyInputLimits:
+        result = true;
         break;
     default:
         furi_crash("Invalid message type");
@@ -397,6 +443,10 @@ static void pd_message_queue_callback(FuriEventLoopObject* object, void* context
     if(msg.lock) {
         api_lock_unlock(msg.lock);
     }
+
+    // After every message, not only the one that asked: the slots hold the
+    // latest values whichever message got here first.
+    pd_apply_input_limits(instance);
 }
 
 static void pd_send_message(Pd* instance, const PdMessage* message) {
@@ -484,6 +534,8 @@ static Pd* pd_alloc(void) {
     // the flag unset; from then on the timer keeps it current.
     instance->alt_power_ok = false;
     pd_alt_power_refresh(instance);
+    instance->input_limits_dirty = 0u;
+    instance->input_limits_queued = false;
     instance->alt_power_timer = furi_event_loop_timer_alloc(instance->event_loop, pd_alt_power_refresh, FuriEventLoopTimerTypePeriodic, instance);
     furi_event_loop_timer_start(instance->alt_power_timer, PD_ALT_POWER_REFRESH_MS);
 

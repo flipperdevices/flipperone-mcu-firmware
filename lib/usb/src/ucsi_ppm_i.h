@@ -190,10 +190,10 @@ struct UcsiPpm {
     // failed command before it reads the error.
     uint16_t error_info;
 
-    // Flags set by the notify_* entry points, consumed in tick. Both sides
-    // do a plain read-modify-write, so a flag raised from an interrupt
-    // between the tick's load and store would be lost (docs/known-issues.md);
-    // today both notifications are called from the worker thread itself.
+    // Flags set by the notify_* entry points, from any context, and consumed
+    // in the tick; both sides use an atomic read-modify-write, so a flag
+    // raised from an interrupt while the tick takes its own is kept
+    // (docs/integration.md §2).
     volatile uint32_t pending_flags;
 
     // L4 PHY (ucsi_ppm_phy.c).

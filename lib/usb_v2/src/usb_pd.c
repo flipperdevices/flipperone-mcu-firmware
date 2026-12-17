@@ -541,14 +541,15 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
 
 /* UCSI doorbell: the OPM has finished writing CONTROL. Push the staged image
  * into the core — MESSAGE_OUT first so command parameters are in place when
- * the CONTROL write triggers dispatch. */
+ * the CONTROL write triggers dispatch. The copy is taken under the image
+ * lock, the one the writer holds (docs/integration.md §5). */
 static void usb_pd_worker_ucsi_control(UsbPd* instance) {
     uint8_t control[USB_PD_UCSI_SIZE_CONTROL];
 
-    FURI_CRITICAL_ENTER();
+    const UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
     memcpy(control, &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_CONTROL], sizeof(control));
     memcpy(instance->ucsi_staging, &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_MESSAGE_OUT], USB_PD_UCSI_SIZE_MESSAGE_OUT);
-    FURI_CRITICAL_EXIT();
+    usb_pd_ucsi_unlock(instance, lock);
 
     UcsiPpmStatus status = ucsi_ppm_register_write(instance->ppm, USB_PD_UCSI_OFFSET_MESSAGE_OUT, USB_PD_UCSI_SIZE_MESSAGE_OUT, instance->ucsi_staging);
     if(status != UcsiPpmStatusOk) {

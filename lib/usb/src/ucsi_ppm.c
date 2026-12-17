@@ -263,9 +263,12 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // edge-triggered caller goes deaf until its next fallback poll — long
     // enough for a chatty partner's Soft_Reset to time out and escalate to
     // Hard Reset. So keep pumping while the pin says there is more.
-    uint32_t flags = ppm->pending_flags;
+    //
+    // Taken with an atomic read-modify-write: the notifications may run from
+    // an interrupt, between this load and the store that would otherwise
+    // follow it (docs/integration.md §2).
+    uint32_t flags = __atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
     if(flags & UCSI_PPM_PENDING_PHY_IRQ) {
-        ppm->pending_flags = flags & ~UCSI_PPM_PENDING_PHY_IRQ;
         bool drained = false;
         for(uint32_t i = 0u; i < UCSI_PPM_PHY_IRQ_DRAIN_LIMIT && !drained; i++) {
             (void)ucsi_ppm_phy_pump(ppm, phy_event_sink_to_l3, ppm);
@@ -283,10 +286,9 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
         if(!drained) UCSI_LOG_W(ppm, "int still asserted after %u pumps", (unsigned)UCSI_PPM_PHY_IRQ_DRAIN_LIMIT);
     }
     // Power-supply settled signal from caller — drives PE source-side
-    // PS_RDY emission. Re-read pending_flags in case pump cleared/set it.
-    flags = ppm->pending_flags;
+    // PS_RDY emission.
+    flags = __atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_POWER_SUPPLY_RDY, __ATOMIC_SEQ_CST);
     if(flags & UCSI_PPM_PENDING_POWER_SUPPLY_RDY) {
-        ppm->pending_flags = flags & ~UCSI_PPM_PENDING_POWER_SUPPLY_RDY;
         ucsi_ppm_pe_on_power_supply_ready(ppm);
     }
 
@@ -326,15 +328,16 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
 UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
-    // ISR-safe: single-writer-from-ISR, single-reader-from-tick (docs/integration.md §2).
-    ppm->pending_flags |= UCSI_PPM_PENDING_PHY_IRQ;
+    // Safe from any context, the tick's own read-modify-write included
+    // (docs/integration.md §2).
+    (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
     return UcsiPpmStatusOk;
 }
 
 UcsiPpmStatus ucsi_ppm_notify_power_supply_ready(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
-    ppm->pending_flags |= UCSI_PPM_PENDING_POWER_SUPPLY_RDY;
+    (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_POWER_SUPPLY_RDY, __ATOMIC_SEQ_CST);
     return UcsiPpmStatusOk;
 }
 
