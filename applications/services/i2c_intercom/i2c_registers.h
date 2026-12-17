@@ -81,9 +81,13 @@ typedef bool (*I2CRegionWriteFn)(void* context, uint16_t offset, const uint8_t* 
  * Regions are matched before regular registers, so a region may not overlap
  * another region or an existing register; both are checked here.
  *
- * Reads are served by the I2C ISR straight from read_buffer, so it must be in
- * RAM (checked here). The owner updates it under with_i2c_register so that
- * the host never reads a half-updated buffer.
+ * Reads are served by the I2C ISR from read_buffer, so it must be in RAM
+ * (checked here). The owner updates it under with_i2c_register so that the
+ * host never reads a half-updated buffer; the ISR copies the region at the
+ * first byte of a read transaction and serves the rest of it from the copy,
+ * so a multi-byte field read in one transaction is one value even when the
+ * owner refreshes the buffer between its bytes. The copy's buffer is sized
+ * here to the longest readable region, before the slave starts.
  *
  * @param base Region start address, must be even.
  * @param length Region size in bytes.
