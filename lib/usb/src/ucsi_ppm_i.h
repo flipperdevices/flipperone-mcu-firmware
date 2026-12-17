@@ -210,15 +210,15 @@ struct UcsiPpm {
     //                           — the toggle finished but its result could
     //                             not be read; TC reads it again from the
     //                             tick (docs/protocol.md §2).
-    //   phy_tx_staged / phy_tx_staged_msg_id
-    //                           — a GoodCRC sits in the TX FIFO, to go out on
-    //                             TX_START alone. Anything else written to the
-    //                             FIFO flushes it first.
+    //   phy_tx_staged / phy_tx_staged_header
+    //                           — a GoodCRC with this header sits in the TX
+    //                             FIFO, to go out on TX_START alone. Anything
+    //                             else written to the FIFO flushes it first.
     uint8_t phy_control0;
     bool phy_rx_nonempty_hint;
     bool phy_toggle_result_pending;
     bool phy_tx_staged;
-    uint8_t phy_tx_staged_msg_id;
+    uint16_t phy_tx_staged_header;
 
     // L3 Type-C state machine (ucsi_ppm_tc.c). Defined inline to avoid an
     // extra forward declaration / pointer chase.

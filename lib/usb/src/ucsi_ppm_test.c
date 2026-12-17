@@ -6774,7 +6774,7 @@ static bool test_prl_goodcrc_staged_while_idle(void) {
     simulate_tx_success(ppm); // the Request we sent is acknowledged
 
     TEST_ASSERT(ppm->phy_tx_staged);
-    TEST_ASSERT(ppm->phy_tx_staged_msg_id == 4u);
+    TEST_ASSERT(((ppm->phy_tx_staged_header >> 9) & 0x07u) == 4u);
     const int idx = find_last_staged_goodcrc();
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_msg_id(idx) == 4u);
@@ -6797,7 +6797,7 @@ static bool test_prl_staged_goodcrc_fires_on_tx_start(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_tx_success(ppm);
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->phy_tx_staged && ppm->phy_tx_staged_msg_id == 4u);
+    TEST_ASSERT(ppm->phy_tx_staged && ((ppm->phy_tx_staged_header >> 9) & 0x07u) == 4u);
     mock_txns_reset();
 
     simulate_pd_message(ppm, 0x11u /* Get_Source_Cap_Extended, id 4 */, NULL, 0);
@@ -6833,7 +6833,7 @@ static bool test_prl_staged_goodcrc_id_mismatch_sends_in_full(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_tx_success(ppm);
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->phy_tx_staged && ppm->phy_tx_staged_msg_id == 4u);
+    TEST_ASSERT(ppm->phy_tx_staged && ((ppm->phy_tx_staged_header >> 9) & 0x07u) == 4u);
     mock_txns_reset();
 
     g_test_partner_msg_id = 6;
@@ -6877,6 +6877,29 @@ static bool test_prl_staged_goodcrc_flushed_before_a_send(void) {
     const int staged = find_last_staged_goodcrc();
     TEST_ASSERT(staged >= 0);
     TEST_ASSERT(fifo_burst_msg_id(staged) == 5u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our Soft_Reset resets the layer but not the chip: a software GoodCRC the
+// chip is still clocking out is waited for, as for any frame.
+static bool test_prl_soft_reset_waits_for_the_goodcrc_on_the_wire(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    simulate_pd_message(ppm, 0x11u /* Get_Source_Cap_Extended */, NULL, 0);
+    TEST_ASSERT(goodcrc_went_out());
+    TEST_ASSERT(ppm->prl_tx_goodcrc_recent);
+    mock_txns_reset();
+
+    simulate_tx_retry_fail(ppm); // from SnkReady: a Soft_Reset
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x0Du /* Soft_Reset */) < 0);
+
+    let_goodcrc_clear(ppm);
+    const int idx = find_fifo_burst_by_msg_type(0x0Du);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_msg_id(idx) == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -7304,6 +7327,39 @@ static bool test_phy_hard_reset_in_the_burst_leaves_no_rx_hint(void) {
         const MockI2cTxn* t = &g_mock_txns[i];
         TEST_ASSERT(!(t->is_write && t->len == 1u && t->data[0] == Fusb302RegFifos));
     }
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Hard Reset in the burst ends the session the other bits belong to: no
+// verdict and no collision come out with it. Without one, the verdict comes
+// before the collision: one frame is in flight at a time, so the collision
+// is a GoodCRC's once the verdict is taken.
+static bool test_phy_hard_reset_burst_delivers_no_verdict(void) {
+    UcsiPpm* ppm = mock_make_ppm();
+    ucsi_ppm_phy_init(ppm);
+    mock_i2c_reset();
+
+    const Fusb302InterruptRegBits intr = {.i_collision = 1};
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    const Fusb302InterruptARegBits inta = {.i_hard_rst = 1, .i_tx_sent = 1, .i_retry_fail = 1};
+    g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
+    g_mock_regs[Fusb302RegInterruptB] = 0u;
+    Collected c = {0};
+    TEST_ASSERT(ucsi_ppm_phy_pump(ppm, collect_event, &c) == UcsiPpmStatusOk);
+    TEST_ASSERT(c.count == 1u);
+    TEST_ASSERT(c.events[0].kind == UcsiPpmPhyEventHardResetRx);
+
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    const Fusb302InterruptARegBits sent = {.i_tx_sent = 1};
+    g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&sent;
+    g_mock_regs[Fusb302RegInterruptB] = 0u;
+    Collected d = {0};
+    TEST_ASSERT(ucsi_ppm_phy_pump(ppm, collect_event, &d) == UcsiPpmStatusOk);
+    TEST_ASSERT(d.count == 2u);
+    TEST_ASSERT(d.events[0].kind == UcsiPpmPhyEventTxSuccess);
+    TEST_ASSERT(d.events[1].kind == UcsiPpmPhyEventCollision);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8687,6 +8743,39 @@ static bool test_pe_pr_swap_received_as_source_rejected_by_policy(void) {
     return true;
 }
 
+// The power role flips at Assert Rd with nothing sent or received: the
+// GoodCRC staged as a source would acknowledge as one, so the next idle send
+// point stages it again with the sink's role bits.
+static bool test_prl_staged_goodcrc_restaged_after_a_role_change(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    mock_src_initiate_pr_swap(ppm);
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    TEST_ASSERT(ppm->phy_tx_staged);
+    TEST_ASSERT((ppm->phy_tx_staged_header & (1u << 8)) != 0u); // Power Role = Source
+    const uint8_t id = (uint8_t)((ppm->phy_tx_staged_header >> 9) & 0x07u);
+
+    mock_set_vbus_above_safe0v(false);
+    g_mock_time_ms += 10;
+    mock_txns_reset();
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd);
+    TEST_ASSERT(!ppm->tc_role_is_src);
+    ucsi_ppm_tick(ppm);
+
+    const int staged = find_last_staged_goodcrc();
+    TEST_ASSERT(staged >= 0);
+    const MockI2cTxn* t = &g_mock_txns[staged];
+    const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
+    TEST_ASSERT((hdr & (1u << 8)) == 0u); // Power Role = Sink
+    TEST_ASSERT(((hdr >> 9) & 0x07u) == id); // the same MessageID
+    TEST_ASSERT(ppm->phy_tx_staged && (ppm->phy_tx_staged_header & (1u << 8)) == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_pr_swap_src_vbus_never_drains_hard_resets(void) {
     // VBUS held up past tSafe0V: the supply goes back on so the Hard Reset
     // restarts us as the source we still are.
@@ -9490,6 +9579,80 @@ static bool test_prl_collision_retry_dropped_by_soft_reset_rx(void) {
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x02u /* Request */) == 0u);
     TEST_ASSERT(!ppm->prl_tx_retry_pending);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// I_TXSENT and I_COLLISION in one burst: the verdict is for the Request, the
+// collision for a GoodCRC. The Request is neither parked nor sent again.
+static bool test_prl_verdict_before_collision_in_one_burst(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
+    TEST_ASSERT(ppm->prl_tx_inflight_valid); // the Request
+    mock_txns_reset();
+
+    uint8_t stream[64];
+    const size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, make_partner_header_rev(0x05u /* Ping */, 0, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0), NULL, 0);
+    g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
+    mock_fifo_load(stream, n);
+    const Fusb302InterruptRegBits intr = {.i_collision = 1};
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    const Fusb302InterruptARegBits inta = {.i_tx_sent = 1};
+    g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
+    const Fusb302InterruptBRegBits intb = {.i_gcrc_sent = 1};
+    g_mock_regs[Fusb302RegInterruptB] = *(const uint8_t*)&intb;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+
+    TEST_ASSERT(!ppm->prl_tx_inflight_valid);
+    TEST_ASSERT(!ppm->prl_tx_retry_pending);
+    TEST_ASSERT(ppm->prl_tx_collisions == 0u);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x02u /* Request */) == 0u);
+    // What the chip kept of the collided GoodCRC was flushed.
+    TEST_ASSERT(mock_any_write_with_bits(Fusb302RegControl0, 1u << 6 /* TX_FLUSH */));
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The collision count belongs to the frame: a retry the drain presumes sent
+// takes its count with it, so the next frame starts at zero.
+static bool test_prl_collision_count_leaves_with_the_presumed_sent_frame(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
+    g_mock_time_ms += 5;
+    simulate_collision_with_message(ppm, 0x05u /* Ping */, NULL, 0);
+    TEST_ASSERT(ppm->prl_tx_inflight_valid); // the retry, on the wire
+    TEST_ASSERT(!ppm->prl_tx_retry_pending);
+    TEST_ASSERT(ppm->prl_tx_collisions == 1u);
+
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0); // the retry got through
+    TEST_ASSERT(!ppm->prl_tx_inflight_valid);
+    TEST_ASSERT(ppm->prl_tx_collisions == 0u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same for a retry whose verdict never comes.
+static bool test_prl_collision_count_leaves_with_the_overdue_frame(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
+    g_mock_time_ms += 5;
+    simulate_collision_with_message(ppm, 0x05u /* Ping */, NULL, 0);
+    TEST_ASSERT(ppm->prl_tx_inflight_valid);
+    TEST_ASSERT(ppm->prl_tx_collisions == 1u);
+
+    g_mock_time_ms += 15; // PRL_TX_VERDICT_MAX_MS
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->prl_tx_inflight_valid);
+    TEST_ASSERT(ppm->prl_tx_collisions == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -10331,6 +10494,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_staged_goodcrc_fires_on_tx_start),
     TEST_ENTRY(test_prl_staged_goodcrc_id_mismatch_sends_in_full),
     TEST_ENTRY(test_prl_staged_goodcrc_flushed_before_a_send),
+    TEST_ENTRY(test_prl_soft_reset_waits_for_the_goodcrc_on_the_wire),
     TEST_ENTRY(test_phy_pump_reads_the_status_block_in_one_burst),
     TEST_ENTRY(test_phy_control0_int_mask_stays_clear_after_attach),
     TEST_ENTRY(test_prl_flush_defers_to_the_pump_while_int_n_is_low),
@@ -10349,6 +10513,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_spec_rev_restored_on_detach),
     TEST_ENTRY(test_prl_spec_rev_restored_by_ppm_reset),
     TEST_ENTRY(test_phy_hard_reset_in_the_burst_leaves_no_rx_hint),
+    TEST_ENTRY(test_phy_hard_reset_burst_delivers_no_verdict),
     TEST_ENTRY(test_pe_structured_vdm_gets_nak),
     TEST_ENTRY(test_pe_structured_vdm_response_draws_no_reply),
     TEST_ENTRY(test_pe_get_sink_cap_answered_with_sink_caps),
@@ -10387,6 +10552,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_received_as_sink_rejected_without_alt_power),
     TEST_ENTRY(test_pe_pr_swap_received_rejected_by_policy),
     TEST_ENTRY(test_pe_pr_swap_full_src_to_snk_flow),
+    TEST_ENTRY(test_prl_staged_goodcrc_restaged_after_a_role_change),
     TEST_ENTRY(test_pe_pr_swap_src_reject_keeps_source),
     TEST_ENTRY(test_pe_pr_swap_received_as_source_accepted),
     TEST_ENTRY(test_pe_pr_swap_received_as_source_rejected_by_policy),
@@ -10434,6 +10600,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_collision_answer_goes_first_then_retry),
     TEST_ENTRY(test_prl_collision_limit_escalates_like_retry_fail),
     TEST_ENTRY(test_prl_collision_retry_dropped_by_soft_reset_rx),
+    TEST_ENTRY(test_prl_verdict_before_collision_in_one_burst),
+    TEST_ENTRY(test_prl_collision_count_leaves_with_the_presumed_sent_frame),
+    TEST_ENTRY(test_prl_collision_count_leaves_with_the_overdue_frame),
     TEST_ENTRY(test_pe_sink_tx_ng_dropped_ams_reports_error_to_opm),
     TEST_ENTRY(test_reset_tears_the_session_down_like_a_detach),
     TEST_ENTRY(test_pe_opm_swap_refused_is_an_error),

@@ -577,7 +577,7 @@ UcsiPpmStatus ucsi_ppm_phy_stage_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* ac
         return s;
     }
     ppm->phy_tx_staged = true;
-    ppm->phy_tx_staged_msg_id = (uint8_t)((ack->header >> 9) & 0x07u);
+    ppm->phy_tx_staged_header = ack->header;
     return UcsiPpmStatusOk;
 }
 
@@ -864,9 +864,6 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
         };
         sink(sink_ctx, &ev);
     }
-    if(intr & (1u << 1)) { // I_COLLISION
-        emit(sink, sink_ctx, UcsiPpmPhyEventCollision);
-    }
     if(intr & (1u << 5)) { // I_COMP_CHNG
         UcsiPpmPhyEvent ev = {
             .kind = UcsiPpmPhyEventCompChanged,
@@ -882,11 +879,21 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
         sink(sink_ctx, &ev);
     }
 
-    // INTERRUPTA bits (Fusb302InterruptARegBits).
+    // INTERRUPTA bits (Fusb302InterruptARegBits). A Hard Reset, received or
+    // sent, ends the session the rest of the burst belongs to: the verdict on
+    // a frame from before it and a collision are not delivered
+    // (docs/protocol.md §3, §7).
+    const bool hard_reset = (inta & ((1u << 0) | (1u << 3))) != 0u;
     if(inta & (1u << 0)) emit(sink, sink_ctx, UcsiPpmPhyEventHardResetRx); // I_HARDRST
-    if(inta & (1u << 2)) emit(sink, sink_ctx, UcsiPpmPhyEventTxSuccess); // I_TXSENT
     if(inta & (1u << 3)) emit(sink, sink_ctx, UcsiPpmPhyEventHardResetSent); // I_HARDSENT
-    if(inta & (1u << 4)) emit(sink, sink_ctx, UcsiPpmPhyEventTxRetryFail); // I_RETRYFAIL
+    if(!hard_reset) {
+        // The verdict before the collision: one frame is in flight at a time,
+        // so the two are for different frames, and with the verdict taken the
+        // collision is a GoodCRC's (docs/protocol.md §6).
+        if(inta & (1u << 2)) emit(sink, sink_ctx, UcsiPpmPhyEventTxSuccess); // I_TXSENT
+        if(inta & (1u << 4)) emit(sink, sink_ctx, UcsiPpmPhyEventTxRetryFail); // I_RETRYFAIL
+        if(intr & (1u << 1)) emit(sink, sink_ctx, UcsiPpmPhyEventCollision); // I_COLLISION
+    }
     if(inta & (1u << 6)) { // I_TOGDONE
         // Without the result there is no event to deliver: a made-up TOGSS
         // of 0 would read as "toggle still running" and TC would wait for

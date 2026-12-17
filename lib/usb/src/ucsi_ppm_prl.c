@@ -75,11 +75,12 @@ uint8_t ucsi_ppm_prl_retry_count(const UcsiPpm* ppm) {
     return ppm->prl_our_spec_rev >= UCSI_PPM_SPEC_REV_3_0 ? 2u : 3u;
 }
 
-// Soft_Reset and Hard Reset both land here. Neither renegotiates the PD
-// revision: they resynchronise MessageID counters with the same partner, and
-// that partner is no newer than it was. Only a new attach may raise us back to
-// R3.0 — see ucsi_ppm_prl_reset_spec_rev, called from the detach path.
-UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
+// Soft_Reset and Hard Reset both land here, the Hard Reset through
+// ucsi_ppm_prl_reset. Neither renegotiates the PD revision: they resynchronise
+// MessageID counters with the same partner, and that partner is no newer than
+// it was. Only a new attach may raise us back to R3.0 — see
+// ucsi_ppm_prl_reset_spec_rev, called from the detach path.
+UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm) {
     ppm->prl_next_tx_msg_id = 0u;
     ppm->prl_last_rx_msg_id = 0u;
     ppm->prl_last_rx_valid = false;
@@ -92,8 +93,16 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
     ppm->prl_tx_retry_pending = false;
     ppm->prl_tx_refused = false;
     ppm->prl_tx_collisions = 0u;
-    ppm->prl_tx_goodcrc_recent = false;
     ppm->prl_messages_delivered = 0u;
+    return UcsiPpmStatusOk;
+}
+
+UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
+    (void)ucsi_ppm_prl_soft_reset(ppm);
+    // The reset that brought us here emptied the chip's FIFOs as well, so no
+    // acknowledgement of ours is on the wire. After a Soft_Reset of ours it
+    // may be: the chip is untouched, and that frame waits for it.
+    ppm->prl_tx_goodcrc_recent = false;
     return UcsiPpmStatusOk;
 }
 
@@ -181,6 +190,9 @@ static bool prl_frame_in_flight(UcsiPpm* ppm) {
         (unsigned)((ppm->prl_tx_inflight_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u),
         (unsigned)PRL_TX_VERDICT_MAX_MS);
     ppm->prl_tx_inflight_valid = false;
+    // Sent, as far as anyone will tell: its collision count goes with it,
+    // unless a retry parked behind it still owns the count.
+    if(!ppm->prl_tx_retry_pending) ppm->prl_tx_collisions = 0u;
     return false;
 }
 
@@ -474,13 +486,15 @@ static void prl_on_rx_head(void* ctx, const UcsiPpmPhyPdMsg* rx) {
     }
     const uint8_t msg_id = (uint8_t)((rx->header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u);
 
+    // The staged frame serves only if it is the one we would build now: the
+    // MessageID, and the role bits, which a swap may have changed since.
+    const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
     UcsiPpmStatus s;
     bool staged = false;
-    if(ppm->phy_tx_staged && ppm->phy_tx_staged_msg_id == msg_id) {
+    if(ppm->phy_tx_staged && ppm->phy_tx_staged_header == ack.header) {
         staged = true;
         s = ucsi_ppm_phy_tx_start(ppm);
     } else {
-        const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
         s = ucsi_ppm_phy_send_message(ppm, &ack);
     }
     // Logged after the frame is on its way, never before.
@@ -514,10 +528,12 @@ static void prl_stage_goodcrc(UcsiPpm* ppm) {
         return;
     }
     const uint8_t msg_id = prl_expected_rx_msg_id(ppm);
-    if(ppm->phy_tx_staged && ppm->phy_tx_staged_msg_id == msg_id) {
+    const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
+    // Staged already with this MessageID and these roles; a role change
+    // since then makes a new frame (docs/protocol.md §4).
+    if(ppm->phy_tx_staged && ppm->phy_tx_staged_header == ack.header) {
         return;
     }
-    const UcsiPpmPhyPdMsg ack = prl_goodcrc_for(ppm, msg_id);
     const UcsiPpmStatus s = ucsi_ppm_phy_stage_goodcrc(ppm, &ack);
     if(s != UcsiPpmStatusOk) {
         // Debug, not a warning: the chip refuses every FIFO write for a while
@@ -556,6 +572,9 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         if(ppm->prl_tx_inflight_valid) {
             UCSI_LOG_D(ppm, "rx with type=0x%02X in flight: presumed sent", (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK));
             ppm->prl_tx_inflight_valid = false;
+            // The count belongs to the frame (docs/protocol.md §6), unless a
+            // retry parked behind it still owns it.
+            if(!ppm->prl_tx_retry_pending) ppm->prl_tx_collisions = 0u;
         }
 
         // Soft_Reset frames reset PRL state before dedup (PD R3.0 §6.8.1.2).
@@ -671,10 +690,10 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             "tx outcome: %s",
             event->kind == UcsiPpmPhyEventTxSuccess ? "goodcrc received" : "retries exhausted");
         // Either way the frame has met its fate and the FIFO is free. A retry
-        // parked meanwhile stays parked: this verdict can only be for the frame
-        // the chip did put on the wire, and it leaves through the next flush.
-        // Its collision count stays too — one pump can carry this verdict for
-        // an earlier frame next to the collision that parked the retry.
+        // parked meanwhile stays parked: this verdict is for the frame the
+        // chip did put on the wire, an answer that went ahead of the retry,
+        // and the retry leaves through the next flush. The collision count
+        // is the retry's then, and stays with it.
         ppm->prl_tx_inflight_valid = false;
         if(!ppm->prl_tx_retry_pending) ppm->prl_tx_collisions = 0u;
         // What to do about a failure is PE's concern (continue / Soft Reset /
@@ -685,8 +704,10 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     case UcsiPpmPhyEventCollision:
         // The partner was already driving CC when the chip went to transmit, so
         // it did not: our frame is still ours to send, theirs is in the receive
-        // FIFO and gets drained right after this (the pump orders INTERRUPT
-        // before INTERRUPTB). PD 2.0 PHYs are expected to wait for an idle bus
+        // FIFO and gets drained right after this (the pump orders the collision
+        // before the received frames, and a verdict from the same burst, which
+        // is for an earlier frame, before the collision). PD 2.0 PHYs are
+        // expected to wait for an idle bus
         // and then transmit (§5.7); the FUSB302 aborts and raises this instead,
         // so the wait-and-retry is ours to do — docs/protocol.md §6.
         if(!prl_frame_in_flight(ppm)) {

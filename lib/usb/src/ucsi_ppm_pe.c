@@ -294,8 +294,9 @@ static bool pe_send_control(UcsiPpm* ppm, uint8_t msg_type);
 static void pe_request_soft_reset(UcsiPpm* ppm) {
     UCSI_LOG_W(ppm, "soft reset (state=%d)", ppm->pe_state);
     // PRL state must be reset *before* sending so the Soft_Reset frame goes
-    // out with MessageID = 0 (§6.8.1.2).
-    (void)ucsi_ppm_prl_reset(ppm);
+    // out with MessageID = 0 (§6.8.1.2). The chip is not touched: a software
+    // GoodCRC it is still clocking out is waited for as for any frame.
+    (void)ucsi_ppm_prl_soft_reset(ppm);
     if(!pe_send_control(ppm, PD_MSG_TYPE_SOFT_RESET)) {
         // Couldn't even enqueue — escalate immediately.
         pe_request_hard_reset(ppm);

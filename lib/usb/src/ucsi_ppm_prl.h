@@ -20,9 +20,12 @@ extern "C" {
 #endif
 
 // Resets PRL state to "session start". prl_init runs from ucsi_ppm_init;
-// prl_reset on every Hard Reset, Soft_Reset, detach and PPM reset.
+// prl_reset on every Hard Reset, detach and PPM reset, where the chip's FIFOs
+// are emptied too; prl_soft_reset before our Soft_Reset, which leaves the
+// chip alone (docs/protocol.md §7).
 UcsiPpmStatus ucsi_ppm_prl_init(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm);
+UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm);
 
 /** Puts the queued outgoing message, if any, on the wire. Called once the RX
  * FIFO is drained — see ucsi_ppm_prl_send_message for why answers wait.

@@ -2,16 +2,6 @@
 
 Where the code of `lib/usb` differs from the documents in this directory. The documents describe the intended behaviour; an entry here is a defect to fix, and goes away with the fix. Each entry names the document section it contradicts and the code that does it.
 
-## protocol.md
-
-| Section | Document says | Code does | Where |
-|---|---|---|---|
-| §3 | a verdict and a collision in one burst: the verdict is taken first, the collision is then a GoodCRC's | the pump emits the collision (INTERRUPT) before transmit success (INTERRUPTA), so the acknowledged frame is parked, re-sent as a duplicate and the policy engine's timer re-armed for it | `ucsi_ppm_phy_pump` in `src/ucsi_ppm_phy.c`, `ucsi_ppm_prl_handle_phy_event` in `src/ucsi_ppm_prl.c` |
-| §4 | the staged GoodCRC is staged again after a role change | it is matched on MessageID alone; a role change with no transmit in between leaves the staged frame with the old role bits | `prl_stage_goodcrc` in `src/ucsi_ppm_prl.c` |
-| §6 | the collision count belongs to the frame | it is cleared only by a real verdict with no retry parked; a retry presumed sent by the drain or the 15 ms wait leaves its count to the next frame | `prl_drain_rx_fifo`, `prl_frame_in_flight`, `ucsi_ppm_prl_handle_phy_event` in `src/ucsi_ppm_prl.c` |
-| §7 | verdicts from before a Hard Reset are not delivered | a transmit failure in the same burst as the Hard Reset reaches the policy engine after its restart; in SrcSendCapabilities it re-arms the advertisement timer | `ucsi_ppm_phy_pump` in `src/ucsi_ppm_phy.c`, `ucsi_ppm_pe_handle_phy_event` in `src/ucsi_ppm_pe.c` |
-| §7 | our Soft_Reset waits out a software GoodCRC on the wire | `ucsi_ppm_prl_reset`, which the policy engine calls before queueing the Soft_Reset, clears the GoodCRC-on-wire guard, so the Soft_Reset may be written over it | `ucsi_ppm_prl_reset` in `src/ucsi_ppm_prl.c`, `pe_request_soft_reset` in `src/ucsi_ppm_pe.c` |
-
 ## integration.md
 
 | Section | Document says | Code does | Where |
