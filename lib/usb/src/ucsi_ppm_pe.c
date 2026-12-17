@@ -77,6 +77,8 @@
 #define PDO_FIXED_VOLTAGE_UNIT_MV 50u
 #define PDO_FIXED_CURRENT_MASK    0x3FFu
 #define PDO_FIXED_CURRENT_UNIT_MA 10u
+// Sink Fixed Supply PDO (PD R3.2 Table 6.17): the partner can source too.
+#define PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT (1u << 29)
 
 // --- Request RDO layout (PD R3.0 §6.4.2 Fixed/Variable RDO) ----------------
 
@@ -173,11 +175,14 @@ typedef enum {
     PeDeferredAmsRequestRetry, // the Request a Wait put off, see pe_snk_retry_request
     PeDeferredAmsSrcCaps, // a re-advertisement after SET_POWER_LEVEL or SET_PDOS, see pe_src_readvertise
     PeDeferredAmsSnkReselect, // a new Request after SET_PDOS replaced our sink caps
+    PeDeferredAmsPartnerCaps, // the partner's capabilities asked for after a contract, see pe_query_partner_caps
 } PeDeferredAms;
 
 static bool pe_ams_start_allowed(const UcsiPpm* ppm);
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp);
 static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm);
+static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm);
+static uint8_t pe_partner_query_next(const UcsiPpm* ppm);
 
 // --- helpers ---------------------------------------------------------------
 
@@ -229,6 +234,10 @@ static const char* pe_state_str(int state) {
     case UcsiPpmPePendingHardResetSent: return "PendingHardResetSent";
     case UcsiPpmPeWaitForSoftResetAccept: return "WaitForSoftResetAccept";
     case UcsiPpmPeWaitForDrSwapResponse: return "WaitForDrSwapResponse";
+    case UcsiPpmPeWaitForPartnerSinkCaps:
+        return "WaitForPartnerSinkCaps";
+    case UcsiPpmPeWaitForPartnerSourceCaps:
+        return "WaitForPartnerSourceCaps";
     case UcsiPpmPePrSwapSnkSendSwap: return "PrSwapSnkSendSwap";
     case UcsiPpmPePrSwapSnkWaitForSourceOff: return "PrSwapSnkWaitSourceOff";
     case UcsiPpmPePrSwapSnkSourceOn: return "PrSwapSnkSourceOn";
@@ -1088,8 +1097,38 @@ static bool pe_reply_vdm_nak(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     return true;
 }
 
+// The partner's list, kept for GET_PDOS (docs/ucsi-commands.md §7).
+static void pe_store_partner_pdos(uint32_t* dst, uint8_t* dst_count, const UcsiPpmPhyPdMsg* msg) {
+    const uint8_t count = (uint8_t)(msg->object_count <= UCSI_PPM_MAX_PDOS ? msg->object_count : UCSI_PPM_MAX_PDOS);
+    for(uint8_t i = 0; i < count; ++i) {
+        dst[i] = msg->objects[i];
+    }
+    *dst_count = count;
+}
+
 static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     const uint8_t type = (uint8_t)(msg->header & PD_HDR_MSG_TYPE_MASK);
+
+    // The answers to our capability queries (docs/policy-engine.md §5). As a
+    // source the partner's Source_Capabilities are an answer, not an
+    // advertisement: nothing is requested from them.
+    if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps && type == PD_MSG_TYPE_SINK_CAPS_DATA) {
+        pe_store_partner_pdos(ppm->pe_partner_snk_pdos, &ppm->pe_partner_snk_pdo_count, msg);
+        UCSI_LOG_I(ppm, "partner sink caps: %u pdos", (unsigned)ppm->pe_partner_snk_pdo_count);
+        // Only a partner that can source has Source_Capabilities to ask for.
+        if(ppm->tc_role_is_src && ppm->pe_partner_snk_pdo_count > 0u && (ppm->pe_partner_snk_pdos[0] & PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT) == 0u) {
+            ppm->pe_partner_src_known = true;
+            ppm->pe_partner_src_pdo_count = 0u;
+        }
+        pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+        return;
+    }
+    if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps && type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
+        pe_store_partner_pdos(ppm->pe_partner_src_pdos, &ppm->pe_partner_src_pdo_count, msg);
+        UCSI_LOG_I(ppm, "partner source caps: %u pdos", (unsigned)ppm->pe_partner_src_pdo_count);
+        pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
+        return;
+    }
 
     // Source_Capabilities arriving at sink-side WaitForCapabilities, at
     // SnkReady — a Source may re-advertise at any time to renegotiate — or at
@@ -1111,10 +1150,15 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     const bool our_snk_swap_in_flight =
         !ppm->tc_role_is_src && (ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse ||
                                  ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
-    if((ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities ||
-        ppm->pe_state == (int)UcsiPpmPeSnkReady ||
-        ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept || our_snk_swap_in_flight) &&
+    // Our Get_Sink_Cap as a sink is simply asked again after the new contract.
+    const bool our_snk_query_in_flight = !ppm->tc_role_is_src && ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps;
+    if((ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities || ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept ||
+        our_snk_swap_in_flight || our_snk_query_in_flight) &&
        type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
+        if(our_snk_query_in_flight) {
+            UCSI_LOG_I(ppm, "source re-advertised during our Get_Sink_Cap, asked again after the new contract");
+            ppm->pe_partner_snk_known = false;
+        }
         if(our_snk_swap_in_flight) {
             const bool dr_swap = ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse;
             UCSI_LOG_I(ppm, "source re-advertised during our %s, swap parked until the new contract", dr_swap ? "DR_Swap" : "PR_Swap");
@@ -1218,7 +1262,21 @@ static void pe_opm_ams_refused(UcsiPpm* ppm, uint16_t error_bits) {
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return;
     UCSI_LOG_W(ppm, "deferred ams %u dropped: %s", (unsigned)ppm->pe_deferred_ams, why);
+    const bool ours = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsPartnerCaps;
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    if(ours) {
+        // A query of our own, not asked for by the OPM: the list it was for
+        // stays empty rather than being asked for again and again.
+        const uint8_t next = pe_partner_query_next(ppm);
+        if(next == PD_MSG_TYPE_GET_SINK_CAP) {
+            ppm->pe_partner_snk_known = true;
+            ppm->pe_partner_snk_pdo_count = 0u;
+        } else if(next == PD_MSG_TYPE_GET_SOURCE_CAP) {
+            ppm->pe_partner_src_known = true;
+            ppm->pe_partner_src_pdo_count = 0u;
+        }
+        return;
+    }
     pe_report_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
 }
 
@@ -1518,6 +1576,16 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             }
         }
         break;
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        // A partner with no such list says so: Not_Supported from R3.0,
+        // Reject from R2.0 (PD R3.2 §6.3.7 Get_Source_Cap, §6.3.8 Get_Sink_Cap).
+        // The list stays empty, nothing is told to the OPM.
+        if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
+            UCSI_LOG_I(ppm, "partner has no %s caps", ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps ? "sink" : "source");
+            pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+        }
+        break;
     case(int)UcsiPpmPePrSwapSnkSendSwap:
         if(type == PD_MSG_TYPE_ACCEPT) {
             // Partner committed to the swap. Now wait for partner's PS_RDY
@@ -1546,6 +1614,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             // every Type-C state change.
             UCSI_LOG_I(ppm, "Attached.SNK -> Attached.SRC (pr_swap)");
             ppm->tc_state = (int)UcsiPpmTcStateAttachedSrc;
+            // The partner's Source_Capabilities were ours to evaluate as a
+            // sink; as a source they are asked for (docs/policy-engine.md §5).
+            ppm->pe_partner_src_known = false;
             // Drop the old sink contract first — we'll start fresh as source.
             // The Rp policy below reads "contract in place" off the negotiated
             // voltage, and with the sink contract still on record it would
@@ -1609,6 +1680,10 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_timer_start_ms = 0u;
     memset(ppm->pe_received_pdos, 0, sizeof(ppm->pe_received_pdos));
     ppm->pe_received_pdo_count = 0u;
+    ppm->pe_partner_snk_pdo_count = 0u;
+    ppm->pe_partner_snk_known = false;
+    ppm->pe_partner_src_pdo_count = 0u;
+    ppm->pe_partner_src_known = false;
     ppm->pe_requested_pdo_index = 0u;
     ppm->pe_negotiated_voltage_mv = 0u;
     ppm->pe_negotiated_current_ma = 0u;
@@ -1786,6 +1861,13 @@ static bool pe_message_place(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, boo
     case(int)UcsiPpmPePrSwapSrcSendSwap:
         *expected = answer;
         break;
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+        // The source's repeated advertisement has a place here as a sink.
+        *expected = answer || (data && type == PD_MSG_TYPE_SINK_CAPS_DATA) || (caps && !ppm->tc_role_is_src);
+        break;
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        *expected = answer || caps;
+        break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
     case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
         *started = true;
@@ -1832,6 +1914,12 @@ bool ucsi_ppm_pe_tx_answered_by(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) 
         return control && type == PD_MSG_TYPE_PS_RDY;
     case(int)UcsiPpmPeWaitForSoftResetAccept:
         return control && type == PD_MSG_TYPE_ACCEPT;
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+        return (data && type == PD_MSG_TYPE_SINK_CAPS_DATA) ||
+               (control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED));
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        return (data && type == PD_MSG_TYPE_SOURCE_CAPS_DATA) ||
+               (control && (type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED));
     default:
         return false;
     }
@@ -2005,6 +2093,10 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // keeps the roles (§6.8.1), so a DR_Swap survives it.
     if(hard_reset) {
         ucsi_ppm_pe_data_role_to_default(ppm);
+        // The partner starts over too: its capabilities are asked for again
+        // after the new contract (docs/policy-engine.md §5).
+        ppm->pe_partner_snk_known = false;
+        ppm->pe_partner_src_known = false;
     }
     if(ppm->tc_role_is_src && hard_reset) {
         // PE_SRC_Transition_to_default (PD R3.2 §8.3.3.2.9): the supply cycle
@@ -2044,9 +2136,9 @@ bool ucsi_ppm_pe_src_ams_in_progress(const UcsiPpm* ppm) {
     if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone) return true;
     // The AMSs we initiate as a Source. Alert will belong here too once it
     // exists.
-    return ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
-           ppm->pe_state == (int)UcsiPpmPeSrcReadvertise;
+    return ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse || ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
+           ppm->pe_state == (int)UcsiPpmPeSrcReadvertise || ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps ||
+           ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps;
 }
 
 // True when the first Message of an AMS of ours may go on the wire right now.
@@ -2098,7 +2190,14 @@ static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t cur
 // tSinkTx wakeup.
 static void pe_run_deferred_ams(UcsiPpm* ppm) {
     const PeDeferredAms kind = (PeDeferredAms)ppm->pe_deferred_ams;
-    if(kind == PeDeferredAmsNone) return;
+    if(kind == PeDeferredAmsNone) {
+        // Nothing of the OPM's waiting: a capability query of ours goes, or
+        // is parked, from Ready with a contract (docs/policy-engine.md §5).
+        if(ppm->pe_explicit_contract && pe_in_ready(ppm) && pe_partner_query_next(ppm) != 0u) {
+            (void)pe_query_partner_caps(ppm);
+        }
+        return;
+    }
 
     // Parked from Ready, or from a swap of ours the Source interrupted with
     // Source_Capabilities, or by a command that found an AMS in flight: the
@@ -2150,6 +2249,9 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsSnkReselect:
         status = ucsi_ppm_pe_snk_caps_changed(ppm);
         break;
+    case PeDeferredAmsPartnerCaps:
+        status = pe_query_partner_caps(ppm);
+        break;
     case PeDeferredAmsNone:
         break;
     }
@@ -2161,6 +2263,48 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
         pe_drop_deferred_ams(ppm, "no longer applies");
     }
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+}
+
+// The list of the partner's still to ask for (docs/policy-engine.md §5):
+// its Sink_Capabilities first, in either role; then, as a source, its
+// Source_Capabilities when its sink PDO says Dual-Role Power. 0 when none.
+static uint8_t pe_partner_query_next(const UcsiPpm* ppm) {
+    if(!ppm->pe_partner_snk_known) {
+        return PD_MSG_TYPE_GET_SINK_CAP;
+    }
+    if(ppm->tc_role_is_src && !ppm->pe_partner_src_known) {
+        return PD_MSG_TYPE_GET_SOURCE_CAP;
+    }
+    return 0u;
+}
+
+// PE_SRC_Get_Sink_Cap, PE_DR_SNK_Get_Sink_Cap, PE_DR_SRC_Get_Source_Cap (PD
+// R3.2 §9.2): an AMS of ours from Ready, gated like the swaps. Each list is asked for once: the answer fills it, a refusal or
+// silence leaves it empty, and the OPM hears nothing of either.
+static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
+    const uint8_t type = pe_partner_query_next(ppm);
+    if(type == 0u || !ppm->pe_explicit_contract) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+        return pe_defer_ams(ppm, PeDeferredAmsPartnerCaps, 0u, false);
+    }
+    ppm->pe_ams_opm = false;
+    if(!pe_send_control_first(ppm, type)) {
+        return UcsiPpmStatusHalError;
+    }
+    if(type == PD_MSG_TYPE_GET_SINK_CAP) {
+        ppm->pe_partner_snk_known = true;
+        ppm->pe_partner_snk_pdo_count = 0u;
+        pe_set_state(ppm, (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    } else {
+        ppm->pe_partner_src_known = true;
+        ppm->pe_partner_src_pdo_count = 0u;
+        pe_set_state(ppm, (int)UcsiPpmPeWaitForPartnerSourceCaps);
+    }
+    pe_arm_timer(ppm);
+    ucsi_ppm_prl_flush_tx(ppm);
+    return UcsiPpmStatusOk;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_current_ma) {
@@ -2399,6 +2543,8 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPePrSwapSnkSendSwap:
         case(int)UcsiPpmPePrSwapSrcSendSwap:
         case(int)UcsiPpmPeSrcReadvertise:
+        case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+        case(int)UcsiPpmPeWaitForPartnerSourceCaps:
             // The partner has our message: the AMS is under way.
             ppm->pe_ams_started = true;
             pe_arm_timer(ppm);
@@ -2450,6 +2596,8 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeSnkWaitForPsRdy:
         case(int)UcsiPpmPeSrcTransitionSupply:
         case(int)UcsiPpmPeWaitForDrSwapResponse:
+        case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+        case(int)UcsiPpmPeWaitForPartnerSourceCaps:
             pe_request_soft_reset(ppm);
             break;
         case(int)UcsiPpmPeSrcSendCapabilities: {
@@ -2519,6 +2667,8 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm) {
     case(int)UcsiPpmPeWaitForDrSwapResponse:
     case(int)UcsiPpmPePrSwapSnkSendSwap:
     case(int)UcsiPpmPePrSwapSrcSendSwap:
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
     // PSSourceOnTimer: runs from our PS_RDY to the partner's.
     case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
     // PSTransitionTimer, source side: runs from the Accept we sent.
@@ -2606,6 +2756,15 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         break;
     case(int)UcsiPpmPePrSwapSnkSendSwap:
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        break;
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        // No answer within SenderResponse: back to Ready, the list stays
+        // empty (PD R3.2 §9.2, the Get_*_Cap states), no reset.
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) {
+            UCSI_LOG_I(ppm, "partner's caps not answered");
+            pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+        }
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         // The partner has tPSSourceOff to drop its VBUS and say so with
@@ -2823,6 +2982,8 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeWaitForSoftResetAccept:
     case(int)UcsiPpmPeWaitForDrSwapResponse:
     case(int)UcsiPpmPePrSwapSnkSendSwap:
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
     case(int)UcsiPpmPeSnkReady:
         if(!ppm->pe_snk_request_retry_pending) {

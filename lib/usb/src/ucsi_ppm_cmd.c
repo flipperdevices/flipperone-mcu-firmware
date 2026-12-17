@@ -553,22 +553,32 @@ static uint32_t handle_get_pdos(UcsiPpm* ppm) {
     const uint8_t num_pdos = (uint8_t)(control_get_field(ppm, BIT_GET_PDOS_NUM_MINUS_ONE,
                                                          WIDTH_GET_PDOS_NUM_MINUS_ONE) + 1u); // value+1, range 1..4
     const bool want_source = control_get_field(ppm, BIT_GET_PDOS_SOURCE, WIDTH_GET_PDOS_SOURCE) != 0u;
-    // Source Capabilities Type (bits 35..36) and Range (bits 37..38) — ignored
-    // in v1: we have only static config caps; partner PDOs aren't tracked yet.
+    // Source Capabilities Type (bits 35..36) and Range (bits 37..38) are
+    // ignored: the lists are what they are.
 
-    // Choose the PDO list. Partner-side returns the most recently received
-    // Source_Capabilities (only the sink-side flow caches them in v1).
+    // The partner's lists are what the policy engine asked it for after the
+    // contract, or evaluated as a sink (docs/policy-engine.md §5); until the
+    // answer is in, and for a partner without the list, they are empty. With
+    // no contract and no advertisement there is no PD partner to speak of.
     UcsiPpmPdoList partner_list = {0};
     const UcsiPpmPdoList* list;
     if(partner_pdo) {
-        if(!want_source || ppm->pe_received_pdo_count == 0u) {
-            // We never request partner's Sink_Capabilities, and an empty
-            // received-PDO cache means partner is non-PD / not connected.
+        if(!ppm->pe_explicit_contract && ppm->pe_received_pdo_count == 0u) {
             return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
         }
-        partner_list.count = ppm->pe_received_pdo_count;
-        for(uint8_t i = 0; i < ppm->pe_received_pdo_count; ++i) {
-            partner_list.pdos[i] = ppm->pe_received_pdos[i];
+        const uint32_t* pdos;
+        if(!want_source) {
+            pdos = ppm->pe_partner_snk_pdos;
+            partner_list.count = ppm->pe_partner_snk_pdo_count;
+        } else if(ppm->tc_role_is_src) {
+            pdos = ppm->pe_partner_src_pdos;
+            partner_list.count = ppm->pe_partner_src_pdo_count;
+        } else {
+            pdos = ppm->pe_received_pdos;
+            partner_list.count = ppm->pe_received_pdo_count;
+        }
+        for(uint8_t i = 0; i < partner_list.count; ++i) {
+            partner_list.pdos[i] = pdos[i];
         }
         list = &partner_list;
     } else {

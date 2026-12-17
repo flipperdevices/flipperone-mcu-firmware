@@ -38,12 +38,6 @@
       с ними и без них одинаково), так что это только чтобы не слать
       бессмысленные Hard Reset в источник, который и так в беде. Проблему
       не решает — её с нашей стороны не решает ничто.
-- [ ] 🟢 **GET_PDOS партнёра** отдаёт только кэш sink-стороны.
-      Sink_Capabilities партнёра, когда мы source, не кэшируются; поля Type и
-      Range игнорируются (`ucsi_ppm_cmd.c`, «partner PDOs aren't tracked
-      yet»). Linux-драйвер шлёт GET_PDOS только при `PDO Details` в
-      bmOptionalFeatures, у нас бит снят, так что сейчас команду никто не
-      вызывает.
 - [ ] 🟢 **Завершение SET_PDR / SET_UOR / SET_POWER_LEVEL по результату.**
       UCSI 3.0 §6.5.9–6.5.10: «if the swap fails for any reason, the command
       returns an error». Мы завершаем команду в момент отправки (или

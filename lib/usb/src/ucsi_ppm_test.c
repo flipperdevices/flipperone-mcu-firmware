@@ -4122,6 +4122,21 @@ static void simulate_pd_message(
     simulate_pd_message_rev(ppm, msg_type, objects, obj_count, UCSI_PPM_SPEC_REV_3_0);
 }
 
+// The partner answers the capability query the engine starts after a
+// contract (docs/policy-engine.md §5), so the engine is back in Ready. As a
+// source the query is parked for tSinkTx first; a sink PDO without Dual-Role
+// Power ends the asking there.
+static void partner_answers_caps_query(UcsiPpm* ppm, bool dual_role_power) {
+    if(ppm->tc_role_is_src) {
+        g_mock_time_ms += 20;
+        ucsi_ppm_tick(ppm);
+    }
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm); // the query's GoodCRC
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_sink(5000, 3000, dual_role_power, false, false, true, true);
+    simulate_pd_message(ppm, 0x04u /* Sink_Capabilities */, &pdo, 1);
+}
+
 static bool test_pe_init_idle(void) {
     UcsiPpm* ppm = mock_make_ppm();
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateIdle);
@@ -4543,8 +4558,12 @@ static bool test_pe_snk_accept_then_ps_rdy_completes_contract(void) {
     simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
 
-    // Partner signals power ready.
+    // Partner signals power ready: the contract stands, and the partner's
+    // capabilities are asked for (docs/policy-engine.md §5).
     simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    TEST_ASSERT(ppm->pe_explicit_contract);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
     // Contract latched.
@@ -4730,6 +4749,7 @@ static bool test_pe_snk_ready_late_accept_is_a_soft_reset(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
     mock_txns_reset();
@@ -4859,6 +4879,9 @@ static bool test_pe_src_supply_refused_is_a_hard_reset(void) {
 }
 
 static UcsiPpm* mock_src_ready_two_pdos(void);
+static void partner_answers_caps_query(UcsiPpm* ppm, bool dual_role_power);
+static void let_goodcrc_clear(UcsiPpm* ppm);
+static void simulate_tx_success(UcsiPpm* ppm);
 
 // The product's "ready" is a promise about the regulator; PS_RDY is a
 // statement about the wire. With the rail still at 5 V after a 9 V Request,
@@ -5013,6 +5036,7 @@ static UcsiPpm* mock_src_ready_two_pdos(void) {
     ucsi_ppm_notify_power_supply_ready(ppm);
     ucsi_ppm_tick(ppm);
     simulate_tx_success(ppm); // PS_RDY
+    partner_answers_caps_query(ppm, false);
     return ppm;
 }
 
@@ -5229,6 +5253,7 @@ static void drive_sink_contract(UcsiPpm* ppm, uint16_t advertised_ma) {
     simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
     simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
     simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    partner_answers_caps_query(ppm, false);
 }
 
 static bool test_cs_attach_alerts_opm_and_sets_cci(void) {
@@ -5797,6 +5822,7 @@ static bool test_pe_hard_reset_rx_restarts_without_counter_bump(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
 
@@ -5928,6 +5954,7 @@ static bool test_set_power_level_renegotiates_sink_contract(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
     mock_i2c_reset();
@@ -5956,6 +5983,7 @@ static bool test_set_power_level_zero_uses_advertised_max(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     mock_i2c_reset();
 
     // 0 → "PPM decides" → fall back to advertised max (2500 mA).
@@ -5977,6 +6005,7 @@ static bool test_set_power_level_clamps_to_advertised_max(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     mock_i2c_reset();
 
     // Ask for 5 A — advertised is only 1.5 A. PE must clamp.
@@ -6186,6 +6215,7 @@ static bool test_set_power_level_source_needs_a_source_contract(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(send_set_power_level_src(ppm, 0u, 1500u) == UcsiPpmStatusOk);
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
@@ -6281,6 +6311,7 @@ static bool test_cmd_set_pdos_sink_requests_again(void) {
     simulate_pd_message(ppm, 0x01u, src, 2);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     // Our sink caps know 5 V only, so position 1 it was.
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
@@ -6525,24 +6556,23 @@ static bool test_set_power_level_without_contract_rejected(void) {
 
 // Sends GET_PDOS for partner-side source PDOs and reads the response.
 // Returns the resulting CCI after the command.
-static uint32_t send_get_pdos_partner(
-    UcsiPpm* ppm,
-    uint8_t pdo_offset,
-    uint8_t num_pdos,
-    uint8_t* out_payload,
-    size_t out_len) {
+static uint32_t send_get_pdos_partner_role(UcsiPpm* ppm, bool source, uint8_t pdo_offset, uint8_t num_pdos, uint8_t* out_payload, size_t out_len) {
     uint8_t payload[7] = {0};
     // connector 1; bit 23 = byte 2 bit 7 — Partner PDO.
     payload[1] = (uint8_t)(1u | (1u << 7));
     // byte 3 = PDO Offset.
     payload[2] = pdo_offset;
     // byte 4 bits 0..1 = num-1; bit 2 = Source PDO.
-    payload[3] = (uint8_t)(((num_pdos - 1u) & 0x03u) | (1u << 2));
+    payload[3] = (uint8_t)(((num_pdos - 1u) & 0x03u) | (source ? (1u << 2) : 0u));
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
     ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, (uint16_t)out_len, out_payload);
     return read_cci(ppm);
+}
+
+static uint32_t send_get_pdos_partner(UcsiPpm* ppm, uint8_t pdo_offset, uint8_t num_pdos, uint8_t* out_payload, size_t out_len) {
+    return send_get_pdos_partner_role(ppm, true, pdo_offset, num_pdos, out_payload, out_len);
 }
 
 static bool test_get_pdos_partner_returns_cached_caps(void) {
@@ -6598,6 +6628,7 @@ static bool test_pe_hard_reset_counter_resets_on_ready(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
 
@@ -6615,6 +6646,7 @@ static UcsiPpm* mock_snk_ready(void) {
     simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &pdo, 1);
     simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
     simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     return ppm;
 }
 
@@ -6885,6 +6917,7 @@ static UcsiPpm* mock_snk_ready_rev(uint8_t rev) {
     simulate_pd_message_rev(ppm, 0x01u /* Source_Capabilities */, &pdo, 1, rev);
     simulate_pd_message_rev(ppm, 0x03u /* Accept */, NULL, 0, rev);
     simulate_pd_message_rev(ppm, 0x06u /* PS_RDY */, NULL, 0, rev);
+    partner_answers_caps_query(ppm, false);
     return ppm;
 }
 
@@ -7239,11 +7272,12 @@ static bool test_prl_goodcrc_staged_while_idle(void) {
 static bool test_prl_staged_goodcrc_fires_on_tx_start(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
-    g_test_partner_msg_id = 1;
+    g_test_partner_msg_id = 0;
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_tx_success(ppm);
-    simulate_pd_message(ppm, 0x03u /* Accept, id 2 */, NULL, 0);
-    simulate_pd_message(ppm, 0x06u /* PS_RDY, id 3 */, NULL, 0);
+    simulate_pd_message(ppm, 0x03u /* Accept, id 1 */, NULL, 0);
+    simulate_pd_message(ppm, 0x06u /* PS_RDY, id 2 */, NULL, 0);
+    partner_answers_caps_query(ppm, false); // Sink_Capabilities, id 3
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->phy_tx_staged && ((ppm->phy_tx_staged_header >> 9) & 0x07u) == 4u);
@@ -7307,11 +7341,12 @@ static bool test_prl_staged_goodcrc_id_mismatch_sends_in_full(void) {
 static bool test_prl_goodcrc_staging_flushes_after_a_tx_start(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
-    g_test_partner_msg_id = 3;
+    g_test_partner_msg_id = 2;
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_tx_success(ppm);
-    simulate_pd_message(ppm, 0x03u /* Accept, id 4 */, NULL, 0);
-    simulate_pd_message(ppm, 0x06u /* PS_RDY, id 5 */, NULL, 0);
+    simulate_pd_message(ppm, 0x03u /* Accept, id 3 */, NULL, 0);
+    simulate_pd_message(ppm, 0x06u /* PS_RDY, id 4 */, NULL, 0);
+    partner_answers_caps_query(ppm, false); // Sink_Capabilities, id 5
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->phy_tx_staged);
@@ -7342,11 +7377,12 @@ static bool test_prl_goodcrc_staging_flushes_after_a_tx_start(void) {
 static bool test_prl_staged_goodcrc_flushed_before_a_send(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
-    g_test_partner_msg_id = 3;
+    g_test_partner_msg_id = 2;
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_tx_success(ppm);
     simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
     simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    partner_answers_caps_query(ppm, false); // Sink_Capabilities, id 5
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->phy_tx_staged);
@@ -8843,6 +8879,7 @@ static UcsiPpm* mock_src_ready_rp_1a5(void) {
     ucsi_ppm_notify_power_supply_ready(ppm);
     ucsi_ppm_tick(ppm);
     simulate_tx_success(ppm); // PS_RDY
+    partner_answers_caps_query(ppm, false);
     return ppm;
 }
 
@@ -8908,6 +8945,8 @@ static bool test_tc_src_rp_honest_for_pd2_partner(void) {
     let_supply_move(ppm);
     ucsi_ppm_notify_power_supply_ready(ppm);
     ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    partner_answers_caps_query(ppm, false);
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(ppm->prl_our_spec_rev == UCSI_PPM_SPEC_REV_2_0);
@@ -9838,6 +9877,7 @@ static bool test_pe_snk_detach_returns_to_idle(void) {
     simulate_pd_message(ppm, 0x01u, &pdo, 1);
     simulate_pd_message(ppm, 0x03u, NULL, 0);
     simulate_pd_message(ppm, 0x06u, NULL, 0);
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
     // Partner drops VBUS → TC unattaches → PE returns to Idle.
@@ -10712,6 +10752,8 @@ static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     let_supply_move(ppm);
     ucsi_ppm_notify_power_supply_ready(ppm);
     ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(source_rp_field() == 0b11u); // SinkTxOk
 
@@ -10899,6 +10941,280 @@ static bool test_cmd_connector_reset_unattached_is_noop(void) {
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
     // No chip reset either: the toggle that was running keeps running.
     TEST_ASSERT(!mock_any_write_with_bits(Fusb302RegReset, 1u << 0 /* SW_RES */));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// --- The partner's capabilities (docs/policy-engine.md §5) ------------------
+
+static uint32_t le32_at(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// Attached.SRC with a contract on the shared config's one PDO, the query
+// the contract starts still parked for tSinkTx.
+static UcsiPpm* mock_src_contract_query_parked(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, 0x02u /* Request */, &rdo, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    return ppm;
+}
+
+static bool test_pe_snk_contract_asks_partner_sink_caps(void) {
+    // PE_DR_SNK_Get_Sink_Cap right after the contract; the answer is what
+    // GET_PDOS hands the OPM for the partner's sink PDOs, the source's own
+    // advertisement for its source PDOs.
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    mock_txns_reset();
+    simulate_pd_message(ppm, 0x06u /* PS_RDY */, NULL, 0);
+    TEST_ASSERT(ppm->pe_explicit_contract);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u /* Get_Sink_Cap */) == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    TEST_ASSERT(!ppm->pe_ams_opm);
+
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    const uint32_t snk_pdos[2] = {
+        ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true),
+        ucsi_ppm_pdo_fixed_sink(9000, 2000, true, false, false, true, true),
+    };
+    simulate_pd_message(ppm, 0x04u /* Sink_Capabilities */, snk_pdos, 2);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    uint8_t resp[8];
+    uint32_t cci = send_get_pdos_partner_role(ppm, false, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 8u);
+    TEST_ASSERT(le32_at(&resp[0]) == snk_pdos[0]);
+    TEST_ASSERT(le32_at(&resp[4]) == snk_pdos[1]);
+    ack_command_completed(ppm);
+    cci = send_get_pdos_partner_role(ppm, true, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 4u);
+    TEST_ASSERT(le32_at(&resp[0]) == src_pdo);
+
+    // Asked once: idle ticks ask nothing more.
+    mock_txns_reset();
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u) == 0u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_contract_asks_sink_caps_then_source_caps_of_a_drp(void) {
+    // PE_SRC_Get_Sink_Cap, parked for tSinkTx like any AMS of a source; a
+    // sink PDO with Dual-Role Power is followed by PE_DR_SRC_Get_Source_Cap,
+    // and the Source_Capabilities that answers it is not an advertisement to
+    // request from.
+    UcsiPpm* ppm = mock_src_contract_query_parked();
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u /* Get_Sink_Cap */) == 0u);
+    TEST_ASSERT(source_rp_field() == 0b10u); // SinkTxNG while it is parked
+
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u) == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    TEST_ASSERT(ucsi_ppm_pe_src_ams_in_progress(ppm));
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    const uint32_t snk_pdo = ucsi_ppm_pdo_fixed_sink(5000, 3000, true /* DRP */, false, false, true, true);
+    simulate_pd_message(ppm, 0x04u /* Sink_Capabilities */, &snk_pdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+
+    mock_txns_reset();
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x07u /* Get_Source_Cap */) == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    mock_txns_reset();
+    const uint32_t src_pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, src_pdos, 2);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x02u /* Request */) == 0u);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x10u /* Not_Supported */) == 0u);
+    TEST_ASSERT(!ucsi_ppm_pe_src_ams_in_progress(ppm));
+
+    uint8_t resp[8];
+    uint32_t cci = send_get_pdos_partner_role(ppm, true, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 8u);
+    TEST_ASSERT(le32_at(&resp[0]) == src_pdos[0]);
+    TEST_ASSERT(le32_at(&resp[4]) == src_pdos[1]);
+    ack_command_completed(ppm);
+    cci = send_get_pdos_partner_role(ppm, false, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 4u);
+    TEST_ASSERT(le32_at(&resp[0]) == snk_pdo);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_sink_only_partner_has_no_source_caps(void) {
+    // No Dual-Role Power in the partner's sink PDO: nothing to ask for, and
+    // GET_PDOS hands the OPM an empty list rather than an Error.
+    UcsiPpm* ppm = mock_src_contract_query_parked();
+    partner_answers_caps_query(ppm, false);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    mock_txns_reset();
+    g_mock_time_ms += 50;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x07u /* Get_Source_Cap */) == 0u);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(source_rp_field() == 0b11u); // SinkTxOk, nothing of ours pending
+
+    uint8_t resp[4];
+    const uint32_t cci = send_get_pdos_partner_role(ppm, true, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_partner_caps_refused_leave_an_empty_list(void) {
+    // A Not_Supported to our Get_Sink_Cap: back to Ready, the list empty, the
+    // OPM told nothing, nothing asked again.
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, 0x10u /* Not_Supported */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->error_info == 0u);
+    TEST_ASSERT((ppm->connector_status_change & UCSI_PPM_CSC_ERROR) == 0u);
+
+    mock_txns_reset();
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u) == 0u);
+
+    uint8_t resp[4];
+    const uint32_t cci = send_get_pdos_partner_role(ppm, false, 0u, 4u, resp, sizeof(resp));
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_partner_caps_unanswered_is_no_reset(void) {
+    // SenderResponse runs out on our Get_Sink_Cap: PE_DR_SNK_Get_Sink_Cap goes
+    // back to Ready (PD R3.2 §9.2), no Hard Reset, no Soft_Reset.
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    mock_txns_reset();
+
+    g_mock_time_ms += 31;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_explicit_contract);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x0Du /* Soft_Reset */) == 0u);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u) == 0u);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_source_caps_over_our_get_sink_cap_are_evaluated(void) {
+    // The source re-advertises while our Get_Sink_Cap is out: its AMS wins,
+    // the Request goes out, and the query is asked again after the new
+    // contract.
+    UcsiPpm* ppm = mock_attach(false);
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+    mock_txns_reset();
+
+    const uint32_t again = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &again, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x02u /* Request */) == 1u);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x0Du /* Soft_Reset */) == 0u);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    mock_txns_reset();
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u /* Get_Sink_Cap */) == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_partner_caps_asked_again_after_a_hard_reset(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ppm->pe_partner_snk_known);
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(!ppm->pe_partner_snk_known);
+    mock_txns_reset();
+
+    const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u, &src_pdo, 1);
+    simulate_pd_message(ppm, 0x03u, NULL, 0);
+    simulate_pd_message(ppm, 0x06u, NULL, 0);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u /* Get_Sink_Cap */) == 1u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_opm_ams_goes_before_our_query(void) {
+    // A parked AMS of the OPM's is replayed first; our query waits for the
+    // slot and is not lost to it.
+    UcsiPpm* ppm = mock_src_contract_query_parked();
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, false) == UcsiPpmStatusOk);
+    mock_txns_reset();
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u /* DR_Swap */) == 1u);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u) == 0u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, 0x03u /* Accept */, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+
+    mock_txns_reset();
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u /* Get_Sink_Cap */) == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -11695,6 +12011,14 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_structured_vdm_gets_nak),
     TEST_ENTRY(test_pe_structured_vdm_response_draws_no_reply),
     TEST_ENTRY(test_pe_get_sink_cap_answered_with_sink_caps),
+    TEST_ENTRY(test_pe_snk_contract_asks_partner_sink_caps),
+    TEST_ENTRY(test_pe_src_contract_asks_sink_caps_then_source_caps_of_a_drp),
+    TEST_ENTRY(test_pe_src_sink_only_partner_has_no_source_caps),
+    TEST_ENTRY(test_pe_partner_caps_refused_leave_an_empty_list),
+    TEST_ENTRY(test_pe_partner_caps_unanswered_is_no_reset),
+    TEST_ENTRY(test_pe_source_caps_over_our_get_sink_cap_are_evaluated),
+    TEST_ENTRY(test_pe_partner_caps_asked_again_after_a_hard_reset),
+    TEST_ENTRY(test_pe_opm_ams_goes_before_our_query),
     TEST_ENTRY(test_pe_get_source_cap_answered_while_sink),
     TEST_ENTRY(test_pe_snk_ready_recv_source_caps_renegotiates),
     TEST_ENTRY(test_get_contract_reports_none_when_no_contract),

@@ -368,6 +368,18 @@ struct UcsiPpm {
     uint32_t pe_timer_start_ms;
     uint32_t pe_received_pdos[UCSI_PPM_MAX_PDOS];
     uint8_t pe_received_pdo_count;
+    // The partner's capabilities asked for after a contract (docs/policy-
+    // engine.md §5): its Sink_Capabilities in either role, its
+    // Source_Capabilities as a source when its sink PDO says Dual-Role Power;
+    // as a sink pe_received_pdos holds those. _known: asked once, the list
+    // is what came, empty for a refusal or silence. Cleared at attach and
+    // after a Hard Reset; the source list again after a PR_Swap to source.
+    uint32_t pe_partner_snk_pdos[UCSI_PPM_MAX_PDOS];
+    uint8_t pe_partner_snk_pdo_count;
+    bool pe_partner_snk_known;
+    uint32_t pe_partner_src_pdos[UCSI_PPM_MAX_PDOS];
+    uint8_t pe_partner_src_pdo_count;
+    bool pe_partner_src_known;
     uint8_t pe_requested_pdo_index;
     uint16_t pe_negotiated_voltage_mv;
     uint16_t pe_negotiated_current_ma;

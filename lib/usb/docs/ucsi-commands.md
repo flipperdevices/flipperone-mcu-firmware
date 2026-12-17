@@ -50,7 +50,7 @@ A failed command stores one bit of the 16-bit Error Information (UCSI 3.0 Table 
 |----:|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
 |   1 | Non-existent Connector      | Connector Number other than 1 (other than 0 or 1 for SET_PDOS) in a connector-scoped command (§2)                                          |
 |   2 | Invalid Command Parameters  | SET_CCOM with an empty mode set or Disabled without `supports_disabled_state`; SET_UOR/SET_PDR with both Initiate bits, SET_PDR all zero; SET_POWER_LEVEL without a contract in the role its Source/Sink bit names; GET_PDOS out of range; GET_CABLE_PROPERTY without a partner; a bad or out-of-order SET_PDOS list |
-|   4 | CC Communication Error      | a parked message was lost (§5); the protocol layer's queue was full; GET_PDOS for partner PDOs with none received                         |
+|   4 | CC Communication Error      | a parked message was lost (§5); the protocol layer's queue was full; GET_PDOS for partner PDOs without a contract or an advertisement      |
 |   5 | Dead Battery                | CONNECTOR_RESET or SET_PDR Initiate Source as a sink without other power                                                                 |
 |   6 | Contract Negotiation Failure | the partner refused a Request that SET_POWER_LEVEL or SET_PDOS started (raised with the Error change, §4)                              |
 |   9 | Partner Rejected Swap       | the partner refused a swap that SET_UOR or SET_PDR started (raised with the Error change, §4)                                            |
@@ -122,7 +122,7 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 
 **GET_CURRENT_CAM.** Answers 0xFF, not in any alternate mode. Not Supported would be correct too, but the Linux driver sends this after partner changes when it has alternate modes registered for the partner, and logs an error on refusal; with no alternate modes in the library 0xFF is the truth.
 
-**GET_PDOS.** Our own PDOs come from `config.source_caps`/`sink_caps` as they stand, including a list replaced by SET_PDOS, and not the list SET_POWER_LEVEL trimmed: that cut lives in the policy engine. Partner PDOs are the last Source_Capabilities received as a sink; asking for partner Sink PDOs, or for partner Source PDOs when none were received, is CC Communication Error, since Get_Sink_Cap is never sent and an empty cache means a non-PD partner or none. Offset plus count above 7 is Invalid Command Parameters; within range, the answer holds the PDOs there are from the offset, none past the end, and Data Length is 4 times their number: the OPM counts them by it, and the Linux driver asks for the next four whenever four came back. Source Capabilities Type and Range are ignored.
+**GET_PDOS.** Our own PDOs come from `config.source_caps`/`sink_caps` as they stand, including a list replaced by SET_PDOS, and not the list SET_POWER_LEVEL trimmed: that cut lives in the policy engine. Partner PDOs are what the policy engine asked the partner for after the contract (policy-engine.md §5): its Sink PDOs in either role, its Source PDOs as a source; as a sink the partner's Source PDOs are the last Source_Capabilities it advertised. A list the partner has not answered yet, or refused, or that a sink-only partner does not have, comes back empty, Data Length 0, as the Linux driver expects of a partner without it. Without a contract and without an advertisement there is no PD partner to report, and that is CC Communication Error. Offset plus count above 7 is Invalid Command Parameters; within range, the answer holds the PDOs there are from the offset, none past the end, and Data Length is 4 times their number: the OPM counts them by it, and the Linux driver asks for the next four whenever four came back. Source Capabilities Type and Range are ignored.
 
 **GET_CABLE_PROPERTY.** Without an attached partner Invalid Command Parameters. The stack never talks to the cable plug (no SOP'), so it reports the floor Type-C guarantees for a cable without an e-marker: 480 Mb/s, 3 A, VBUS in cable, passive, Type-C plug at the far end, latency unknown.
 
@@ -154,6 +154,5 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 - Alternate modes and the VDM discovery behind them; GET_CURRENT_CAM answers "none".
 - Cable discovery (SOP'); GET_CABLE_PROPERTY reports the no-e-marker floor.
 - READ_POWER_LEVEL, GET_PD_MESSAGE, GET_ATTENTION_VDO, SET_USB, GET_LPM_PPM_INFO, CHUNKING_SUPPORT, SET_RETIMER_MODE, firmware update and security commands.
-- Partner Sink_Capabilities, so GET_PDOS cannot report them.
 - Battery Charging Status, the External Supply and Battery Charging notifications.
 - More than one connector.

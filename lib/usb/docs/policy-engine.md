@@ -87,6 +87,8 @@ In either direction, from the Accept on, what else goes wrong is Type-C Error Re
 
 The OPM is told of a completed swap (Power Direction Changed, Partner Changed) together with the first contract in the new role, not at the swap itself: the Linux driver reads the status back at once and treats "direction changed, no PD contract" as a failed swap. If the partner turns out not to speak PD in the new role, the notification goes out when that conclusion is reached.
 
+**The partner's capabilities** (PD R3.2 §9.2: PE_SRC_Get_Sink_Cap, PE_DR_SNK_Get_Sink_Cap, PE_DR_SRC_Get_Source_Cap): from the first Ready with a contract, Get_Sink_Cap goes out in either role, gated and parked like a swap (§6) but after anything the OPM has parked. As a source, a sink PDO with Dual-Role Power is followed by Get_Source_Cap; the Source_Capabilities that answers it is kept, not requested from. Each list is asked for once per attach: the answer fills it, a Reject, Not_Supported or an unanswered SenderResponse leaves it empty and takes the engine back to Ready, with no reset and nothing said to the OPM. A Hard Reset, and a PR_Swap to source for the source list, ask again after the next contract; the source's own advertisement over our Get_Sink_Cap as a sink is evaluated as usual and the query repeated after the new contract. GET_PDOS reports the lists (ucsi-commands.md §7).
+
 ## 6. Collision avoidance and parked AMS
 
 Only the first message of an AMS of ours is gated; answers inside the partner's AMS, Soft_Reset and Hard Reset are not. A request that may not go yet is parked before any state changes or timer starts (a message merely held in the transmit queue would time out while waiting): the command that asked completes, and the request goes out from the tick when it may.
@@ -94,7 +96,7 @@ Only the first message of an AMS of ours is gated; answers inside the partner's 
 - **Sink**: allowed when Type-C reads the source's Rp as anything but SinkTxNG (type-c.md §8). The parked request goes out on the CC level interrupt that brings Rp back; if that has not happened 500 ms after the parking (the spec has no timer here; a source that leaves Rp at 1.5 A would otherwise hold the request for the life of the connection) the request is dropped and the OPM told (ucsi-commands.md §5). The clock runs from Ready: a request parked behind the source's own negotiation (below) starts its 500 ms when that negotiation is over.
 - **Source**, with an R3.0 partner: parking is the rule. Parking drops our Rp to SinkTxNG, and the request goes out once tSinkTx (20 ms, the spec's maximum, taken as a floor) has passed from then. With an R2.0 partner Rp is not a signal and the request goes at once.
 
-One request is parked at a time; a newer one replaces it. What can be parked: a renegotiation, a DR_Swap, a PR_Swap in either direction, the Request repeated after a Wait, a re-advertisement, a re-selection after SET_PDOS. A swap of ours as a sink that crosses the source's repeated Source_Capabilities is parked too: the source's AMS wins and ours is replayed from the new contract. A replay whose preconditions are gone (the partner renegotiated or detached meanwhile) is dropped and the OPM told; so is one wiped by a Hard Reset.
+One request is parked at a time; a newer one replaces it. What can be parked: a renegotiation, a DR_Swap, a PR_Swap in either direction, the Request repeated after a Wait, a re-advertisement, a re-selection after SET_PDOS, a capability query of ours (§5), which only takes the slot while nothing of the OPM's holds it and, dropped, costs the OPM nothing. A swap of ours as a sink that crosses the source's repeated Source_Capabilities is parked too: the source's AMS wins and ours is replayed from the new contract. A replay whose preconditions are gone (the partner renegotiated or detached meanwhile) is dropped and the OPM told; so is one wiped by a Hard Reset.
 
 ## 7. Resets
 
@@ -140,5 +142,4 @@ The states that watch VBUS (our VBUS coming up or draining in a PR_Swap, the new
 - Multi-chunk Extended messages, Alert, Get_Battery_Cap/Status, Get_Manufacturer_Info, Get_Revision, Get_Country_*: Not_Supported.
 - VDM discovery and alternate modes: every Structured VDM request is NAKed.
 - VCONN_Swap: rejected.
-- Get_Sink_Cap to the partner: never sent, so the partner's sink capabilities are unknown.
 - Temperature and event reporting in Status: declared unsupported rather than guessed.
