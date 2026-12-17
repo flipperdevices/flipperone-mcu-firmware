@@ -338,6 +338,9 @@ static uint32_t read_cci(UcsiPpm* ppm) {
     return (uint32_t)buf[0] | ((uint32_t)buf[1] << 8) | ((uint32_t)buf[2] << 16) | ((uint32_t)buf[3] << 24);
 }
 
+static void write_control_connector_1(UcsiPpm* ppm);
+static void ack_command_completed(UcsiPpm* ppm);
+
 static UcsiPpmStatus stub_i2c_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
     (void)ctx;
     (void)addr;
@@ -984,6 +987,7 @@ static bool test_cmd_get_connector_capability_drp(void) {
     cfg.connector_usb3_capable = false;
     ucsi_ppm_init(ppm, &cfg);
 
+    write_control_connector_1(ppm);
     uint8_t opcode = UCSI_PPM_OPCODE_GET_CONNECTOR_CAPABILITY;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &opcode);
 
@@ -1016,6 +1020,7 @@ static bool test_cmd_get_connector_capability_rp_only(void) {
     cfg.initial_cc_operation_mode = UcsiPpmCcModeRpOnly;
     ucsi_ppm_init(ppm, &cfg);
 
+    write_control_connector_1(ppm);
     uint8_t opcode = UCSI_PPM_OPCODE_GET_CONNECTOR_CAPABILITY;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &opcode);
 
@@ -1230,13 +1235,13 @@ static bool test_cmd_reset_returns_state_to_idle(void) {
 // Encodes CC Operation Mode (4 bits) at CONTROL bits 23..26:
 // bit 0 -> byte 2 bit 7, bits 1..3 -> byte 3 bits 0..2.
 static void pack_cc_op_mode(uint8_t* ctrl_byte2, uint8_t* ctrl_byte3, uint8_t bits) {
-    *ctrl_byte2 = (uint8_t)((*ctrl_byte2 & 0x7Fu) | ((bits & 0x01u) << 7));
+    *ctrl_byte2 = (uint8_t)(1u | ((bits & 0x01u) << 7)); // connector 1, then bit 23
     *ctrl_byte3 = (uint8_t)((*ctrl_byte3 & 0xF8u) | ((bits >> 1) & 0x07u));
 }
 
 // Encodes 3-bit Role field at CONTROL bits 23..25 (used by SET_UOR / SET_PDR).
 static void pack_role3(uint8_t* ctrl_byte2, uint8_t* ctrl_byte3, uint8_t bits) {
-    *ctrl_byte2 = (uint8_t)((*ctrl_byte2 & 0x7Fu) | ((bits & 0x01u) << 7));
+    *ctrl_byte2 = (uint8_t)(1u | ((bits & 0x01u) << 7)); // connector 1, then bit 23
     *ctrl_byte3 = (uint8_t)((*ctrl_byte3 & 0xFCu) | ((bits >> 1) & 0x03u));
 }
 
@@ -1268,6 +1273,7 @@ static bool test_cmd_set_ccom_rejects_empty(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
+    write_control_connector_1(ppm); // connector 1, no mode bit
     uint8_t op = UCSI_PPM_OPCODE_SET_CCOM;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
 
@@ -1375,6 +1381,7 @@ static bool test_cmd_set_pdr_rejects_all_zero(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
+    write_control_connector_1(ppm); // connector 1, no role bit
     uint8_t op = UCSI_PPM_OPCODE_SET_PDR;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
 
@@ -1399,6 +1406,7 @@ static bool test_cmd_get_pdos_own_source(void) {
     // bit 23 = 0 (own), byte 3 = pdo_offset 0, byte 4 bits 0..1 = num-1 = 1 (2 PDOs),
     // byte 4 bit 2 = 1 (Source).
     uint8_t payload[7] = {0};
+    payload[1] = 1u; // connector 1
     payload[2] = 0x00u; // ctrl[3] = offset 0
     payload[3] = (uint8_t)((1u & 0x03u) | (1u << 2)); // ctrl[4] = num=1+1, source=1
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
@@ -1428,6 +1436,7 @@ static bool test_cmd_get_pdos_own_sink(void) {
 
     // Source or Sink bit = 0 -> Sink.
     uint8_t payload[7] = {0};
+    payload[1] = 1u; // connector 1
     payload[3] = 0x00u; // num=1, source=0
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
@@ -1454,7 +1463,7 @@ static bool test_cmd_get_pdos_partner_no_partner(void) {
 
     // bit 23 = 1 — request partner PDOs; in v1 there's no partner.
     uint8_t payload[7] = {0};
-    payload[1] = 0x80u; // ctrl[2] bit 7 set
+    payload[1] = 0x81u; // connector 1, ctrl[2] bit 7 set
     payload[3] = (uint8_t)(0u | (1u << 2)); // 1 PDO, Source
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
@@ -1462,6 +1471,71 @@ static bool test_cmd_get_pdos_partner_no_partner(void) {
 
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_get_pdos_hands_over_the_pdos_there_are(void) {
+    // Linux counts the PDOs by Data Length and asks for the next four
+    // whenever four came back: no zero padding, nothing past the end.
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    cfg.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true);
+    cfg.source_caps.count = 2;
+    ucsi_ppm_init(ppm, &cfg);
+
+    uint8_t payload[7] = {0};
+    payload[1] = 1u; // connector 1
+    payload[3] = (uint8_t)(3u | (1u << 2)); // four asked, source
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    uint32_t cci = read_cci(ppm);
+    TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 8u);
+
+    ack_command_completed(ppm);
+    payload[2] = 2u; // offset past the end
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    cci = read_cci(ppm);
+    TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_connector_number_is_checked(void) {
+    // Every connector-scoped command: Non-existent Connector for 2 and for 0.
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+
+    static const uint8_t opcodes[] = {
+        UCSI_PPM_OPCODE_GET_CONNECTOR_CAPABILITY,
+        UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS,
+        UCSI_PPM_OPCODE_GET_PDOS,
+        UCSI_PPM_OPCODE_SET_UOR,
+        UCSI_PPM_OPCODE_SET_PDR,
+        UCSI_PPM_OPCODE_SET_CCOM,
+        UCSI_PPM_OPCODE_SET_POWER_LEVEL,
+    };
+    for(size_t i = 0; i < sizeof(opcodes); ++i) {
+        for(uint8_t connector = 0; connector <= 2; connector += 2) {
+            uint8_t payload[7] = {0};
+            payload[1] = connector;
+            ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+            uint8_t op = opcodes[i];
+            ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+            TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+            TEST_ASSERT(ppm->error_info == UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
+            ack_command_completed(ppm);
+        }
+    }
 
     ucsi_ppm_free(ppm);
     return true;
@@ -1475,6 +1549,7 @@ static bool test_cmd_get_pdos_out_of_range(void) {
 
     // Offset 6 + 4 PDOs = 10 > 7 (SPR cap).
     uint8_t payload[7] = {0};
+    payload[1] = 1u; // connector 1
     payload[2] = 6u; // ctrl[3] = offset 6
     payload[3] = (uint8_t)(3u | (1u << 2)); // num=3+1, source=1
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
@@ -1496,6 +1571,7 @@ static bool test_cmd_get_connector_status(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
+    write_control_connector_1(ppm);
     uint8_t op = UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
 
@@ -1544,7 +1620,8 @@ static bool test_cmd_error_info_flows_through(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
-    uint8_t op = UCSI_PPM_OPCODE_SET_PDR;
+    write_control_connector_1(ppm);
+    uint8_t op = UCSI_PPM_OPCODE_SET_PDR; // role 0: Invalid Command Specific Parameters
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
@@ -1587,6 +1664,7 @@ static bool test_cmd_error_info_is_the_last_failure(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
+    write_control_connector_1(ppm);
     uint8_t op = UCSI_PPM_OPCODE_SET_PDR; // role=0: Invalid Command Specific Parameters
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
     TEST_ASSERT(ppm->error_info == UCSI_PPM_ERR_INVALID_CMD_PARAMS);
@@ -5128,7 +5206,15 @@ static uint64_t read_packed_field(const uint8_t* buf, uint32_t bit_offset, uint3
 
 // Sends GET_CONNECTOR_STATUS via the regfile transport and reads the 19-byte
 // response into `out_payload`. Returns the resulting CCI.
+// CONTROL bytes 1..7 with Connector Number 1 and nothing else.
+static void write_control_connector_1(UcsiPpm* ppm) {
+    uint8_t payload[7] = {0};
+    payload[1] = 1u;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+}
+
 static uint32_t send_get_connector_status(UcsiPpm* ppm, uint8_t* out_payload) {
+    write_control_connector_1(ppm);
     uint8_t op = UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
     ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 19, out_payload);
@@ -5300,6 +5386,57 @@ static bool test_cs_bcd_pd_version_is_the_negotiated_revision(void) {
     uint8_t resp[19];
     send_get_connector_status(ppm, resp);
     TEST_ASSERT(read_packed_field(resp, 70u, 16u) == 0x0200u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_concap_partner_pd_revision_is_the_contracts(void) {
+    // GET_CONNECTOR_CAPABILITY bits 27..28: the Linux driver re-reads the
+    // command after a connector change for this field. 2 is PD 3.0, as in
+    // the PD header; 0 without a contract.
+    UcsiPpm* ppm = mock_attach(false);
+    uint8_t msg[4];
+    write_control_connector_1(ppm);
+    uint8_t opcode = UCSI_PPM_OPCODE_GET_CONNECTOR_CAPABILITY;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &opcode);
+    ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 4, msg);
+    TEST_ASSERT(((msg[3] >> 3) & 0x3u) == 0u);
+    ack_command_completed(ppm);
+
+    drive_sink_contract(ppm, 3000);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    write_control_connector_1(ppm);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &opcode);
+    ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 4, msg);
+    TEST_ASSERT(((msg[3] >> 3) & 0x3u) == 2u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cs_new_source_caps_in_a_contract_change_provider_caps(void) {
+    // UCSI 3.0 Table 6-44 bit 5: the partner's provider capabilities changed.
+    // The first list and the same list again are not a change.
+    UcsiPpm* ppm = mock_attach(false);
+    drive_sink_contract(ppm, 3000);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    uint8_t resp[19];
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(!(read_packed_field(resp, 0u, 16u) & UCSI_PPM_CSC_SUPPORTED_PROVIDER_CAPS));
+    ack_command_completed(ppm);
+
+    const uint32_t same = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, &same, 1);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_SUPPORTED_PROVIDER_CAPS));
+
+    const uint32_t other[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, 0x01u /* Source_Capabilities */, other, 2);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_SUPPORTED_PROVIDER_CAPS);
+    TEST_ASSERT(ppm->pe_received_pdo_count == 2u);
+
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -5768,6 +5905,7 @@ static void build_set_power_level_payload(
     bool is_source,
     uint16_t op_current_ma) {
     memset(payload, 0, 7);
+    payload[1] = 1u; // connector 1
     // Bit 23 = byte 2 bit 7.
     if(is_source) payload[1] |= (uint8_t)(1u << 7);
     // Bits 36..42 = 7 bits starting at byte 3 bit 4.
@@ -6394,8 +6532,8 @@ static uint32_t send_get_pdos_partner(
     uint8_t* out_payload,
     size_t out_len) {
     uint8_t payload[7] = {0};
-    // bit 23 = byte 2 bit 7 — Partner PDO.
-    payload[1] = (uint8_t)(1u << 7);
+    // connector 1; bit 23 = byte 2 bit 7 — Partner PDO.
+    payload[1] = (uint8_t)(1u | (1u << 7));
     // byte 3 = PDO Offset.
     payload[2] = pdo_offset;
     // byte 4 bits 0..1 = num-1; bit 2 = Source PDO.
@@ -9734,8 +9872,9 @@ static bool test_prl_detach_resets_counter(void) {
 
 static bool test_notify_mask_zero_blocks_alert(void) {
     // Default notification_mask = 0 after init. notify_connector_change must
-    // still accumulate the bitmap and stamp CCI.Connector Change Indicator,
-    // but must NOT raise the alert callback.
+    // still accumulate the bitmap, but neither raise the alert callback nor
+    // stamp CCI.Connector Change Indicator: an OPM that has just sent
+    // PPM_RESET expects a CCI with nothing but its Reset Completed.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -9750,7 +9889,7 @@ static bool test_notify_mask_zero_blocks_alert(void) {
     TEST_ASSERT(ppm->connector_status_change == UCSI_PPM_CSC_CONNECT_CHANGE);
     const uint32_t cci = read_cci(ppm);
     const uint32_t conn = (cci >> UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT) & 0x7Fu;
-    TEST_ASSERT(conn == UCSI_PPM_NUM_CONNECTORS);
+    TEST_ASSERT(conn == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -11297,6 +11436,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_get_pdos_own_source),
     TEST_ENTRY(test_cmd_get_pdos_own_sink),
     TEST_ENTRY(test_cmd_get_pdos_partner_no_partner),
+    TEST_ENTRY(test_cmd_get_pdos_hands_over_the_pdos_there_are),
+    TEST_ENTRY(test_cmd_connector_number_is_checked),
     TEST_ENTRY(test_cmd_get_pdos_out_of_range),
 
     // L2 GET_CONNECTOR_STATUS / GET_ERROR_STATUS.
@@ -11478,6 +11619,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cs_type_c_current_is_the_pom_without_a_contract),
     TEST_ENTRY(test_cs_source_pom_is_our_rp),
     TEST_ENTRY(test_cs_bcd_pd_version_is_the_negotiated_revision),
+    TEST_ENTRY(test_concap_partner_pd_revision_is_the_contracts),
+    TEST_ENTRY(test_cs_new_source_caps_in_a_contract_change_provider_caps),
     TEST_ENTRY(test_cs_detach_sets_connect_change),
     TEST_ENTRY(test_cs_src_partner_type_and_direction),
     TEST_ENTRY(test_cs_orientation_cc2_flipped),

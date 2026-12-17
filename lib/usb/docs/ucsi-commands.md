@@ -40,7 +40,7 @@ A failure is Command Completed plus Error; Not Supported is Command Completed wi
 
 **Host interrupt after a command.** For every command but two the interrupt is raised when Command Completed Notification Enable (SET_NOTIFICATION_ENABLE bit 0) is set in the mask as it was either before or after the command, so a command cannot silence its own completion. The two exceptions always raise it: PPM_RESET, which clears the mask and would otherwise never be seen to finish, and ACK_CC_CI, because the ACK that confirms a SET_NOTIFICATION_ENABLE which turned notifications off is itself waited for.
 
-**Connector Number.** SET_PDOS accepts 1 or 0, the "all connectors" form the command defines. CONNECTOR_RESET, GET_CURRENT_CAM, GET_CABLE_PROPERTY and SET_SINK_PATH accept 1 only. The other connector-scoped commands ignore it: with one connector there is nothing else it could select.
+**Connector Number.** SET_PDOS accepts 1 or 0, the "all connectors" form the command defines. Every other connector-scoped command (CONNECTOR_RESET, GET_CONNECTOR_CAPABILITY, GET_CONNECTOR_STATUS, GET_PDOS, GET_CURRENT_CAM, GET_CABLE_PROPERTY, SET_UOR, SET_PDR, SET_CCOM, SET_POWER_LEVEL, SET_SINK_PATH) accepts 1 only, checked before anything else about the command.
 
 ## 3. Errors
 
@@ -48,7 +48,7 @@ A failed command stores one bit of the 16-bit Error Information (UCSI 3.0 Table 
 
 | Bit | Error                       | Produced by                                                                                                                              |
 |----:|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
-|   1 | Non-existent Connector      | Connector Number other than 1 (other than 0 or 1 for SET_PDOS) in the commands that check it (§2)                                        |
+|   1 | Non-existent Connector      | Connector Number other than 1 (other than 0 or 1 for SET_PDOS) in a connector-scoped command (§2)                                          |
 |   2 | Invalid Command Parameters  | SET_CCOM with an empty mode set or Disabled without `supports_disabled_state`; SET_UOR/SET_PDR with both Initiate bits, SET_PDR all zero; SET_POWER_LEVEL without a contract in the role its Source/Sink bit names; GET_PDOS out of range; GET_CABLE_PROPERTY without a partner; a bad or out-of-order SET_PDOS list |
 |   4 | CC Communication Error      | a parked message was lost (§5); the protocol layer's queue was full; GET_PDOS for partner PDOs with none received                         |
 |   5 | Dead Battery                | CONNECTOR_RESET or SET_PDR Initiate Source as a sink without other power                                                                 |
@@ -64,7 +64,7 @@ A message the command queues is refused only by a full protocol-layer queue (fou
 
 ## 4. Connector change notifications
 
-Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`. It ORs the bits into the Connector Status Change bitmap that GET_CONNECTOR_STATUS reports and clears on read, stamps connector 1 into the CCI Connector Change Indicator without touching the other CCI bits, and raises the host interrupt only when the bits intersect the SET_NOTIFICATION_ENABLE mask (bits 1..15 of the mask are the same positions as the bits of the bitmap, except that the mask has Sink Path Status Change at bit 16 while the bitmap has it at bit 13; nothing raises that bit, so the gate is a plain AND today). The bitmap accumulates whether or not the interrupt goes out and whatever commands follow, so a polling OPM misses nothing; the indicator lives only until the next command (§2).
+Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`. It ORs the bits into the Connector Status Change bitmap that GET_CONNECTOR_STATUS reports and clears on read, and, only when the bits intersect the SET_NOTIFICATION_ENABLE mask, stamps connector 1 into the CCI Connector Change Indicator without touching the other CCI bits and raises the host interrupt (bits 1..15 of the mask are the same positions as the bits of the bitmap, except that the mask has Sink Path Status Change at bit 16 while the bitmap has it at bit 13; nothing raises that bit, so the gate is a plain AND today). The bitmap accumulates whether or not the interrupt goes out and whatever commands follow, so a polling OPM misses nothing; the indicator lives only until the next command (§2). A change the mask keeps quiet leaves CCI alone too: the Linux driver sends PPM_RESET with every notification off and then expects a CCI with nothing but Reset Completed.
 
 | Event                                                           | Bits                                                                                                   |
 |-----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
@@ -72,13 +72,14 @@ Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`.
 | Contract established, either role                               | Power Operation Mode Change, Negotiated Power Level Change; plus Power Direction Changed and Partner Changed when it is the first contract after a PR_Swap |
 | PR_Swap done, then the partner proved not PD capable in the new role (the policy engine gave up waiting for Source_Capabilities or a Request) | Power Direction Changed, Partner Changed, later than ideal, but within the OPM's 5 s swap wait |
 | DR_Swap accepted, ours or the partner's                         | Partner Changed                                                                                        |
+| Source_Capabilities inside a sink contract with a list other than the contract's | Supported Provider Capabilities Change; the renegotiation that follows raises its own bits |
 | The partner's Rp settles at another Type-C Current while we sink without a contract | Power Operation Mode Change                                                               |
 | Parked AMS lost (§5)                                            | Error, with CC Communication Error in Error Information                                                |
 | Partner refused a swap or Request the OPM started (a Wait to a Request is asked again after tSinkRequest first, and the retry's answer counts) | Error, with Partner Rejected Swap or Contract Negotiation Failure |
 | Hard Reset completed, ours or the partner's                     | PD Reset Complete; plus Error with the Hard Reset bit when it ended an AMS the OPM started              |
 | A Soft_Reset, or the Error Recovery a failed PR_Swap ends in (policy-engine.md §5), ended an AMS the OPM started | Error, with CC Communication Error in Error Information |
 
-Nothing raises External Supply Change, Attention, Supported Provider Capabilities Change, Supported CAM Change, Battery Charging Status Change or Sink Path Status Change (SET_SINK_PATH is the OPM's own doing, and the detach that restores the path raises Connect Change anyway).
+Nothing raises External Supply Change, Attention, Supported CAM Change, Battery Charging Status Change or Sink Path Status Change (SET_SINK_PATH is the OPM's own doing, and the detach that restores the path raises Connect Change anyway).
 
 ## 5. Parked AMS
 
@@ -94,7 +95,7 @@ The kernel the device ships with (`drivers/usb/typec/ucsi/ucsi.c`) does this; an
 2. PPM_RESET, polls for Reset Completed.
 3. SET_NOTIFICATION_ENABLE with Command Completed only, then GET_CAPABILITY, GET_CONNECTOR_CAPABILITY and GET_CONNECTOR_STATUS, each followed by ACK_CC_CI. GET_PDOS for our own PDOs only if GET_CAPABILITY advertised the PDO Details bit.
 4. SET_NOTIFICATION_ENABLE with the connector change bits it wants.
-5. On a connector change: GET_CONNECTOR_STATUS, which clears the bitmap, then ACK_CC_CI with Connector Change Acknowledge. With a PD contract it repeats GET_CONNECTOR_CAPABILITY for the Partner PD Revision field, which we leave 0; GET_PDOS for the partner only with the PDO Details bit, GET_CABLE_PROPERTY only with the Cable Details bit.
+5. On a connector change: GET_CONNECTOR_STATUS, which clears the bitmap, then ACK_CC_CI with Connector Change Acknowledge. With a PD contract it repeats GET_CONNECTOR_CAPABILITY for the Partner PD Revision field; GET_PDOS for the partner only with the PDO Details bit, GET_CABLE_PROPERTY only with the Cable Details bit.
 6. On a failed command: ACK_CC_CI first, then GET_ERROR_STATUS.
 
 ## 7. Commands
@@ -109,9 +110,9 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 
 **SET_NOTIFICATION_ENABLE.** Stores the 17-bit mask. Bit 0 gates the interrupt after a command, bits 1..15 the interrupt for connector changes (§4). Bit 16 is stored and never used.
 
-**GET_CAPABILITY.** bmAttributes comes from the product's `UcsiPpmConfig` flags: USB PD and Power Source VBUS on the device. The rest are library constants: one connector, no alternate modes, bcdBCVersion 0, bcdPDVersion 0x0300, bcdUSBTypeCVersion 0x0200. bmOptionalFeatures carries the SET_POWER_LEVEL bit, which the spec requires set, and otherwise the product's flags; the product sets none, although the SET_CCOM, PDO Details (GET_PDOS) and Cable Details (GET_CABLE_PROPERTY) commands are implemented. The Linux driver honours the bits, so on the device it never sends GET_PDOS or GET_CABLE_PROPERTY, and the partner's PDOs do not reach its power supply sysfs.
+**GET_CAPABILITY.** bmAttributes comes from the product's `UcsiPpmConfig` flags: USB PD, Type-C Current and Power Source VBUS on the device. The rest are library constants: one connector, no alternate modes, bcdBCVersion 0, bcdPDVersion 0x0300, bcdUSBTypeCVersion 0x0200. bmOptionalFeatures carries the SET_POWER_LEVEL bit, which the spec requires set, and otherwise the product's flags: on the device SET_CCOM, PDO Details (GET_PDOS), Cable Details (GET_CABLE_PROPERTY), PD Reset Notification and Negotiated Power Level Change, the ones implemented. The Linux driver honours the bits: it sends GET_PDOS and GET_CABLE_PROPERTY only for them, and the partner's PDOs reach its power supply sysfs through GET_PDOS.
 
-**GET_CONNECTOR_CAPABILITY.** From the configured CC operation mode, not the one SET_CCOM may have changed. The product configures DRP: Operation Mode DRP, USB 2.0, Provider, Consumer, all four Swap bits. Everything else, Partner PD Revision included, is 0.
+**GET_CONNECTOR_CAPABILITY.** From the configured CC operation mode, not the one SET_CCOM may have changed. The product configures DRP: Operation Mode DRP, USB 2.0 and USB 3.x, Provider, Consumer, all four Swap bits. Partner PD Revision is the revision the contract runs at, coded as in the PD header (1 for 2.0, 2 for 3.0), 0 without a contract; the Linux driver re-reads the command after a connector change for it. Everything else is 0.
 
 **SET_CCOM.** An empty mode set is Invalid Command Parameters. Of the modes offered the most capable wins: DRP, Rp only, Rd only, Disabled; Disabled is refused unless `supports_disabled_state` is configured. The new mode is presented on CC from the next time Type-C starts detection: at once when the port is Unattached (the running toggle is restarted) or Disabled, and after the detach when a partner is attached.
 
@@ -121,7 +122,7 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 
 **GET_CURRENT_CAM.** Answers 0xFF, not in any alternate mode. Not Supported would be correct too, but the Linux driver sends this after partner changes when it has alternate modes registered for the partner, and logs an error on refusal; with no alternate modes in the library 0xFF is the truth.
 
-**GET_PDOS.** Our own PDOs come from `config.source_caps`/`sink_caps` as they stand, including a list replaced by SET_PDOS, and not the list SET_POWER_LEVEL trimmed: that cut lives in the policy engine. Partner PDOs are the last Source_Capabilities received as a sink; asking for partner Sink PDOs, or for partner Source PDOs when none were received, is CC Communication Error, since Get_Sink_Cap is never sent and an empty cache means a non-PD partner or none. Offset plus count above 7 is Invalid Command Parameters; within range, entries past the end of the list come back as zero PDOs and Data Length is still 4 times the count asked. Source Capabilities Type and Range are ignored.
+**GET_PDOS.** Our own PDOs come from `config.source_caps`/`sink_caps` as they stand, including a list replaced by SET_PDOS, and not the list SET_POWER_LEVEL trimmed: that cut lives in the policy engine. Partner PDOs are the last Source_Capabilities received as a sink; asking for partner Sink PDOs, or for partner Source PDOs when none were received, is CC Communication Error, since Get_Sink_Cap is never sent and an empty cache means a non-PD partner or none. Offset plus count above 7 is Invalid Command Parameters; within range, the answer holds the PDOs there are from the offset, none past the end, and Data Length is 4 times their number: the OPM counts them by it, and the Linux driver asks for the next four whenever four came back. Source Capabilities Type and Range are ignored.
 
 **GET_CABLE_PROPERTY.** Without an attached partner Invalid Command Parameters. The stack never talks to the cable plug (no SOP'), so it reports the floor Type-C guarantees for a cable without an e-marker: 480 Mb/s, 3 A, VBUS in cable, passive, Type-C plug at the far end, latency unknown.
 

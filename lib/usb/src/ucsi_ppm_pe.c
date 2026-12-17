@@ -1124,7 +1124,17 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
                 (void)pe_defer_ams(ppm, PeDeferredAmsPrSwapToSource, 0u, false);
             }
         }
-        ppm->pe_received_pdo_count = (uint8_t)(msg->object_count <= UCSI_PPM_MAX_PDOS ? msg->object_count : UCSI_PPM_MAX_PDOS);
+        // Inside a contract a list other than the one the contract was made
+        // on is a change of the partner's provider capabilities for the OPM
+        // (UCSI 3.0 Table 6-44 bit 5); the first list, and the same list
+        // again, are not.
+        const uint8_t count = (uint8_t)(msg->object_count <= UCSI_PPM_MAX_PDOS ? msg->object_count : UCSI_PPM_MAX_PDOS);
+        const bool changed = ppm->pe_explicit_contract &&
+                             (count != ppm->pe_received_pdo_count || memcmp(ppm->pe_received_pdos, msg->objects, sizeof(uint32_t) * count) != 0);
+        if(changed) {
+            ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_SUPPORTED_PROVIDER_CAPS);
+        }
+        ppm->pe_received_pdo_count = count;
         for(uint8_t i = 0; i < ppm->pe_received_pdo_count; ++i) {
             ppm->pe_received_pdos[i] = msg->objects[i];
             const uint32_t p = msg->objects[i];
