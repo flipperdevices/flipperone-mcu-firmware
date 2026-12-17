@@ -318,7 +318,7 @@ UcsiPpmStatus ucsi_ppm_phy_read_vbusok(UcsiPpm* ppm, bool* out_vbus_ok) {
     return UcsiPpmStatusOk;
 }
 
-UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
+UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc, bool rp_on_both) {
     // SWITCHES0 for source: assert Rp via PU_EN_CCx, route MEAS to the same
     // CC, drop the sink PDWN bits the chip may have latched while toggling.
     // We do this with a single write (RMW preserves VCONN_CC* alone) because
@@ -331,6 +331,9 @@ UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc)
         sw0_value |= (1u << 2) | (1u << 6); // MEAS_CC1, PU_EN1
     } else if(cc == UcsiPpmPhyCc2) {
         sw0_value |= (1u << 3) | (1u << 7); // MEAS_CC2, PU_EN2
+    }
+    if(rp_on_both) {
+        sw0_value |= (1u << 6) | (1u << 7); // PU_EN1, PU_EN2
     }
     UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegSwitches0, sw0_mask, sw0_value);
     if(s != UcsiPpmStatusOk) return s;
@@ -377,15 +380,16 @@ UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src
 // --- PD path ---------------------------------------------------------------
 
 UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
-    // Stop the toggle FSM — once TOGSS has settled the chip needs TOGGLE=0
-    // to fully arm PD receive. Many FUSB302 reference drivers stop toggle
-    // post-settle for the same reason. Preserve other CONTROL2 bits.
-    UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl2, 1u /* TOGGLE */, 0u);
-    if(s != UcsiPpmStatusOk) return s;
+    // The receiver is off while the toggle runs, and it stays off until the
+    // last write below. Everything that empties a FIFO happens before that: a
+    // flush while a frame comes in leaves the frame in the FIFO without its
+    // SOP token, read back as garbage though the chip acknowledged it, and a
+    // partner that advertises the moment VBUS is up puts its first frame
+    // exactly there (docs/protocol.md §2).
 
     // Reset only the PD logic block — clears any stale RX FIFO / framer
     // state from before the role was decided. RESET.PD_RESET self-clears.
-    s = ucsi_ppm_phy_pd_reset(ppm);
+    UcsiPpmStatus s = ucsi_ppm_phy_pd_reset(ppm);
     if(s != UcsiPpmStatusOk) return s;
 
     // Start the attached session with empty FIFOs. Between the toggle
@@ -410,7 +414,15 @@ UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     if(n_retries > 3u) n_retries = 3u;
     const uint8_t mask = (uint8_t)((1u << 0 /* AUTO_RETRY */) | (3u << 1 /* N_RETRIES */) | (1u << 3 /* AUTO_SOFTRESET */) | (1u << 4 /* AUTO_HARDRESET */));
     const uint8_t val = (uint8_t)((1u << 0) | ((uint32_t)n_retries << 1));
-    return phy_rmw_reg(ppm, Fusb302RegControl3, mask, val);
+    s = phy_rmw_reg(ppm, Fusb302RegControl3, mask, val);
+    if(s != UcsiPpmStatusOk) {
+        return s;
+    }
+
+    // Stop the toggle FSM last — once TOGSS has settled the chip needs
+    // TOGGLE=0 to arm PD receive, and from here every frame it takes is
+    // acknowledged and read whole. Preserve other CONTROL2 bits.
+    return phy_rmw_reg(ppm, Fusb302RegControl2, 1u /* TOGGLE */, 0u);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_set_retries(UcsiPpm* ppm, uint8_t n_retries) {
@@ -564,11 +576,12 @@ UcsiPpmStatus ucsi_ppm_phy_stage_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* ac
     if(!phy_msg_is_sendable(ack)) {
         return UcsiPpmStatusInvalidArg;
     }
-    if(ppm->phy_tx_staged) {
-        const UcsiPpmStatus s = ucsi_ppm_phy_flush_tx(ppm);
-        if(s != UcsiPpmStatusOk) {
-            return s;
-        }
+    // Always, not only when a GoodCRC is believed staged: a verdict presumed
+    // lost after the drain window leaves the chip holding what it holds, and
+    // whatever that is would go out in front of this GoodCRC.
+    const UcsiPpmStatus fs = ucsi_ppm_phy_flush_tx(ppm);
+    if(fs != UcsiPpmStatusOk) {
+        return fs;
     }
     uint8_t buf[PHY_TX_FRAME_MAX];
     const size_t len = phy_build_frame(buf, ack, false);

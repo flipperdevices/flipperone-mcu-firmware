@@ -30,6 +30,11 @@ typedef struct {
     uint16_t header;
     uint32_t objects[UCSI_PPM_PHY_MAX_OBJECTS];
     uint8_t object_count; // 0..7; control messages use 0
+    // Set by the policy engine on the first message of an AMS of ours, read
+    // by the protocol layer: the partner's frame in place of its GoodCRC is a
+    // collision for this one and a Protocol Error for any other
+    // (docs/protocol.md §6). The PHY ignores it.
+    bool ams_first;
 } UcsiPpmPhyPdMsg;
 
 // PD Message Header Specification Revision, bits 7:6 (PD R3.0 §6.2.1.1.5).
@@ -236,6 +241,9 @@ struct UcsiPpm {
     bool tc_role_is_src;
     uint32_t tc_attach_wait_start_ms;
     bool tc_vbus_seen;
+    // AttachWait.SRC has the product's discharge path on while VBUS is
+    // above vSafe0V.
+    bool tc_attach_wait_discharging;
     // Debounced STATUS0.BC_LVL on the active CC pin. Cached so the sink
     // current limit can be recomputed without another I2C round trip.
     // `pending` holds a candidate that has not sat still for tPDDebounce yet:
@@ -334,6 +342,10 @@ struct UcsiPpm {
     bool prl_tx_retry_pending;
     UcsiPpmPhyPdMsg prl_tx_retry_msg;
     uint8_t prl_tx_collisions;
+    // The frame collided once too often; PE hears of it once the frames the
+    // chip holds, which came before anything PE would send in answer, are
+    // delivered.
+    bool prl_tx_give_up_pending;
     // The chip refused the FIFO write of the next frame due out, the queue's
     // head or prl_tx_retry_msg (NACK on the bus — it does that for a while after the
     // power-role flip). The frame stays where it is and the write is tried
@@ -377,6 +389,8 @@ struct UcsiPpm {
     // The advertisement in SrcSendCapabilities got its GoodCRC: the partner
     // has a PD engine, SenderResponse runs instead of SourceCapability.
     bool pe_src_caps_acked;
+    // SrcRecover: tPSHardReset is over and our VBUS is off, draining.
+    bool pe_src_recover_vbus_off;
     // SrcRecover: VBUS has drained to vSafe0V and tSrcRecover is running.
     bool pe_src_recover_drained;
     // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none. Every
@@ -430,6 +444,22 @@ struct UcsiPpm {
     // In SrcTransitionSupply: the product has reported the supply ready. PS_RDY
     // also waits for VBUS to be at the new voltage, polled from the tick.
     bool pe_src_supply_ready;
+    // SrcTransitionSupply: the Accept's GoodCRC, or the end of the verdict
+    // window on it, starts tSrcTransition; the supply is told to move when
+    // that has passed, never with the Accept (docs/policy-engine.md §3).
+    bool pe_src_accept_acked;
+    uint32_t pe_src_accept_acked_at_ms;
+    bool pe_src_supply_commanded;
+    // The first message of the AMS this state waits on has been acknowledged.
+    // From then on a message the state does not expect is a Protocol Error;
+    // before, the partner never saw ours and its message is handled as from
+    // Ready (docs/policy-engine.md §7). Cleared on every state change.
+    bool pe_ams_started;
+    // A chunk of a multi-chunk Extended message arrived in Ready: the
+    // Not_Supported for it goes out once tChunkingNotSupported has passed.
+    bool pe_chunk_pending;
+    uint32_t pe_chunk_at_ms;
+    uint8_t pe_chunk_type;
 
     // Accumulated Connector Status Change bitmap (UCSI 3.0 Table
     // 6-44). PE / TC layers OR new bits in via ucsi_ppm_notify_connector_change;

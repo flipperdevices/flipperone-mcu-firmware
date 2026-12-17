@@ -18,7 +18,7 @@ Terms:
 |---|---|---|
 | Disabled | the connector presents nothing | terminations open, no toggle |
 | Unattached | looking for a partner | the chip's toggle, its own detection loop, presents Rp or Rd and stops on a partner |
-| AttachWait | the toggle stopped on a partner; debouncing before we commit | measured and transmit pin locked to the settled one; Rp on it as a source, Rd on both pins as a sink |
+| AttachWait | the toggle stopped on a partner; debouncing before we commit | measured and transmit pin locked to the settled one; Rp on both pins as a source, Rd on both pins as a sink |
 | Attached.SRC | partner attached, we source VBUS | Rp on the active pin, our VBUS on, PD enabled |
 | Attached.SNK | partner attached, we draw from its VBUS | Rd, PD enabled |
 | ErrorRecovery | a forced disconnect in progress | terminations open for tErrorRecovery |
@@ -28,8 +28,8 @@ The CC operation mode picks the toggle mode: Rp only, Rd only, DRP, or Disabled.
 ## 2. Attach
 
 1. **Unattached.** The toggle runs in the configured mode (source only, sink only, DRP) and is set to stop on Rd only, never on Ra alone: Type-C needs Rd before a source may leave Unattached, and an e-marked cable with nothing on its far end presents Ra, which would otherwise have the chip settle, fail the check below and restart every 160 ms for as long as the cable is in. A result that is not one of the four source/sink-on-CC1/CC2 outcomes (the Audio Accessory, Ra on both pins, is not supported) restarts the toggle.
-2. **AttachWait.** The toggle result gives the pin and the role. The measured and transmit pin are locked to it and our termination written: Rp at the configured current (`source_rp_current`, 1.5 A on the device) as a source, Rd on both pins as a sink. A source does not drive VBUS yet, as 5 V on VBUS bleeds into the CC sense during the debounce. After tCCDebounce (100 ms, the spec's lower bound) a source commits or fails; a sink may also wait for VBUS, up to 500 ms from entry, after which the port goes back to Unattached as a failed attach.
-3. **Commit as a source.** After the debounce BC_LVL must read the Rd level that matches our Rp: a partner with Rd on the other pin, an Ra-only adapter or a glitch fails here and the port goes back to Unattached. At Rp 3 A a live Rd sits near 1.68 V, above the 1.23 V where the chip's top code starts, so it reads the same code as "no Rd"; there only Ra fails the check and the comparator (§4) catches a bad attach later. Then our VBUS is switched on through the product hook.
+2. **AttachWait.** The toggle result gives the pin and the role. The measured and transmit pin are locked to it and our termination written: Rp at the configured current (`source_rp_current`, 1.5 A on the device) on both pins as a source (Type-C R2.5 §4.5.2.2.8.1), Rd on both pins as a sink. A source does not drive VBUS yet, as 5 V on VBUS bleeds into the CC sense during the debounce. After tCCDebounce (100 ms, the spec's lower bound) a source commits or fails; a sink may also wait for VBUS, up to 500 ms from entry, after which the port goes back to Unattached as a failed attach.
+3. **Commit as a source.** After the debounce BC_LVL must read the Rd level that matches our Rp: a partner with Rd on the other pin, an Ra-only adapter or a glitch fails here and the port goes back to Unattached. At Rp 3 A a live Rd sits near 1.68 V, above the 1.23 V where the chip's top code starts, so it reads the same code as "no Rd"; there only Ra fails the check and the comparator (§4) catches a bad attach later. VBUS must be at vSafe0V (0.8 V), read through the comparator: a partner still driving it, or our own from the session before, keeps the port in AttachWait, polled every 10 ms with the product's discharge path on; past tVBUSOFF (650 ms) the attach is given up through Error Recovery (§5). Then Rp stays on the connected pin alone and our VBUS is switched on through the product hook.
 4. **Commit as a sink.** VBUS from the partner must be present. The chip's VBUS-OK interrupt reports it while in AttachWait; if VBUS rose earlier (while still Unattached, or before the chip was initialised, when no edge ever fires) the status register is read instead. The current Rp advertisement is read once here, raw rather than through the debouncer (§4), because there is no earlier value to debounce against and the chip only interrupts on a change.
 5. **Attached.** The chip answers received PD frames with GoodCRC on its own; its header is given our power role and the policy engine's data role (at attach the data role follows the power role: source is DFP). PD reception is enabled with the transmit retry count set to 2 (nRetryCount for R3.x), and the policy engine is started in the matching role. The OPM gets Connect Change, Partner Changed and Power Operation Mode Change.
 
@@ -101,6 +101,8 @@ Every register write this layer makes to configure the chip goes through `tc_phy
 |---|---|---|---|
 | tCCDebounce | 100 ms | 100..200 ms | the lower bound; the AttachWait give-up covers the rest |
 | AttachWait give-up (sink) | 500 ms | none | five debounces without VBUS means the attach was bogus |
+| tVBUSOFF | 650 ms | 650 ms maximum | a source gives up waiting for vSafe0V |
+| VBUS poll in AttachWait.SRC | 10 ms | none | |
 | tPDDebounce | 15 ms | 10..20 ms | middle of the window |
 | tSrcRecover | 1 s | 0.66..1 s | the upper bound: a source may use all of it |
 | tErrorRecovery | 100 ms | 25 ms minimum | the Linux tcpm value, with its field experience |

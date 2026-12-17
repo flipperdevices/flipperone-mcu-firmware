@@ -155,6 +155,18 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 // handed over, and the partner only now has something to answer.
 void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 
+// PRL read the partner's message where the GoodCRC to a frame of ours was
+// due, and that frame was not the first of an AMS of ours: the AMS under way
+// is cut short, a Protocol Error (PD R3.2 §7.1.1). PE starts the reset the
+// state calls for and returns true, and the partner's message is dropped;
+// false when the state has nothing to reset, or when the message is the
+// answer the state waits for (then the verdict was lost, not the frame).
+bool ucsi_ppm_pe_on_tx_preempted(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
+// Whether a received message is the one the state waits for in answer to the
+// frame in flight: with it in hand that frame was delivered, whatever became
+// of its verdict.
+bool ucsi_ppm_pe_tx_answered_by(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
+
 // Periodic timer-tick — called from ucsi_ppm_tick after TC tick. Drives
 // SenderResponseTimer / PSTransitionTimer / SinkWaitCapTimer expiry.
 void ucsi_ppm_pe_tick(UcsiPpm* ppm);

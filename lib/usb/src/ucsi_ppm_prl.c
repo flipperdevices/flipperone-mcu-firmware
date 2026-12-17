@@ -17,6 +17,7 @@
 #define MSG_HDR_NUM_OBJ_MASK   ((uint16_t)(0x07u << MSG_HDR_NUM_OBJ_SHIFT))
 #define PD_MSG_TYPE_GOODCRC    0x01u
 #define PD_MSG_TYPE_SOFT_RESET 0x0Du
+#define PD_MSG_TYPE_REQUEST    0x02u // with data objects
 
 // MessageIDCounter wraps after 0..7 (PD R3.0 §6.8.1 nMessageIDCount = 7).
 #define PRL_MSG_ID_WRAP 8u
@@ -42,8 +43,8 @@ UcsiPpmStatus ucsi_ppm_prl_init(UcsiPpm* ppm) {
 // above the partner's revision, so our outgoing revision is the lower of the
 // two. It only ratchets down — a partner that starts speaking R3.0 later in
 // the same connection does not lift us back up, because the messages we
-// already sent committed us. Only detach clears the ratchet; Soft_Reset and
-// Hard Reset keep it (ucsi_ppm_prl_reset).
+// already sent committed us. A detach and a Hard Reset clear the ratchet
+// (ucsi_ppm_prl_reset); a Soft_Reset keeps it.
 static void prl_observe_spec_rev(UcsiPpm* ppm, uint16_t header) {
     uint8_t peer = (uint8_t)((header & MSG_HDR_SPEC_REV_MASK) >> MSG_HDR_SPEC_REV_SHIFT);
     // 00b is the deprecated R1.0 encoding; treat it as R2.0 rather than as a
@@ -76,10 +77,9 @@ uint8_t ucsi_ppm_prl_retry_count(const UcsiPpm* ppm) {
 }
 
 // Soft_Reset and Hard Reset both land here, the Hard Reset through
-// ucsi_ppm_prl_reset. Neither renegotiates the PD revision: they resynchronise
-// MessageID counters with the same partner, and that partner is no newer than
-// it was. Only a new attach may raise us back to R3.0 — see
-// ucsi_ppm_prl_reset_spec_rev, called from the detach path.
+// ucsi_ppm_prl_reset, which also starts the revision over as the spec has it
+// (§6.1.3.1). A Soft_Reset resynchronises MessageID counters with the same
+// partner at the same revision.
 UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm) {
     ppm->prl_next_tx_msg_id = 0u;
     ppm->prl_last_rx_msg_id = 0u;
@@ -103,6 +103,9 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
     // acknowledgement of ours is on the wire. After a Soft_Reset of ours it
     // may be: the chip is untouched, and that frame waits for it.
     ppm->prl_tx_goodcrc_recent = false;
+    // A Hard Reset starts the revision over (PD R3.2 §6.1.3.1: the detection
+    // runs again, from the highest we support); a Soft_Reset keeps it.
+    ucsi_ppm_prl_reset_spec_rev(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -353,6 +356,8 @@ uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
     return wait;
 }
 
+static void prl_deliver_give_up(UcsiPpm* ppm);
+
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     // INT_N low means the chip has something to say first: a frame coming
     // in, a verdict, a collision. A frame written before that is read goes
@@ -363,6 +368,9 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
         ppm->pending_flags |= UCSI_PPM_PENDING_PHY_IRQ;
         return;
     }
+    // A failure the collision handler put off until the receive FIFO was
+    // drained, with nothing in it to drain.
+    prl_deliver_give_up(ppm);
     if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         // Nothing to send and nothing on its way: the FIFO is free for the
         // acknowledgement of whatever comes next.
@@ -417,6 +425,64 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
             (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
             (int)s);
     }
+}
+
+// The frame in flight did not get out, or the partner spoke in place of its
+// GoodCRC: it is parked for a retry once the partner's AMS is over
+// (docs/protocol.md §6).
+static void prl_deliver_give_up(UcsiPpm* ppm) {
+    if(!ppm->prl_tx_give_up_pending) {
+        return;
+    }
+    ppm->prl_tx_give_up_pending = false;
+    const UcsiPpmPhyEvent fail = {.kind = UcsiPpmPhyEventTxRetryFail};
+    ucsi_ppm_pe_handle_phy_event(ppm, &fail);
+}
+
+static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
+    ppm->prl_tx_inflight_valid = false;
+
+    if(ppm->prl_tx_retry_pending) {
+        // A second frame while the first still waits — the partner keeps
+        // talking. One slot, so the newer one is dropped; it is a reply sent
+        // out of the flush, and the partner's SenderResponseTimer will have
+        // it ask again. The older one is more likely the first message of
+        // our own AMS, which nobody will repeat for us.
+        UCSI_LOG_W(
+            ppm,
+            "%s: type=0x%02X with retry type=0x%02X already parked, dropped",
+            why,
+            (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
+            (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK));
+        return;
+    }
+
+    ppm->prl_tx_collisions++;
+    if(ppm->prl_tx_collisions > PRL_COLLISION_RETRY_MAX) {
+        UCSI_LOG_W(
+            ppm,
+            "type=0x%02X collided %u times, giving up",
+            (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
+            (unsigned)ppm->prl_tx_collisions);
+        ppm->prl_tx_collisions = 0u;
+        // To PE this is indistinguishable from the chip exhausting its own
+        // retries: the message did not get through. Same event, same
+        // escalation path, but only once the frames the chip holds are
+        // delivered: the partner's frame that won the bus was received
+        // before anything PE sends in answer to the failure, and must not be
+        // read as spoken over that.
+        ppm->prl_tx_give_up_pending = true;
+        return;
+    }
+
+    ppm->prl_tx_retry_msg = ppm->prl_tx_inflight_msg;
+    ppm->prl_tx_retry_pending = true;
+    UCSI_LOG_I(
+        ppm,
+        "%s, type=0x%02X id=%u will be retried",
+        why,
+        (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK),
+        (unsigned)((ppm->prl_tx_retry_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u));
 }
 
 // The one Message Type the chip's AUTO_CRC does not acknowledge.
@@ -565,23 +631,57 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         }
         if(!received) break;
 
-        // The bus is half duplex: a frame from the partner means ours is off the
-        // wire — acknowledged, with the I_TXSENT still on its way (it and
-        // I_GCRCSENT come in either order), or lost. A collision would have
-        // been reported before this drain, the pump reads INTERRUPT first.
+        const uint8_t msg_type = (uint8_t)(msg.header & MSG_HDR_MSG_TYPE_MASK);
+        const uint8_t num_obj = (uint8_t)((msg.header & MSG_HDR_NUM_OBJ_MASK) >> MSG_HDR_NUM_OBJ_SHIFT);
+        const bool plain_control = num_obj == 0u && (msg.header & MSG_HDR_EXTENDED_MASK) == 0u;
+
+        // The bus is half duplex: a frame from the partner means ours is off
+        // the wire. A collision would have been reported before this drain,
+        // the pump reads INTERRUPT first. A stray copy of the partner's
+        // GoodCRC, or its Soft_Reset, means ours was acknowledged or is moot;
+        // so does the answer our frame waited for. Anything else came in
+        // place of the GoodCRC: for the first message of an AMS of ours the
+        // partner's AMS went first and ours goes again after it, as after a
+        // collision; for any other frame the AMS under way is cut short, a
+        // Protocol Error (docs/protocol.md §6), and the message that cut it
+        // is not answered.
         if(ppm->prl_tx_inflight_valid) {
-            UCSI_LOG_D(ppm, "rx with type=0x%02X in flight: presumed sent", (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK));
-            ppm->prl_tx_inflight_valid = false;
-            // The count belongs to the frame (docs/protocol.md §6), unless a
-            // retry parked behind it still owns it.
-            if(!ppm->prl_tx_retry_pending) ppm->prl_tx_collisions = 0u;
+            const bool goodcrc_or_soft_reset = plain_control && (msg_type == PD_MSG_TYPE_GOODCRC || msg_type == PD_MSG_TYPE_SOFT_RESET);
+            if(goodcrc_or_soft_reset || ucsi_ppm_pe_tx_answered_by(ppm, &msg)) {
+                UCSI_LOG_D(
+                    ppm,
+                    "rx type=0x%02X with type=0x%02X in flight: presumed sent",
+                    (unsigned)msg_type,
+                    (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK));
+                ppm->prl_tx_inflight_valid = false;
+                // The count belongs to the frame (docs/protocol.md §6), unless
+                // a retry parked behind it still owns it.
+                if(!ppm->prl_tx_retry_pending) {
+                    ppm->prl_tx_collisions = 0u;
+                }
+            } else if(ppm->prl_tx_inflight_msg.ams_first) {
+                (void)ucsi_ppm_phy_flush_tx(ppm);
+                prl_park_inflight_for_retry(ppm, "partner spoke first");
+            } else {
+                (void)ucsi_ppm_phy_flush_tx(ppm);
+                UCSI_LOG_W(
+                    ppm,
+                    "rx type=0x%02X in place of the goodcrc to type=0x%02X",
+                    (unsigned)msg_type,
+                    (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK));
+                ppm->prl_tx_inflight_valid = false;
+                if(!ppm->prl_tx_retry_pending) {
+                    ppm->prl_tx_collisions = 0u;
+                }
+                if(ucsi_ppm_pe_on_tx_preempted(ppm, &msg)) {
+                    continue;
+                }
+            }
         }
 
         // Soft_Reset frames reset PRL state before dedup (PD R3.0 §6.8.1.2).
         // The partner's MessageIDCounter has just rolled back to 0, so our
         // stored last_rx_msg_id would otherwise dedup the legitimate frame.
-        const uint8_t msg_type = (uint8_t)(msg.header & MSG_HDR_MSG_TYPE_MASK);
-        const uint8_t num_obj = (uint8_t)((msg.header & MSG_HDR_NUM_OBJ_MASK) >> MSG_HDR_NUM_OBJ_SHIFT);
 
         // GoodCRC belongs to the protocol layer and never reaches PE (PD R3.0
         // §6.3.1). The chip answers incoming frames itself via AUTO_CRC, so a
@@ -598,8 +698,12 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
 
         // Before dedup: a duplicate still carries the partner's revision, and
         // this must run on every SOP frame that reaches us, not only the ones
-        // PE ends up seeing.
-        if(msg.sop_type == UcsiPpmPhySopTypeSop) prl_observe_spec_rev(ppm, msg.header);
+        // PE ends up seeing. As a source the detection runs on the Request
+        // (PD R3.2 §6.1.3.1): anything else in its place, a Get_Sink_Cap
+        // say, is a protocol error answered at our highest.
+        if(msg.sop_type == UcsiPpmPhySopTypeSop && (!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST && num_obj != 0u))) {
+            prl_observe_spec_rev(ppm, msg.header);
+        }
 
         const bool is_soft_reset = (msg_type == PD_MSG_TYPE_SOFT_RESET && num_obj == 0u);
         if(is_soft_reset && msg.sop_type == UcsiPpmPhySopTypeSop) {
@@ -656,6 +760,7 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         ucsi_ppm_pe_handle_message(ppm, &msg);
         ppm->prl_messages_delivered++;
     }
+    prl_deliver_give_up(ppm);
 }
 
 void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
@@ -726,45 +831,7 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // aborted bytes stay in the FIFO it does not say, and a retry appended
         // behind them would go out as one corrupt frame.
         (void)ucsi_ppm_phy_flush_tx(ppm);
-        ppm->prl_tx_inflight_valid = false;
-
-        if(ppm->prl_tx_retry_pending) {
-            // A second frame collided while the first still waits — the partner
-            // keeps talking. One slot, so the newer one is dropped; it is a reply
-            // sent out of the flush, and the partner's SenderResponseTimer will
-            // have it ask again. The older one is more likely the first message
-            // of our own AMS, which nobody will repeat for us.
-            UCSI_LOG_W(
-                ppm,
-                "collision type=0x%02X with retry type=0x%02X already parked, dropped",
-                (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
-                (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK));
-            break;
-        }
-
-        ppm->prl_tx_collisions++;
-        if(ppm->prl_tx_collisions > PRL_COLLISION_RETRY_MAX) {
-            UCSI_LOG_W(
-                ppm,
-                "type=0x%02X collided %u times, giving up",
-                (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
-                (unsigned)ppm->prl_tx_collisions);
-            ppm->prl_tx_collisions = 0u;
-            // To PE this is indistinguishable from the chip exhausting its own
-            // retries: the message did not get through. Same event, same
-            // escalation path.
-            const UcsiPpmPhyEvent fail = {.kind = UcsiPpmPhyEventTxRetryFail};
-            ucsi_ppm_pe_handle_phy_event(ppm, &fail);
-            break;
-        }
-
-        ppm->prl_tx_retry_msg = ppm->prl_tx_inflight_msg;
-        ppm->prl_tx_retry_pending = true;
-        UCSI_LOG_I(
-            ppm,
-            "collision, type=0x%02X id=%u will be retried",
-            (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK),
-            (unsigned)((ppm->prl_tx_retry_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u));
+        prl_park_inflight_for_retry(ppm, "collision");
         break;
     default:
         // ToggleDone / VBUS / BC_LVL / Comp — not for PRL.

@@ -17,6 +17,13 @@
 // the would-be attach as bogus and re-arm toggling.
 #define UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS 500u
 
+// tVBUSOFF (Type-C R2.5 Table 4-33, 650 ms maximum): how long AttachWait.SRC
+// waits for VBUS to be at vSafe0V before the attach is given up
+// (§4.5.2.2.8.2), polling the comparator meanwhile.
+#define UCSI_PPM_TC_VBUS_OFF_MS  650u
+#define UCSI_PPM_TC_VSAFE0V_MV   800u
+#define UCSI_PPM_TC_VBUS_POLL_MS 10u
+
 // tPDDebounce (Type-C R2.0 Table 4-30, 10..20 ms): how long a CC level has to
 // hold before we believe it. Readings taken while the line carries BMC data
 // are discarded outright, but even idle ones need to settle.
@@ -143,9 +150,24 @@ static const char* tc_state_str(int state) {
 
 // Single funnel for every Type-C state change so no transition can happen
 // without saying why. Silent when the state does not actually change.
+// The load AttachWait.SRC puts on VBUS until it is at vSafe0V (Type-C R2.5
+// §4.5.2.2.8.1): the product's discharge path, where it has one.
+static void tc_attach_wait_discharge(UcsiPpm* ppm, bool on) {
+    if(ppm->tc_attach_wait_discharging == on) {
+        return;
+    }
+    ppm->tc_attach_wait_discharging = on;
+    if(ppm->config.gpio_write_vbus_discharge) {
+        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on);
+    }
+}
+
 static void tc_set_state(UcsiPpm* ppm, int new_state, const char* reason) {
     if(ppm->tc_state == new_state) return;
     UCSI_LOG_I(ppm, "%s -> %s (%s)", tc_state_str(ppm->tc_state), tc_state_str(new_state), reason);
+    if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
+        tc_attach_wait_discharge(ppm, false);
+    }
     ppm->tc_state = new_state;
 }
 
@@ -284,7 +306,7 @@ static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // bounce out of it rather than entering an audio state.)
         UcsiPpmPhyToggleMode toggle_mode;
         if(cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {
-            (void)ucsi_ppm_phy_start_toggle(ppm, toggle_mode);
+            (void)tc_phy(ppm, ucsi_ppm_phy_start_toggle(ppm, toggle_mode));
         }
         return;
     }
@@ -308,11 +330,15 @@ static void tc_apply_attach_wait_config(UcsiPpm* ppm) {
         // Program Rp termination current so partner's Rd produces the right
         // voltage divider, then explicitly assert PU_EN — the chip's toggle
         // FSM doesn't keep PU_EN latched after I_TOGDONE, and without it CC
-        // floats and BC_LVL reads vNoRd. Do NOT enable external VBUS yet;
-        // driving 5 V into VBUS during the debounce window can bleed into
-        // CC sense. VBUS comes up at commit (see tc_try_commit_attached).
+        // floats and BC_LVL reads vNoRd. AttachWait.SRC sources current on
+        // both CC pins (Type-C R2.5 §4.5.2.2.8.1), Attached.SRC on the
+        // connected one alone (§4.5.2.2.9.1); the rebuild after a Hard
+        // Reset comes through here attached. Do NOT enable external VBUS
+        // yet; driving 5 V into VBUS during the debounce window can bleed
+        // into CC sense. VBUS comes up at commit (see tc_try_commit_attached).
         ucsi_ppm_tc_apply_source_rp(ppm);
-        (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, cc));
+        const bool rp_on_both = ppm->tc_state == (int)UcsiPpmTcStateAttachWait;
+        (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, cc, rp_on_both));
     } else {
         // Rd on both pins, written rather than inherited: SW_RESET happens to
         // leave PDWN1/PDWN2 set, but ErrorRecovery clears them on purpose and
@@ -383,6 +409,22 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
             tc_enter_unattached(ppm, "src commit: bc_lvl not a valid Rd");
             return;
         }
+        // Attached.SRC needs VBUS at vSafe0V first (Type-C R2.5
+        // §4.5.2.2.8.2): a partner still driving it, or our own from the
+        // session before, has not left yet. The discharge path helps the
+        // latter along; the tick polls until it is there, or tVBUSOFF gives
+        // the attach up.
+        bool above = true;
+        if(!ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_TC_VSAFE0V_MV, &above)) {
+            tc_enter_unattached(ppm, "src commit: vbus read failed");
+            return;
+        }
+        if(above) {
+            tc_attach_wait_discharge(ppm, true);
+            return;
+        }
+        // Rp stays on the connected pin alone (§4.5.2.2.9.1).
+        (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false));
         // We're the source so we generate VBUS ourselves — VBUSOK from
         // the chip's VBUS pin will fire shortly afterwards but we don't
         // gate the commit on it. Enable the external switch now so the
@@ -503,8 +545,12 @@ static void tc_start_detection(UcsiPpm* ppm, const char* reason) {
         (void)tc_phy(ppm, ucsi_ppm_phy_start_toggle(ppm, toggle_mode));
     } else {
         // Disabled mode (or unreachable default): stay disabled, and present
-        // nothing — the chip reset inside the teardown left Rd on the pins.
+        // nothing. The toggle goes first: left running from the previous
+        // mode (a SET_CCOM while Unattached) it would put Rp or Rd back on
+        // the pins. After a teardown it is already off, and the chip reset
+        // in there left Rd on the pins, which the open takes away.
         tc_set_state(ppm, (int)UcsiPpmTcStateDisabled, reason);
+        (void)tc_phy(ppm, ucsi_ppm_phy_stop_toggle(ppm));
         (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
     }
 }
@@ -517,8 +563,8 @@ static void tc_enter_unattached(UcsiPpm* ppm, const char* reason) {
 void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateUnattached && ppm->tc_state != (int)UcsiPpmTcStateDisabled) return;
     // Nothing to tear down: no partner, no session. The toggle is stopped
-    // by the restart (the enable bit is written to zero first) and the
-    // terminations of a disabled port are opened by tc_start_detection.
+    // by the restart (the enable bit is written to zero first) and for a
+    // disabled port by tc_start_detection, which also opens the terminations.
     tc_start_detection(ppm, "cc mode changed");
 }
 
@@ -736,7 +782,11 @@ void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     case UcsiPpmPhyEventHardResetSent:
         // TC owns the chip's role configuration, so the PHY rebuild belongs
         // here. PRL flushes the FIFOs and PE restarts its state machine off
-        // the same event — they run after us in the dispatch order.
+        // the same event — they run after us in the dispatch order. The
+        // rebuild programs nRetryCount from the revision, and a Hard Reset
+        // starts the revision over (PD R3.2 §6.1.3.1): the reset comes
+        // first, or the chip keeps the departing revision's count.
+        ucsi_ppm_prl_reset_spec_rev(ppm);
         tc_rearm_phy_after_hard_reset(ppm);
         break;
     // PRL/PE events (MessageRx / TxSuccess / TxRetryFail / Collision) are
@@ -768,8 +818,13 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
         const uint32_t debounce =
             tc_remaining_ms(ppm, ppm->tc_attach_wait_start_ms, UCSI_PPM_TC_CC_DEBOUNCE_MS);
         if(debounce) return debounce;
-        // Past debounce the commit waits for VBUS, which arrives via the
-        // I_VBUSOK interrupt — the only remaining deadline is the give-up.
+        // Past debounce a source polls VBUS for vSafe0V until tVBUSOFF; a
+        // sink's commit waits for VBUS, which arrives via the I_VBUSOK
+        // interrupt, so the only remaining deadline is the give-up.
+        if(ppm->tc_role_is_src) {
+            const uint32_t give_up = tc_remaining_ms(ppm, ppm->tc_attach_wait_start_ms, UCSI_PPM_TC_VBUS_OFF_MS);
+            return give_up < UCSI_PPM_TC_VBUS_POLL_MS ? give_up : UCSI_PPM_TC_VBUS_POLL_MS;
+        }
         return tc_remaining_ms(ppm, ppm->tc_attach_wait_start_ms, UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS);
     }
 
@@ -893,21 +948,33 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
 // a source advertises (5, 9, 12, 15, 20 V).
 #define UCSI_PPM_TC_VBUS_AT_MARGIN_MV 1000u
 
+// The comparator back on CC at the detach threshold for the Rp in force,
+// after a look at VBUS borrowed it.
+static void tc_restore_cc_threshold(UcsiPpm* ppm) {
+    if(!ppm->tc_role_is_src) {
+        return;
+    }
+    if(ppm->tc_source_rp_applied_valid) {
+        tc_write_source_rp(ppm, (UcsiPpmRpCurrent)ppm->tc_source_rp_applied);
+    } else {
+        ucsi_ppm_tc_apply_source_rp(ppm);
+    }
+}
+
+bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
+    const bool ok = ucsi_ppm_phy_measure_vbus_threshold(ppm, voltage_mv, above) == UcsiPpmStatusOk;
+    // Whether or not the read succeeded.
+    tc_restore_cc_threshold(ppm);
+    return ok;
+}
+
 bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) return false;
     bool above_low = false;
     bool above_high = true;
     const uint16_t low = voltage_mv > UCSI_PPM_TC_VBUS_AT_MARGIN_MV ? (uint16_t)(voltage_mv - UCSI_PPM_TC_VBUS_AT_MARGIN_MV) : 0u;
     const uint16_t high = (uint16_t)(voltage_mv + UCSI_PPM_TC_VBUS_AT_MARGIN_MV);
-    const bool read_ok = ucsi_ppm_phy_measure_vbus_threshold(ppm, low, &above_low) == UcsiPpmStatusOk &&
-                         ucsi_ppm_phy_measure_vbus_threshold(ppm, high, &above_high) == UcsiPpmStatusOk;
-    // The comparator goes back to the CC detach threshold for the Rp in
-    // force, whether or not the reads succeeded.
-    if(ppm->tc_source_rp_applied_valid) {
-        tc_write_source_rp(ppm, (UcsiPpmRpCurrent)ppm->tc_source_rp_applied);
-    } else {
-        ucsi_ppm_tc_apply_source_rp(ppm);
-    }
+    const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, low, &above_low) && ucsi_ppm_tc_src_vbus_look(ppm, high, &above_high);
     return read_ok && above_low && !above_high;
 }
 
@@ -934,11 +1001,18 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
         // First try the normal commit path — debounce expired + VBUS seen.
         tc_try_commit_attached(ppm);
         // Still in AttachWait? Check for the give-up timeout: bogus attach
-        // where partner left or never raised VBUS.
+        // where partner left or never raised VBUS, or, as a source, VBUS
+        // that never reached vSafe0V (Type-C R2.5 §4.5.2.2.8.2: Error
+        // Recovery, the terminations open before detection starts over).
         if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
             const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
             const uint32_t elapsed = (uint32_t)(now - ppm->tc_attach_wait_start_ms);
-            if(elapsed >= UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS) {
+            if(ppm->tc_role_is_src) {
+                if(elapsed >= UCSI_PPM_TC_VBUS_OFF_MS) {
+                    UCSI_LOG_W(ppm, "attachwait: vbus not at vsafe0v within tVBUSOFF");
+                    ucsi_ppm_tc_connector_reset(ppm);
+                }
+            } else if(elapsed >= UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS) {
                 tc_enter_unattached(ppm, "attachwait timeout, no vbus");
             }
         }

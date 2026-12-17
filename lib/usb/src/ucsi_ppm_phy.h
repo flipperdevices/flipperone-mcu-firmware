@@ -121,10 +121,11 @@ UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc);
 UcsiPpmStatus ucsi_ppm_phy_set_rp_current(UcsiPpm* ppm, UcsiPpmRpCurrent current);
 
 // Configures SWITCHES0 for source role on the given CC: clears the sink
-// PDWN bits, asserts PU_EN for the active CC, routes MEAS to the same CC.
+// PDWN bits, asserts PU_EN for the active CC (for both CCs when
+// `rp_on_both`, as AttachWait.SRC wants), routes MEAS to the active CC.
 // Call once after TOGGLE_DONE picks SRC — the chip's toggle FSM does NOT
 // keep PU_EN latched on its own.
-UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc);
+UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc, bool rp_on_both);
 
 // Configures SWITCHES0 for sink role: Rd on both pins, Rp off, MEAS routed
 // to the given CC. Call once after TOGGLE_DONE picks SNK. Explicit for the

@@ -493,16 +493,18 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     // partner may Request. Capped at 12 V / 3 A = 36 W because the charger's
     // OTG path is the weakest link in the chain, not the connector or the
     // battery. Unconstrained Power (4th arg) is deliberately false — it claims
-    // mains behind us (PD R3.0 Table 6-9), and we run off one cell.
+    // mains behind us (PD R3.0 Table 6-9), and we run off one cell. The
+    // flags belong to the first PDO alone; in the others they are reserved
+    // (PD R3.2 Table 6.10).
     config->source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
-    config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true);
-    config->source_caps.pdos[2] = ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true);
+    config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, false, false, false, false);
+    config->source_caps.pdos[2] = ucsi_ppm_pdo_fixed_source(12000, 3000, false, false, false, false);
     config->source_caps.count = 3;
 
     config->sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
-    config->sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, true, false, false, true, true);
-    config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 3000, true, false, false, true, true);
-    config->sink_caps.pdos[3] = ucsi_ppm_pdo_fixed_sink(15000, 3000, true, false, false, true, true);
+    config->sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, false, false, false, false, false);
+    config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 3000, false, false, false, false, false);
+    config->sink_caps.pdos[3] = ucsi_ppm_pdo_fixed_sink(15000, 3000, false, false, false, false, false);
     config->sink_caps.count = 4;
 
     // The PD identity names the same product as the USB device descriptor.

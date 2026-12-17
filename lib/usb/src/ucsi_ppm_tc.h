@@ -103,6 +103,12 @@ void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
 // read failure counts as "not there".
 bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
 
+// One look at VBUS through the comparator while we are the source: whether
+// it is above `voltage_mv`. The comparator is given back to the CC detach
+// threshold after it, as for ucsi_ppm_tc_src_vbus_at. False when the read
+// failed.
+bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
+
 // Milliseconds until the next TC deadline (CCDebounce expiry or the
 // AttachWait give-up timeout), or UCSI_PPM_NO_TIMEOUT when the current
 // state has no timed transition. Backend for ucsi_ppm_next_timeout_ms.

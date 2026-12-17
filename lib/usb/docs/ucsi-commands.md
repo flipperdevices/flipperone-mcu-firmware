@@ -75,6 +75,7 @@ Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`.
 | Parked AMS lost (§5)                                            | Error, with CC Communication Error in Error Information                                                |
 | Partner refused a swap or Request the OPM started (a Wait to a Request is asked again after tSinkRequest first, and the retry's answer counts) | Error, with Partner Rejected Swap or Contract Negotiation Failure |
 | Hard Reset completed, ours or the partner's                     | PD Reset Complete; plus Error with the Hard Reset bit when it ended an AMS the OPM started              |
+| A Soft_Reset, or the Error Recovery a failed PR_Swap ends in (policy-engine.md §5), ended an AMS the OPM started | Error, with CC Communication Error in Error Information |
 
 Nothing raises External Supply Change, Attention, Supported Provider Capabilities Change, Supported CAM Change, Battery Charging Status Change or Sink Path Status Change (SET_SINK_PATH is the OPM's own doing, and the detach that restores the path raises Connect Change anyway).
 
@@ -99,7 +100,7 @@ The kernel the device ships with (`drivers/usb/typec/ucsi/ucsi.c`) does this; an
 
 Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION_ENABLE, GET_CAPABILITY, GET_CONNECTOR_CAPABILITY, SET_CCOM, SET_UOR, SET_PDR, GET_CURRENT_CAM, GET_PDOS, GET_CABLE_PROPERTY, GET_CONNECTOR_STATUS, GET_ERROR_STATUS, SET_POWER_LEVEL, SET_SINK_PATH, SET_PDOS. Every other opcode is Not Supported.
 
-**PPM_RESET.** Always valid. Resets the command layer only: command state, notification mask, CC operation mode back to the configured one, accept DR_Swap and PR_Swap back to true, the sink path back on through the product hook, the product's own PDO lists back in place of any SET_PDOS replaced, a half-received SET_PDOS series dropped, Error Information 0, MESSAGE_IN/OUT zeroed. Answers Reset Completed alone. It does not touch Type-C or PD state: an attached partner stays attached, a contract stays in force. `usb_pd_reset` does all of this and also tears the session down as a detach would (detach notification, VBUS off if we sourced, sink path restored) before re-initialising the PHY, Type-C and PD state.
+**PPM_RESET.** Always valid. Resets the command layer only: command state, notification mask, CC operation mode back to the configured one (on CC at once while Unattached or Disabled, as for SET_CCOM), accept DR_Swap and PR_Swap back to true, the sink path back on through the product hook, the product's own PDO lists back in place of any SET_PDOS replaced, a half-received SET_PDOS series dropped, Error Information 0, MESSAGE_IN/OUT zeroed. Answers Reset Completed alone. It does not touch Type-C or PD state: an attached partner stays attached, a contract stays in force. `usb_pd_reset` does all of this and also tears the session down as a detach would (detach notification, VBUS off if we sourced, sink path restored) before re-initialising the PHY, Type-C and PD state.
 
 **CANCEL.** Nothing runs long enough to cancel, so it always arrives after the command it meant to stop has finished. Answered anyway with Command Completed and Cancel Completed, because the Linux driver blocks on the completion of the CANCEL itself.
 

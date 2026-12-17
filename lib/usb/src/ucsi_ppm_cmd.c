@@ -228,7 +228,13 @@ static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
     // docs/ucsi-commands.md §2: PPM_RESET is always valid; CCI shows Reset Completed,
     // and all other CCI bits MUST be 0. The bit clears on
     // the next command (not via ACK_CC_CI).
+    const UcsiPpmCcOperationMode mode_before = ppm->current_cc_operation_mode;
     ucsi_ppm_cmd_reset_state(ppm);
+    // The configured mode goes on CC at once while nobody is attached, as a
+    // SET_CCOM would put it; an attached partner keeps it until the detach.
+    if(ppm->current_cc_operation_mode != mode_before) {
+        ucsi_ppm_tc_cc_mode_changed(ppm);
+    }
     memset(&ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN], 0, UCSI_PPM_SIZE_MESSAGE_IN);
     memset(&ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_OUT], 0, UCSI_PPM_SIZE_MESSAGE_OUT);
     return UCSI_PPM_CCI_RESET_COMPLETED;
