@@ -44,23 +44,23 @@ A failure is Command Completed plus Error; Not Supported is Command Completed wi
 
 ## 3. Errors
 
-A failure stores one bit of the 16-bit Error Information (UCSI 3.0 Table 6-47) and a new failure overwrites the old. GET_ERROR_STATUS returns it with 14 zero vendor bytes and clears it; PPM_RESET clears it. ACK_CC_CI does not: the Linux driver acknowledges a failed command first and sends GET_ERROR_STATUS after (§6), so clearing on ACK would hand it 0 every time.
+A failed command stores one bit of the 16-bit Error Information (UCSI 3.0 Table 6-47), replacing what was there; an Error connector change (§4) adds its bit, so the OPM reads every failure since it last read. GET_ERROR_STATUS returns it with 14 zero vendor bytes and clears it; PPM_RESET clears it. ACK_CC_CI does not: the Linux driver acknowledges a failed command first and sends GET_ERROR_STATUS after (§6), so clearing on ACK would hand it 0 every time.
 
 | Bit | Error                       | Produced by                                                                                                                              |
 |----:|-----------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
 |   1 | Non-existent Connector      | Connector Number other than 1 (other than 0 or 1 for SET_PDOS) in the commands that check it (§2)                                        |
 |   2 | Invalid Command Parameters  | SET_CCOM with an empty mode set or Disabled without `supports_disabled_state`; SET_UOR/SET_PDR with both Initiate bits, SET_PDR all zero; SET_POWER_LEVEL without a contract in the role its Source/Sink bit names; GET_PDOS out of range; GET_CABLE_PROPERTY without a partner; a bad or out-of-order SET_PDOS list |
-|   4 | CC Communication Error      | a parked message was lost (§5); GET_PDOS for partner PDOs with none received                                                              |
+|   4 | CC Communication Error      | a parked message was lost (§5); the protocol layer's queue was full; GET_PDOS for partner PDOs with none received                         |
 |   5 | Dead Battery                | CONNECTOR_RESET or SET_PDR Initiate Source as a sink without other power                                                                 |
 |   6 | Contract Negotiation Failure | the partner refused a Request that SET_POWER_LEVEL or SET_PDOS started (raised with the Error change, §4)                              |
 |   9 | Partner Rejected Swap       | the partner refused a swap that SET_UOR or SET_PDR started (raised with the Error change, §4)                                            |
 |  10 | Hard Reset                  | a Hard Reset ended an AMS the OPM started (raised with the Error change, §4)                                                             |
-|  11 | PPM Policy Conflict         | SET_UOR/SET_PDR without a contract in the role the swap starts from; SET_POWER_LEVEL as a source whose cap drops the 5 V PDO; the product refused a PDO list |
+|  11 | PPM Policy Conflict         | SET_UOR/SET_PDR without a contract in the role the swap starts from; SET_POWER_LEVEL as a source whose cap drops the 5 V PDO, or as a sink whose contract PDO is no longer in the offer; the product refused a PDO list |
 |  14 | Set Sink Path Rejected      | SET_SINK_PATH while not sinking, off without other power, or refused by the product                                                      |
 
 Unrecognized Command is never stored: an unknown opcode answers Not Supported, not Error.
 
-A message the command queued cannot fail to be queued: the protocol layer always takes it. A frame lost on the wire is retried by the protocol layer and, failing that, ends in a Soft_Reset or Hard Reset, long after the command completed. A Hard Reset is reported as PD Reset Complete, with Error and the Hard Reset bit when it ended an AMS the OPM started; a Soft_Reset that ends one is Error with CC Communication Error (§4).
+A message the command queues is refused only by a full protocol-layer queue (four frames), which fails the command with CC Communication Error; a list SET_PDOS carried is in place regardless. A frame lost on the wire is retried by the protocol layer and, failing that, ends in a Soft_Reset or Hard Reset, long after the command completed. A Hard Reset is reported as PD Reset Complete, with Error and the Hard Reset bit when it ended an AMS the OPM started; a Soft_Reset that ends one is Error with CC Communication Error (§4).
 
 ## 4. Connector change notifications
 

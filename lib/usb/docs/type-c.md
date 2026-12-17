@@ -82,7 +82,7 @@ A PD Hard Reset, sent or received, does not change the Type-C state: the port st
 
 The policy engine flips the Type-C role and state in the middle of a PR_Swap, because the detach logic keys off them: when we assert Rd on the way from source to sink the comparator-based detach must stop applying at once, and when the partner's VBUS goes away on the way from sink to source the VBUS-loss clock must not start. The policy engine also writes the termination and header roles for the new role itself, and switches our VBUS and its discharge path.
 
-While a swap is in progress Type-C ignores the VBUS interrupt and the comparator, and its sink-side tick (CC debounce and detach evaluation) does not run; the raw BC_LVL source detach stays active. On the way from source to sink the policy engine starts the VBUS-loss clock itself when it asserts Rd, so that if the partner's PS_RDY and VBUS never come, tSrcRecover declares the detach once the swap has timed out, instead of leaving us attached to nothing.
+While a swap is in progress Type-C ignores VBUS loss and the comparator (VBUS coming back still clears the VBUS-loss clock), and its sink-side tick (CC debounce and detach evaluation) does not run; the raw BC_LVL source detach stays active. On the way from source to sink the policy engine starts the VBUS-loss clock itself when it asserts Rd, so that if the partner's PS_RDY and VBUS never come, tSrcRecover declares the detach once the swap has timed out, instead of leaving us attached to nothing.
 
 ## 8. Collision avoidance through Rp
 

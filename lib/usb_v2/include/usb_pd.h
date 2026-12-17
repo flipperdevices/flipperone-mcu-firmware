@@ -88,10 +88,10 @@ typedef struct {
  * Called from the worker thread. */
 typedef void (*UsbPdVbusSourceFn)(void* context, bool enable);
 
-/** Enable/disable a discharge path on VBUS. Optional. Used only while a
- * source→sink PR_Swap waits for VBUS to drain to vSafe0V after
- * vbus_source_set(false): switched on at that point and off again once VBUS
- * is low or the wait gave up. Called from the worker thread. */
+/** Enable/disable a discharge path on VBUS. Optional. Used while VBUS
+ * drains to vSafe0V after vbus_source_set(false), in a source→sink PR_Swap
+ * or a Hard Reset as source: switched on at that point and off again once
+ * VBUS is low or the wait gave up. Called from the worker thread. */
 typedef void (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
 /** Program the source supply to the requested voltage/current.

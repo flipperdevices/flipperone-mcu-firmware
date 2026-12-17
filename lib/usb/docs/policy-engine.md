@@ -60,13 +60,13 @@ A missing GoodCRC to Source_Capabilities before a contract is not an error: the 
 
 A PD R3.x device answers every message it does not implement with Not_Supported; silence makes the partner's SenderResponse expire and escalate through Soft_Reset to Hard Reset, and phones send Get_Sink_Cap, Get_Revision, Get_Status and VDMs within milliseconds of a contract. So everything not handled below is answered: Not_Supported to an R3.0 partner, Reject to one at R2.0, where that opcode does not exist. Replies to our own requests (Accept, Reject, Wait, PS_RDY, Not_Supported, GoodCRC) and Ping are never answered, to avoid a ping-pong. A Structured VDM request gets its own header back with the command type set to NAK, so the initiator can match it; an Unstructured VDM gets Not_Supported; an unsolicited VDM response and anything addressed to the cable (SOP') get silence. Extended messages are refused by type before their payload is interpreted.
 
-Answered in every state but Idle and Error, unless the row says otherwise:
+Answered in every state but Idle, Error and SrcRecover (§7), unless the row says otherwise:
 
 | Message | Answer |
 |---|---|
 | Get_Sink_Cap | Sink_Capabilities from `config.sink_caps` |
 | Get_Source_Cap | Source_Capabilities as we would advertise them (§3), as a sink too (a DRP may) |
-| Get_Source_Cap_Extended | the R3.0 block: identity from `config.identity`, a battery-powered source with no external supply and no overload, PDP from the largest source PDO |
+| Get_Source_Cap_Extended | the R3.0 block: identity from `config.identity`, a battery-powered source with no external supply and no overload, PDP from the largest PDO of the product's source list, a SET_POWER_LEVEL trim notwithstanding |
 | Get_Status | the R3.0 block: powered from the partner while a sink contract exists, from the battery otherwise; temperature and events unsupported |
 | Soft_Reset | Accept, then the negotiation restarts as after a Hard Reset |
 | DR_Swap, in Ready | Accept if the OPM's SET_UOR allows (default yes), the data role flips, Partner Changed; else Reject. Outside Ready, dropped |
@@ -89,20 +89,20 @@ The OPM is told of a completed swap (Power Direction Changed, Partner Changed) t
 
 Only the first message of an AMS of ours is gated; answers inside the partner's AMS, Soft_Reset and Hard Reset are not. A request that may not go yet is parked before any state changes or timer starts (a message merely held in the transmit queue would time out while waiting): the command that asked completes, and the request goes out from the tick when it may.
 
-- **Sink**: allowed when Type-C reads the source's Rp as anything but SinkTxNG (type-c.md §8). The parked request goes out on the CC level interrupt that brings Rp back; if that has not happened 500 ms after the parking (the spec has no timer here; a source that leaves Rp at 1.5 A would otherwise hold the request for the life of the connection) the request is dropped and the OPM told (ucsi-commands.md §5). The clock runs from the parking, so a request parked behind the source's own negotiation (below) has that negotiation counted against it.
+- **Sink**: allowed when Type-C reads the source's Rp as anything but SinkTxNG (type-c.md §8). The parked request goes out on the CC level interrupt that brings Rp back; if that has not happened 500 ms after the parking (the spec has no timer here; a source that leaves Rp at 1.5 A would otherwise hold the request for the life of the connection) the request is dropped and the OPM told (ucsi-commands.md §5). The clock runs from Ready: a request parked behind the source's own negotiation (below) starts its 500 ms when that negotiation is over.
 - **Source**, with an R3.0 partner: parking is the rule. Parking drops our Rp to SinkTxNG, and the request goes out once tSinkTx (20 ms, the spec's maximum, taken as a floor) has passed from then. With an R2.0 partner Rp is not a signal and the request goes at once.
 
 One request is parked at a time; a newer one replaces it. What can be parked: a renegotiation, a DR_Swap, a PR_Swap in either direction, the Request repeated after a Wait, a re-advertisement, a re-selection after SET_PDOS. A swap of ours as a sink that crosses the source's repeated Source_Capabilities is parked too: the source's AMS wins and ours is replayed from the new contract. A replay whose preconditions are gone (the partner renegotiated or detached meanwhile) is dropped and the OPM told; so is one wiped by a Hard Reset.
 
 ## 7. Resets
 
-**Soft_Reset**, ours: sent when the protocol layer exhausts its retries inside a contract or a negotiation (from Ready, WaitForAccept, WaitForPsRdy, TransitionSupply, WaitForDrSwapResponse); the protocol layer's counters are reset first so it goes out with MessageID 0. Accept restarts the negotiation (below); Reject, Wait or no answer within SenderResponse is a Hard Reset. Retries exhausted during the Soft_Reset itself, during a re-advertisement, or during any step of a PR_Swap go straight to Hard Reset. The partner's Soft_Reset is accepted in any state. A Soft_Reset touches neither the chip nor VBUS.
+**Soft_Reset**, ours: sent when the protocol layer exhausts its retries inside a contract or a negotiation (from Ready, WaitForAccept, WaitForPsRdy, TransitionSupply, WaitForDrSwapResponse); the protocol layer's counters are reset first so it goes out with MessageID 0. Accept restarts the negotiation (below); Reject, Wait or no answer within SenderResponse is a Hard Reset. Retries exhausted during the Soft_Reset itself, during a re-advertisement, or during any step of a PR_Swap go straight to Hard Reset. The partner's Soft_Reset is accepted in any state but SrcRecover. A Soft_Reset touches neither the chip nor VBUS.
 
-**Hard Reset**, ours: the chip is asked to send the signalling and the engine waits for its confirmation, at most 20 ms (tHardResetComplete is 5 ms, the rest is tick latency); without it the reset is treated as sent, since a chip that was mid-way through failed I2C transactions may never report it. Each one counts against nHardResetCount (2); past that the engine goes to Error, except a sink waiting for Source_Capabilities, which goes Type-C only instead (§2). A contract resets the counter. The partner's Hard Reset does not count.
+**Hard Reset**, ours: the chip is asked to send the signalling and the engine waits for its confirmation, at most 20 ms (tHardResetComplete is 5 ms, the rest is tick latency); without it the reset is treated as sent, since a chip that was mid-way through failed I2C transactions may never report it. Each one counts against nHardResetCount (2); past that the engine goes to Error, except a sink waiting for Source_Capabilities and a source whose advertisements draw no Request, which go Type-C only instead (§2, §3). A contract resets the counter. The partner's Hard Reset does not count.
 
 **The restart**, after a Soft_Reset accepted either way or a Hard Reset sent or received: the contract, the received PDOs, a pending Request retry and a parked AMS are dropped (the OPM hears of the parked one, and of an AMS of its own cut short, as ucsi-commands.md §4 says; a Hard Reset is PD Reset Complete), the data role returns to the default for the power role after a Hard Reset (a Soft_Reset keeps the roles), and a source re-advertises at once while a sink waits for Source_Capabilities. A Hard Reset has Type-C rebuild the chip first (type-c.md §6) and the protocol layer flush its queues. As a source it also cycles the supply, which is what resets the partner: VBUS goes off (VCONN we never drive), VBUS is drained to vSafe0V as in a PR_Swap, after tSrcRecover (760 ms) it comes back, and the advertising starts with the first SourceCapability tick that finds the supply up. The partner's messages during the cycle are ignored. As a sink, the loss of VBUS during the partner's recovery is not a detach (type-c.md §4).
 
-**Error** is terminal until detach: nHardResetCount exhausted outside SnkWaitForCapabilities, a Request we cannot build (no usable PDO), Source_Capabilities we cannot build (an empty source list), a Request for an advertised PDO that is not Fixed, a chip that refuses to send a Hard Reset. The OPM sees it only through the lack of a contract.
+**Error** is terminal until detach: nHardResetCount exhausted outside SnkWaitForCapabilities and SrcSendCapabilities, a Request we cannot build (no usable PDO), Source_Capabilities we cannot build (an empty source list), a Request for an advertised PDO that is not Fixed, a frame the protocol layer will not queue, a chip that refuses to send a Hard Reset. The OPM sees it only through the lack of a contract.
 
 ## 8. Timers
 
@@ -124,7 +124,7 @@ One request is parked at a time; a newer one replaces it. What can be parked: a 
 | sink parked AMS give-up | 500 ms | none | |
 | tSinkTx | 20 ms | 16..20 ms | the maximum, as a floor |
 
-The two PR_Swap states that watch VBUS (our VBUS coming up, our VBUS draining) poll the chip every 10 ms; everything else is event-driven, and `ucsi_ppm_pe_next_timeout_ms` reports the nearest deadline.
+The states that watch VBUS (our VBUS coming up or draining in a PR_Swap, the new voltage in SrcTransitionSupply, the drain in SrcRecover) poll the chip every 10 ms; everything else is event-driven, and `ucsi_ppm_pe_next_timeout_ms` reports the nearest deadline.
 
 ## 9. Deliberately not implemented
 
