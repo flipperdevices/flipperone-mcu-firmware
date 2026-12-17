@@ -178,6 +178,31 @@ typedef enum {
     PeDeferredAmsPartnerCaps, // the partner's capabilities asked for after a contract, see pe_query_partner_caps
 } PeDeferredAms;
 
+// For the log: which request is parked.
+static const char* pe_deferred_ams_name(PeDeferredAms kind) {
+    switch(kind) {
+    case PeDeferredAmsNone:
+        return "none";
+    case PeDeferredAmsRenegotiate:
+        return "renegotiation";
+    case PeDeferredAmsDrSwap:
+        return "DR_Swap";
+    case PeDeferredAmsPrSwapToSource:
+        return "PR_Swap to source";
+    case PeDeferredAmsPrSwapToSink:
+        return "PR_Swap to sink";
+    case PeDeferredAmsRequestRetry:
+        return "Request retry";
+    case PeDeferredAmsSrcCaps:
+        return "re-advertisement";
+    case PeDeferredAmsSnkReselect:
+        return "re-selection";
+    case PeDeferredAmsPartnerCaps:
+        return "partner caps query";
+    }
+    return "?";
+}
+
 static bool pe_ams_start_allowed(const UcsiPpm* ppm);
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp);
 static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm);
@@ -1280,7 +1305,7 @@ static void pe_opm_ams_refused(UcsiPpm* ppm, uint16_t error_bits) {
 // was told the command completed, so it is told now that nothing came of it.
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return;
-    UCSI_LOG_W(ppm, "deferred ams %u dropped: %s", (unsigned)ppm->pe_deferred_ams, why);
+    UCSI_LOG_W(ppm, "parked %s dropped: %s", pe_deferred_ams_name((PeDeferredAms)ppm->pe_deferred_ams), why);
     const bool ours = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsPartnerCaps;
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
     if(ours) {
@@ -2204,7 +2229,7 @@ static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t cur
     ppm->pe_deferred_ams_current_ma = current_ma;
     ppm->pe_deferred_ams_to_dfp = to_dfp;
     ppm->pe_deferred_ams_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-    UCSI_LOG_I(ppm, "deferring ams %u until sink tx is ok", (unsigned)kind);
+    UCSI_LOG_I(ppm, "%s parked until sink tx is ok", pe_deferred_ams_name(kind));
     // As a Source this is the step that claims the bus: Rp drops to SinkTxNG
     // now, and the tSinkTx we are about to wait out is measured from here.
     ucsi_ppm_tc_update_source_rp(ppm);
@@ -2241,7 +2266,11 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
             (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
         if(waited >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
             // The Source never released the bus: a CC communication failure,
-            // not a refusal by the partner.
+            // not a refusal by the partner. Named in the log because the
+            // symptom is otherwise mute: a source that holds Rp at 1.5 A for
+            // the whole connection (docs/policy-engine.md §6) leaves the
+            // partner's list in GET_PDOS empty, same as a partner with none.
+            UCSI_LOG_W(ppm, "source held Rp at 1.5 A (SinkTxNG) for %u ms, our AMS cannot start", (unsigned)waited);
             pe_drop_deferred_ams(ppm, "sink tx never became ok");
         }
         return;
@@ -2285,7 +2314,7 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     // while we waited, so the preconditions we checked on the way in are gone.
     // The OPM is told all the same (docs/ucsi-commands.md §5).
     if(status != UcsiPpmStatusOk) {
-        UCSI_LOG_I(ppm, "deferred ams %u no longer applies: %d", (unsigned)kind, (int)status);
+        UCSI_LOG_I(ppm, "parked %s no longer applies: %d", pe_deferred_ams_name(kind), (int)status);
         pe_drop_deferred_ams(ppm, "no longer applies");
     }
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
