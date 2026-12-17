@@ -25,7 +25,7 @@
 #define USB_PD_LOG_RING 32u
 
 typedef struct {
-    UcsiPpmLogLevel level;
+    FuriLogLevel level;
     const char* module;
     char text[USB_PD_LOG_LINE_MAX];
 } UsbPdLogLine;
@@ -91,9 +91,11 @@ struct UsbPd {
     uint32_t tick_i2c_busy_us;
     uint32_t tick_i2c_txns;
 
-    /* What the core logged, written out once the tick is over: a log line
+    /* What the worker logged, written out once the tick is over: a log line
      * costs the better part of a millisecond in the sinks, and the GoodCRC
-     * the chip leaves to us has 1.1 ms in total. Worker thread only. */
+     * the chip leaves to us has 1.1 ms in total. Worker thread only; the
+     * thread id is how usb_pd_log tells the worker from everyone else. */
+    FuriThreadId worker_id;
     UsbPdLogLine log_ring[USB_PD_LOG_RING];
     uint8_t log_head;
     uint8_t log_count;
@@ -107,6 +109,7 @@ struct UsbPd {
 };
 
 static void usb_pd_worker_ucsi_control(UsbPd* instance);
+static void usb_pd_log_pushf(UsbPd* instance, FuriLogLevel level, const char* fmt, ...) __attribute__((__format__(__printf__, 3, 4)));
 
 /* The image's critical section: the integrator's lock when it gave one (its
  * reader may sit above FURI_CRITICAL), FURI_CRITICAL otherwise. */
@@ -183,7 +186,7 @@ static UcsiPpmStatus usb_pd_hal_i2c_write(void* context, uint8_t addr, const uin
     instance->tick_i2c_busy_us += time_us_32() - t1;
     instance->tick_i2c_txns++;
     if(rc < 0) {
-        FURI_LOG_W(TAG, "i2c write failed: addr=0x%02X len=%u rc=%d", addr, (unsigned)len, rc);
+        usb_pd_log_pushf(instance, FuriLogLevelWarn, "i2c write failed: addr=0x%02X len=%u rc=%d", addr, (unsigned)len, rc);
         return UcsiPpmStatusHalError;
     }
     return UcsiPpmStatusOk;
@@ -200,7 +203,7 @@ static UcsiPpmStatus usb_pd_hal_i2c_read(void* context, uint8_t addr, uint8_t* d
     instance->tick_i2c_busy_us += time_us_32() - t1;
     instance->tick_i2c_txns++;
     if(rc < 0) {
-        FURI_LOG_W(TAG, "i2c read failed: addr=0x%02X len=%u rc=%d", addr, (unsigned)len, rc);
+        usb_pd_log_pushf(instance, FuriLogLevelWarn, "i2c read failed: addr=0x%02X len=%u rc=%d", addr, (unsigned)len, rc);
         return UcsiPpmStatusHalError;
     }
     return UcsiPpmStatusOk;
@@ -217,7 +220,7 @@ static UcsiPpmStatus usb_pd_hal_i2c_write_read(void* context, uint8_t addr, cons
     instance->tick_i2c_busy_us += time_us_32() - t1;
     instance->tick_i2c_txns++;
     if(rc < 0) {
-        FURI_LOG_W(TAG, "i2c trx failed: addr=0x%02X tx=%u rx=%u rc=%d", addr, (unsigned)tx_len, (unsigned)rx_len, rc);
+        usb_pd_log_pushf(instance, FuriLogLevelWarn, "i2c trx failed: addr=0x%02X tx=%u rx=%u rc=%d", addr, (unsigned)tx_len, (unsigned)rx_len, rc);
         return UcsiPpmStatusHalError;
     }
     return UcsiPpmStatusOk;
@@ -283,8 +286,8 @@ static FuriLogLevel usb_pd_furi_log_level(UcsiPpmLogLevel level) {
     }
 }
 
-static void usb_pd_log_push(UsbPd* instance, UcsiPpmLogLevel level, const char* module, const char* fmt, va_list args) {
-    if(usb_pd_furi_log_level(level) > furi_log_get_level()) {
+static void usb_pd_log_push(UsbPd* instance, FuriLogLevel level, const char* module, const char* fmt, va_list args) {
+    if(level > furi_log_get_level()) {
         return;
     }
     if(instance->log_count >= USB_PD_LOG_RING) {
@@ -298,7 +301,7 @@ static void usb_pd_log_push(UsbPd* instance, UcsiPpmLogLevel level, const char* 
     instance->log_count++;
 }
 
-static void usb_pd_log_pushf(UsbPd* instance, UcsiPpmLogLevel level, const char* fmt, ...) {
+static void usb_pd_log_pushf(UsbPd* instance, FuriLogLevel level, const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
     usb_pd_log_push(instance, level, TAG, fmt, args);
@@ -306,7 +309,21 @@ static void usb_pd_log_pushf(UsbPd* instance, UcsiPpmLogLevel level, const char*
 }
 
 static void usb_pd_hal_log(void* context, UcsiPpmLogLevel level, const char* module, const char* fmt, va_list args) {
-    usb_pd_log_push(context, level, module, fmt, args);
+    usb_pd_log_push(context, usb_pd_furi_log_level(level), module, fmt, args);
+}
+
+void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    if(instance && furi_thread_get_current_id() == instance->worker_id) {
+        usb_pd_log_push(instance, level, tag, fmt, args);
+    } else {
+        /* furi_log has no vprintf entry: format here, hand the line over whole. */
+        char text[USB_PD_LOG_LINE_MAX];
+        vsnprintf(text, sizeof(text), fmt, args);
+        furi_log_print_format(level, tag, "%s", text);
+    }
+    va_end(args);
 }
 
 /* Writes out what the tick logged. Stops as soon as INT_N is low again: the
@@ -317,7 +334,7 @@ static void usb_pd_log_flush(UsbPd* instance) {
             return;
         }
         const UsbPdLogLine* line = &instance->log_ring[instance->log_head];
-        furi_log_print_format(usb_pd_furi_log_level(line->level), line->module, "%s", line->text);
+        furi_log_print_format(line->level, line->module, "%s", line->text);
         instance->log_head = (uint8_t)((instance->log_head + 1u) % USB_PD_LOG_RING);
         instance->log_count--;
     }
@@ -479,7 +496,7 @@ static void usb_pd_worker_run_tick(UsbPd* instance) {
     if(tick_us > USB_PD_TICK_LONG_US) {
         usb_pd_log_pushf(
             instance,
-            UcsiPpmLogLevelWarn,
+            FuriLogLevelWarn,
             "tick took %lu us: i2c %lu txn, %lu us on the bus, %lu us waiting for it",
             (unsigned long)tick_us,
             (unsigned long)instance->tick_i2c_txns,
@@ -520,7 +537,7 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
         if(instance->irq_pending) {
             const uint32_t late_us = time_us_32() - instance->irq_at_us;
             if(late_us > USB_PD_IRQ_LATE_US) {
-                usb_pd_log_pushf(instance, UcsiPpmLogLevelWarn, "irq served %lu us late", (unsigned long)late_us);
+                usb_pd_log_pushf(instance, FuriLogLevelWarn, "irq served %lu us late", (unsigned long)late_us);
             }
         }
         ucsi_ppm_notify_fusb302_irq(instance->ppm);
@@ -531,7 +548,7 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     if(events & UsbPdLoopEventReset) {
         const UcsiPpmStatus status = ucsi_ppm_reset(instance->ppm);
         if(status != UcsiPpmStatusOk) {
-            FURI_LOG_E(TAG, "reset failed: %d", (int)status);
+            usb_pd_log_pushf(instance, FuriLogLevelError, "reset failed: %d", (int)status);
         }
     }
     if(events & UsbPdLoopEventUcsiControl) {
@@ -554,17 +571,18 @@ static void usb_pd_worker_ucsi_control(UsbPd* instance) {
 
     UcsiPpmStatus status = ucsi_ppm_register_write(instance->ppm, USB_PD_UCSI_OFFSET_MESSAGE_OUT, USB_PD_UCSI_SIZE_MESSAGE_OUT, instance->ucsi_staging);
     if(status != UcsiPpmStatusOk) {
-        FURI_LOG_W(TAG, "ucsi MESSAGE_OUT write rejected: %d", (int)status);
+        usb_pd_log_pushf(instance, FuriLogLevelWarn, "ucsi MESSAGE_OUT write rejected: %d", (int)status);
     }
     status = ucsi_ppm_register_write(instance->ppm, USB_PD_UCSI_OFFSET_CONTROL, USB_PD_UCSI_SIZE_CONTROL, control);
     if(status != UcsiPpmStatusOk) {
-        FURI_LOG_W(TAG, "ucsi CONTROL write rejected: %d", (int)status);
+        usb_pd_log_pushf(instance, FuriLogLevelWarn, "ucsi CONTROL write rejected: %d", (int)status);
     }
 }
 
 static int32_t usb_pd_worker(void* context) {
     UsbPd* instance = context;
 
+    instance->worker_id = furi_thread_get_current_id();
     instance->event_loop = furi_event_loop_alloc();
 
     instance->ppm = ucsi_ppm_alloc();
@@ -595,8 +613,10 @@ static int32_t usb_pd_worker(void* context) {
     }
 
     /* Populate the register file image and snapshots and arm the first deadline before
-     * anyone can observe us. */
+     * anyone can observe us. What the bring-up put in the ring (a bus failure,
+     * say) is written out here, the first tick being up to a poll period away. */
     usb_pd_worker_epilogue(instance);
+    usb_pd_log_flush(instance);
 
     if(instance->config.irq_gpio) {
         furi_hal_gpio_init(instance->config.irq_gpio, GpioModeInput, GpioPullUp, GpioSpeedLow);

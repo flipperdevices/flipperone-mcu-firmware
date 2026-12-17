@@ -246,6 +246,13 @@ void usb_pd_free(UsbPd* instance);
 /** Pubsub delivering UsbPdEvent. Callbacks run on the worker thread. */
 FuriPubSub* usb_pd_get_pubsub(UsbPd* instance);
 
+/** Log a line of the product's own. On the worker thread, which is where the
+ * UsbPdConfig callbacks and the pubsub subscribers run, the line joins the
+ * core's in the ring and is written out after the tick: writing it at once
+ * would cost the tick the better part of a millisecond. From any other
+ * thread, or with a NULL instance, it goes straight to the log. */
+void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char* fmt, ...) __attribute__((__format__(__printf__, 4, 5)));
+
 /** Thread-safe connector state snapshot. */
 UcsiPpmConnectorState usb_pd_get_connector_state(UsbPd* instance);
 

@@ -46,7 +46,7 @@ The worker sleeps until one of these custom events: INT_N fell (the ISR posts th
 
 ## 4. Logging
 
-The core logs through a callback, and the runtime holds those lines in a ring of 32 entries of 160 characters until the tick is over: a log line costs the better part of a millisecond in the sinks, and the software GoodCRC the core sends (protocol.md §4) has 1.1 ms in total. Lines above the firmware's log level are dropped at once; a full ring drops the rest and reports the count afterwards. The flush after the tick stops as soon as INT_N is low again, the chip comes first and the remaining lines wait for the next tick. The runtime's own bus-failure lines and the service's hook lines (§6) go straight to the log.
+The core logs through a callback, and the runtime holds those lines in a ring of 32 entries of 160 characters until the tick is over: a log line costs the better part of a millisecond in the sinks, and the software GoodCRC the core sends (protocol.md §4) has 1.1 ms in total. Lines above the firmware's log level are dropped at once; a full ring drops the rest and reports the count afterwards. The flush after the tick stops as soon as INT_N is low again, the chip comes first and the remaining lines wait for the next tick. The runtime's own lines (bus failures, a rejected host write) go into the same ring, and the service's lines from the hooks and the pubsub (§6) reach it through `usb_pd_log`, which puts a line from the worker thread in the ring and one from any other thread straight into the log.
 
 ## 5. The UCSI register file image
 

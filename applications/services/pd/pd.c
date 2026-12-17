@@ -92,19 +92,22 @@ typedef struct {
 #define PD_INPUT_LIMIT_VOLTAGE (1u << 1)
 
 // --- UsbPd callbacks (UsbPd worker thread) ---------------------------------
+//
+// Logged through usb_pd_log: on the worker thread a line waits for the end
+// of the tick instead of holding the PD engine on the UART.
 
 static void pd_vbus_source_set(void* context, bool enable) {
     Pd* instance = context;
     // Logged on purpose: an OTG boost that comes up while a charger holds
     // VBUS fights it, and nothing else in the trace would show who asked.
-    FURI_LOG_I(TAG, "vbus source %s", enable ? "on" : "off");
+    usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus source %s", enable ? "on" : "off");
     if(enable) {
         // Start at vSafe5V; the partner's Request retunes us via pd_power_supply_set.
         if(!power_bq2579x_set_otg_params(instance->power, 5000, 1500)) {
-            FURI_LOG_W(TAG, "otg params 5V/1.5A failed");
+            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/1.5A failed");
         }
         if(!power_bq2579x_otg_enable(instance->power, true)) {
-            FURI_LOG_W(TAG, "otg enable failed");
+            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg enable failed");
         }
     } else {
         (void)power_bq2579x_otg_enable(instance->power, false);
@@ -173,13 +176,23 @@ static bool pd_has_alt_power(void* context) {
 // UsbPd worker thread, from inside a UCSI command. Pure arithmetic on the
 // list the OPM proposes, nothing touches the hardware here.
 static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdos) {
-    UNUSED(context);
+    Pd* instance = context;
     const uint16_t max_mv = source ? PD_SOURCE_MAX_MV : PD_SINK_MAX_MV;
     for(uint8_t i = 0; i < pdos->count; ++i) {
         const uint16_t mv = ucsi_ppm_pdo_fixed_voltage_mv(pdos->pdos[i]);
         const uint16_t ma = ucsi_ppm_pdo_fixed_current_ma(pdos->pdos[i]);
         if(mv > max_mv || ma > PD_PDO_MAX_MA) {
-            FURI_LOG_W(TAG, "%s pdo%u %u mV %u mA refused, the limit is %u mV %u mA", source ? "source" : "sink", i + 1u, mv, ma, max_mv, PD_PDO_MAX_MA);
+            usb_pd_log(
+                instance->usb_pd,
+                FuriLogLevelWarn,
+                TAG,
+                "%s pdo%u %u mV %u mA refused, the limit is %u mV %u mA",
+                source ? "source" : "sink",
+                i + 1u,
+                mv,
+                ma,
+                max_mv,
+                PD_PDO_MAX_MA);
             return false;
         }
     }
@@ -195,17 +208,17 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
 // bleed of its own but is no substitute for one on large bulk capacitance.
 static void pd_vbus_discharge_set(void* context, bool enable) {
     Pd* instance = context;
-    FURI_LOG_I(TAG, "vbus discharge %s", enable ? "on" : "off");
+    usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus discharge %s", enable ? "on" : "off");
     if(!power_bq2579x_vbus_pulldown_enable(instance->power, enable)) {
-        FURI_LOG_W(TAG, "vbus pull-down %s failed", enable ? "on" : "off");
+        usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "vbus pull-down %s failed", enable ? "on" : "off");
     }
 }
 
 static bool pd_power_supply_set(void* context, uint16_t voltage_mv, uint16_t current_limit_ma) {
     Pd* instance = context;
-    FURI_LOG_I(TAG, "supply %u mV %u mA", voltage_mv, current_limit_ma);
+    usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "supply %u mV %u mA", voltage_mv, current_limit_ma);
     if(!power_bq2579x_set_otg_params(instance->power, voltage_mv, current_limit_ma)) {
-        FURI_LOG_W(TAG, "otg params %umV/%umA failed", voltage_mv, current_limit_ma);
+        usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params %umV/%umA failed", voltage_mv, current_limit_ma);
         return false;
     }
     return true;
@@ -225,7 +238,7 @@ static void pd_queue_apply_input_limits(Pd* instance) {
 
     const PdMessage msg = {.type = PdMessageTypeApplyInputLimits};
     if(furi_message_queue_put(instance->message_queue, &msg, 0) != FuriStatusOk) {
-        FURI_LOG_W(TAG, "input limits wait for the next message, queue full");
+        usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "input limits wait for the next message, queue full");
         FURI_CRITICAL_ENTER();
         instance->input_limits_queued = false;
         FURI_CRITICAL_EXIT();
@@ -250,7 +263,7 @@ static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPp
     // ICO starts the moment VBUS appears — long before a contract exists.
     const bool probe_allowed = source == UcsiPpmSinkLimitTypeCOnly;
     static const char* const source_names[] = {"none", "type-c Rp", "type-c only", "pd contract"};
-    FURI_LOG_I(TAG, "input limit: %u mA (%s, ico %s)", current_ma, source_names[source], probe_allowed ? "on" : "off");
+    usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "input limit: %u mA (%s, ico %s)", current_ma, source_names[source], probe_allowed ? "on" : "off");
 
     // Runs on the PD worker thread, in the middle of PD event handling.
     // power_bq2579x_set_input_current_limit_ma() blocks on the power service
@@ -351,11 +364,13 @@ static void pd_usb_pd_event(const void* message, void* context) {
 
     switch(event->type) {
     case UsbPdEventTypeConnectorStateChanged:
-        FURI_LOG_I(TAG, "connector: %s", pd_connector_state_str(event->connector_state));
+        usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "connector: %s", pd_connector_state_str(event->connector_state));
         break;
     case UsbPdEventTypeContractChanged:
         if(event->contract.contract_in_place) {
-            FURI_LOG_I(
+            usb_pd_log(
+                instance->usb_pd,
+                FuriLogLevelInfo,
                 TAG,
                 "contract: %u mV %u mA, we are %s/%s",
                 event->contract.voltage_mv,
@@ -363,7 +378,7 @@ static void pd_usb_pd_event(const void* message, void* context) {
                 event->contract.is_source ? "source" : "sink",
                 event->contract.is_dfp ? "DFP" : "UFP");
         } else {
-            FURI_LOG_I(TAG, "contract: dropped");
+            usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "contract: dropped");
         }
         pd_apply_contract_vindpm(instance, event);
         break;
