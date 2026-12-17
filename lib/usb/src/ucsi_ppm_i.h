@@ -374,6 +374,11 @@ struct UcsiPpm {
     // for partner's Request. Bounded by nCapsCount (PD R3.0 §7.10.4) — exceeding
     // it means partner is Type-C only / non-PD-capable.
     uint8_t pe_caps_counter;
+    // The advertisement in SrcSendCapabilities got its GoodCRC: the partner
+    // has a PD engine, SenderResponse runs instead of SourceCapability.
+    bool pe_src_caps_acked;
+    // SrcRecover: VBUS has drained to vSafe0V and tSrcRecover is running.
+    bool pe_src_recover_drained;
     // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none. Every
     // Source_Capabilities we send and every Request we judge goes through
     // pe_src_advertised_caps, which applies them. Cleared with the rest of

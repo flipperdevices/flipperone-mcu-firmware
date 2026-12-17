@@ -23,6 +23,7 @@ typedef enum {
     UcsiPpmPeSrcTransitionSupply, // Request accepted, PSU ramping, armed PSTransitionTimer
     UcsiPpmPeSrcReady, // explicit PD contract held (source)
     UcsiPpmPeSrcReadvertise, // Source_Capabilities re-sent inside a contract, armed SenderResponseTimer
+    UcsiPpmPeSrcRecover, // Hard Reset as source: VBUS off and drained, then tSrcRecover, then VBUS on
     UcsiPpmPePendingHardResetSent, // Hard Reset triggered, waiting for HARDSENT
     UcsiPpmPeWaitForSoftResetAccept, // Soft_Reset sent, armed SenderResponseTimer
     UcsiPpmPeWaitForDrSwapResponse, // DR_Swap sent, armed SenderResponseTimer

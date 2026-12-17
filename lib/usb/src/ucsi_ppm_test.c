@@ -5288,21 +5288,91 @@ static bool test_pe_snk_hard_reset_sent_returns_to_wait_caps(void) {
     return true;
 }
 
-static bool test_pe_src_hard_reset_sent_returns_to_send_caps(void) {
+// Walks a source through its Hard Reset recovery (docs/policy-engine.md §7):
+// VBUS drains to vSafe0V, tSrcRecover passes, VBUS comes back and the first
+// SourceCapability tick advertises. Leaves the clock just past that tick.
+static void simulate_src_recovery(UcsiPpm* ppm) {
+    g_mock_vbus_mv = 0u;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm); // drained
+    g_mock_time_ms += 760;
+    ucsi_ppm_tick(ppm); // tSrcRecover over, VBUS back on
+    g_mock_vbus_mv = 5000u;
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    g_mock_time_ms += 150;
+    ucsi_ppm_tick(ppm); // first advertisement
+}
+
+static bool test_pe_src_hard_reset_cycles_vbus_before_advertising(void) {
+    // docs/policy-engine.md §7: as a source the Hard Reset cycles the supply,
+    // which is what resets the partner. VBUS goes off and is drained, after
+    // tSrcRecover it comes back, and only then does the advertising start.
     UcsiPpm* ppm = mock_attach(true);
     const uint32_t rdo = make_request_rdo(1u, 3000u);
     simulate_pd_message(ppm, 0x02u, &rdo, 1);
-    // Force PS transition timeout.
-    g_mock_time_ms += 600;
+    g_mock_time_ms += 600; // PSTransition
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
-    mock_i2c_reset();
+    mock_txns_reset();
+    g_mock_vbus_source_calls = 0;
 
     simulate_hard_reset_sent(ppm);
-    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
-    // Source_Capabilities re-advertised after recovery.
-    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+    TEST_ASSERT(g_mock_vbus_source_calls >= 1);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u /* Source_Capabilities */) < 0);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u); // polling the drain
 
+    // The partner has nothing to say to us in the meantime.
+    simulate_pd_message(ppm, 0x02u, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+
+    // VBUS still up: the drain goes on until tSafe0V, then the clock runs anyway.
+    g_mock_time_ms += 640;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_src_recover_drained);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    g_mock_time_ms += 750;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) < 0);
+
+    // The advertisement waits for the supply to read as up.
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    g_mock_time_ms += 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) >= 0);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static UcsiPpm* mock_src_ready_rp_1a5(void);
+
+static bool test_pe_src_hard_reset_received_cycles_vbus_too(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    g_mock_vbus_source_calls = 0;
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(!ucsi_ppm_pe_has_contract(ppm));
+    mock_txns_reset();
+    simulate_src_recovery(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) >= 0);
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -5665,6 +5735,8 @@ static bool test_set_power_level_source_no_request_is_a_hard_reset(void) {
     // The cap survives the Hard Reset: the restart advertises the capped list.
     mock_txns_reset();
     simulate_hard_reset_sent(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+    simulate_src_recovery(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     const int idx = find_fifo_burst_by_msg_type(0x01u);
     TEST_ASSERT(idx >= 0);
@@ -7551,6 +7623,83 @@ static bool test_pe_src_caps_exhausted_settles_type_c_only(void) {
     TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u /* Source_Capabilities */) >= 0);
     TEST_ASSERT(!ppm->pe_typec_only);
 
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) {
+    // docs/policy-engine.md §3: an acknowledged advertisement starts
+    // SenderResponse; a Request that does not come is a Hard Reset. After
+    // nHardResetCount the partner is Type-C only, as after nCapsCount.
+    UcsiPpm* ppm = mock_attach(true);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_src_caps_acked);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 30u);
+    // Not another advertisement...
+    mock_txns_reset();
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) < 0);
+    // ...but a Hard Reset.
+    g_mock_time_ms += 15;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
+
+    // Second round after the recovery: the same.
+    simulate_hard_reset_sent(ppm);
+    simulate_src_recovery(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(!ppm->pe_src_caps_acked);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 35;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 2u);
+
+    // The budget spent: Type-C only, VBUS stays, no Error.
+    simulate_hard_reset_sent(ppm);
+    simulate_src_recovery(ppm);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 35;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_typec_only);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_unacknowledged_caps_keep_the_150_ms_cadence(void) {
+    // An advertisement nobody acknowledged is just repeated; the retry of
+    // the frame does not count as an acknowledgement either.
+    UcsiPpm* ppm = mock_attach(true);
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    TEST_ASSERT(!ppm->pe_src_caps_acked);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 150u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) > 30u);
+    // A GoodCRC for another frame of ours, the PS_RDY that ends a PR_Swap
+    // into this state, is not the advertisement's.
+    ppm->prl_tx_inflight_msg.header = 0x06u; // PS_RDY, no objects
+    simulate_tx_success(ppm);
+    TEST_ASSERT(!ppm->pe_src_caps_acked);
+    mock_txns_reset();
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) < 0);
+    g_mock_time_ms += 60;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(0x01u) >= 0);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -9612,6 +9761,64 @@ static bool test_contract_outlives_an_ams_in_flight(void) {
     return true;
 }
 
+static uint16_t g_stub_sink_limit_ma;
+static UcsiPpmSinkLimitSource g_stub_sink_limit_source;
+static void stub_sink_current_limit(void* ctx, uint16_t current_ma, UcsiPpmSinkLimitSource source) {
+    (void)ctx;
+    g_stub_sink_limit_ma = current_ma;
+    g_stub_sink_limit_source = source;
+}
+
+static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
+    // docs/type-c.md §3: the negotiated current is the sink's limit while a
+    // contract exists, AMS in flight or not. policy-engine.md §4: Get_Status
+    // says "powered from the partner" on the same condition, and so does
+    // ucsi_ppm_get_contract.
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_current_limit = stub_sink_current_limit;
+    ppm->sink_current_limit_valid = false;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+    g_stub_sink_limit_ma = 0u;
+    g_stub_sink_limit_source = UcsiPpmSinkLimitNone;
+    ucsi_ppm_tick(ppm);
+    // Unchanged, so the product was not called again.
+    TEST_ASSERT(g_stub_sink_limit_ma == 0u);
+    TEST_ASSERT(ppm->sink_current_limit_ma == 3000u);
+    TEST_ASSERT(ppm->sink_current_limit_source == UcsiPpmSinkLimitPdContract);
+
+    UcsiPpmContractInfo c;
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
+    TEST_ASSERT(c.contract_in_place);
+    TEST_ASSERT(c.current_ma == 3000u);
+
+    mock_txns_reset();
+    simulate_pd_message(ppm, 0x12u /* Get_Status */, NULL, 0);
+    uint8_t sdb[16] = {0};
+    uint16_t size = 0;
+    TEST_ASSERT(extended_tx_payload(0x02u /* ext Status */, sdb, sizeof(sdb), &size));
+    TEST_ASSERT(sdb[1] == (1u << 1)); // Present Input: external DC
+
+    // The swap refused: still the contract.
+    simulate_pd_message(ppm, 0x04u /* Reject */, NULL, 0);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->sink_current_limit_ma == 3000u);
+
+    // A Hard Reset ends it: back to the Rp reading.
+    simulate_hard_reset_rx(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitTypeC);
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
+    TEST_ASSERT(!c.contract_in_place);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     // §5.6 item 3: inside an Explicit Contract an R3.0 Source's Rp is SinkTxNG
     // or SinkTxOk and nothing else. A port configured to advertise USB default
@@ -10097,7 +10304,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_hard_reset_without_hardsent_times_out),
     TEST_ENTRY(test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset),
     TEST_ENTRY(test_pe_snk_caps_after_vbus_recovery_negotiate),
-    TEST_ENTRY(test_pe_src_hard_reset_sent_returns_to_send_caps),
+    TEST_ENTRY(test_pe_src_hard_reset_cycles_vbus_before_advertising),
+    TEST_ENTRY(test_pe_src_hard_reset_received_cycles_vbus_too),
     TEST_ENTRY(test_pe_hard_reset_rx_restarts_without_counter_bump),
     TEST_ENTRY(test_pe_snk_no_pd_partner_settles_on_typec),
     TEST_ENTRY(test_pe_snk_typec_only_recovers_when_pd_arrives),
@@ -10156,6 +10364,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_soft_reset_timeout_escalates_to_hard_reset),
     TEST_ENTRY(test_pe_src_retry_fail_retries_caps_instead_of_resetting),
     TEST_ENTRY(test_pe_src_caps_exhausted_settles_type_c_only),
+    TEST_ENTRY(test_pe_src_acknowledged_caps_without_request_is_a_hard_reset),
+    TEST_ENTRY(test_pe_src_unacknowledged_caps_keep_the_150_ms_cadence),
     TEST_ENTRY(test_pe_pr_swap_tx_failure_is_a_hard_reset),
     TEST_ENTRY(test_pe_tx_retry_fail_in_wait_soft_reset_escalates_hard),
     TEST_ENTRY(test_pe_rx_soft_reset_accepted_and_restarts),
@@ -10231,6 +10441,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_hard_reset_is_pd_reset_complete),
     TEST_ENTRY(test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error),
     TEST_ENTRY(test_contract_outlives_an_ams_in_flight),
+    TEST_ENTRY(test_sink_limit_and_status_follow_the_contract_during_an_ams),
     TEST_ENTRY(test_pe_dr_swap_initiated_same_role_is_no_op),
     TEST_ENTRY(test_cs_partner_type_reflects_data_role_after_dr_swap),
 

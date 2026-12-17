@@ -95,8 +95,9 @@ void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm) {
     UcsiPpmSinkLimitSource source = UcsiPpmSinkLimitNone;
 
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk) {
-        if(ppm->pe_state == (int)UcsiPpmPeSnkReady) {
-            // An explicit contract outranks the Rp advertisement.
+        if(ppm->pe_explicit_contract) {
+            // An explicit contract outranks the Rp advertisement, an AMS in
+            // flight inside it or not (docs/type-c.md §3).
             current_ma = ppm->pe_negotiated_current_ma;
             source = UcsiPpmSinkLimitPdContract;
         } else {

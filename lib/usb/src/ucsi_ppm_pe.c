@@ -129,6 +129,9 @@
 #define UCSI_PPM_PE_VSAFE0V_MV         800u
 // The drain is polled over I2C the same way SourceOn polls VBUSOK.
 #define UCSI_PPM_PE_SOURCE_OFF_POLL_MS 10u
+// tSrcRecover (PD R3.2 Table 6-68: 0.66..1 s), from vSafe0V to VBUS back on
+// after our Hard Reset as source; the value Linux tcpm uses.
+#define UCSI_PPM_PE_SRC_RECOVER_MS 760u
 // How often SrcTransitionSupply polls VBUS for the requested voltage once the
 // product has reported its supply ready; the regulator takes tens of ms.
 #define UCSI_PPM_PE_VBUS_AT_POLL_MS 10u
@@ -209,6 +212,7 @@ static const char* pe_state_str(int state) {
     case UcsiPpmPeSrcTransitionSupply: return "SrcTransitionSupply";
     case UcsiPpmPeSrcReady: return "SrcReady";
     case UcsiPpmPeSrcReadvertise: return "SrcReadvertise";
+    case UcsiPpmPeSrcRecover: return "SrcRecover";
     case UcsiPpmPePendingHardResetSent: return "PendingHardResetSent";
     case UcsiPpmPeWaitForSoftResetAccept: return "WaitForSoftResetAccept";
     case UcsiPpmPeWaitForDrSwapResponse: return "WaitForDrSwapResponse";
@@ -319,6 +323,16 @@ static void pe_request_hard_reset(UcsiPpm* ppm) {
             ppm->pe_typec_only = true;
             // No contract is coming; if a swap brought us here the OPM still
             // has to learn the direction changed, PD mode or not.
+            pe_flush_pr_swap_notify(ppm);
+            return;
+        }
+        if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities) {
+            // The source's mirror image: a partner that acknowledges our
+            // advertisements and never Requests, twice reset for it, is
+            // Type-C only, the same conclusion nCapsCount reaches
+            // (docs/policy-engine.md §3).
+            UCSI_LOG_I(ppm, "partner is not PD capable, staying a type-c only source");
+            ppm->pe_typec_only = true;
             pe_flush_pr_swap_notify(ppm);
             return;
         }
@@ -604,7 +618,7 @@ static bool pe_send_status(UcsiPpm* ppm) {
     b[0] = SDB_INTERNAL_TEMP;
     // Which supply is actually carrying us right now. As a Sink with VBUS from
     // the partner that is external DC; otherwise we are running off the cell.
-    if(!ppm->tc_role_is_src && ppm->pe_state == (int)UcsiPpmPeSnkReady) {
+    if(!ppm->tc_role_is_src && ppm->pe_explicit_contract) {
         b[1] = SDB_PRESENT_INPUT_DC_EXTERNAL;
         b[2] = 0u; // Reserved while Present Input bit 3 is clear.
     } else {
@@ -1122,6 +1136,36 @@ static void pe_pr_swap_src_discharge_done(UcsiPpm* ppm) {
     }
 }
 
+// Our Hard Reset as source (docs/policy-engine.md §7): VBUS off and drained
+// to vSafe0V as in a PR_Swap, tSrcRecover, then VBUS back and the
+// advertising starts over. VCONN we never drive.
+static void pe_src_begin_recover(UcsiPpm* ppm) {
+    ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+    if(ppm->config.gpio_write_vbus_discharge) {
+        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, true);
+    }
+    ppm->pe_src_recover_drained = false;
+    pe_set_state(ppm, (int)UcsiPpmPeSrcRecover);
+    pe_arm_timer(ppm); // tSafe0V, then tSrcRecover
+}
+
+// vSafe0V reached (or tSafe0V spent): the recovery clock starts.
+static void pe_src_recover_drained(UcsiPpm* ppm) {
+    pe_pr_swap_src_discharge_done(ppm);
+    ppm->pe_src_recover_drained = true;
+    pe_arm_timer(ppm);
+}
+
+// tSrcRecover over: VBUS back, and the advertising starts with the first
+// SourceCapability tick, once the supply reads as up (PE_SRC_Startup).
+static void pe_src_recover_done(UcsiPpm* ppm) {
+    ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true);
+    pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
+    ppm->pe_caps_counter = 0u;
+    ppm->pe_src_caps_acked = false;
+    pe_arm_timer(ppm);
+}
+
 // PE_PRS_SRC_SNK_Assert_Rd. The role flips here, before any register write:
 // the COMP-based source detach and the source-side Rp policy both key off
 // tc_state, and from the moment Rd goes on the pin neither applies.
@@ -1433,6 +1477,8 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_data_role_is_dfp = false;
     ppm->pe_explicit_contract = false;
     ppm->pe_ams_opm = false;
+    ppm->pe_src_caps_acked = false;
+    ppm->pe_src_recover_drained = false;
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
     ppm->pe_deferred_ams_current_ma = 0u;
     ppm->pe_deferred_ams_to_dfp = false;
@@ -1485,6 +1531,10 @@ void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm) {
 
 void ucsi_ppm_pe_on_detach(UcsiPpm* ppm) {
     pe_drop_deferred_ams(ppm, "detach");
+    if(ppm->pe_state == (int)UcsiPpmPeSrcRecover || ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff) {
+        // A drain in progress: the path is not left open on an empty port.
+        pe_pr_swap_src_discharge_done(ppm);
+    }
     (void)ucsi_ppm_pe_init(ppm);
 }
 
@@ -1519,10 +1569,17 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         // sink's wait for capabilities, a source's advertising budget and
         // spacing. Otherwise the next tick would conclude the same again.
         ppm->pe_caps_counter = 0u;
+        ppm->pe_src_caps_acked = false;
         pe_arm_timer(ppm);
     }
 
     if(ppm->pe_state == (int)UcsiPpmPeStateIdle || ppm->pe_state == (int)UcsiPpmPeStateError) {
+        return;
+    }
+    if(ppm->pe_state == (int)UcsiPpmPeSrcRecover) {
+        // The partner is being reset: whatever it says before VBUS is back
+        // belongs to the session the Hard Reset ended.
+        UCSI_LOG_I(ppm, "message during source recovery ignored");
         return;
     }
 
@@ -1568,9 +1625,14 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // is back at the default (PD R3.0 §6.8.2); TC already wrote it into the
     // chip's GoodCRC header with the rebuild.
     ucsi_ppm_pe_data_role_to_default(ppm);
-    if(ppm->tc_role_is_src) {
+    if(ppm->tc_role_is_src && hard_reset) {
+        // PE_SRC_Transition_to_default (PD R3.2 §8.3.3.2.9): the supply cycle
+        // is what resets the partner. Advertising waits for VBUS to be back.
+        pe_src_begin_recover(ppm);
+    } else if(ppm->tc_role_is_src) {
         pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
         ppm->pe_caps_counter = 0u;
+        ppm->pe_src_caps_acked = false;
         if(!pe_src_send_caps(ppm)) {
             pe_to_error(ppm);
             return;
@@ -1944,6 +2006,19 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeSrcReadvertise:
             pe_arm_timer(ppm);
             break;
+        case(int)UcsiPpmPeSrcSendCapabilities: {
+            // An acknowledged advertisement: the partner has a PD engine and
+            // owes a Request within SenderResponse (docs/policy-engine.md §3).
+            // Only the advertisement counts: the PS_RDY that ended a PR_Swap
+            // into this state gets its GoodCRC here too, and a GoodCRC is for
+            // the frame the protocol layer last put on the wire.
+            const uint16_t header = ppm->prl_tx_inflight_msg.header;
+            const bool caps = (header & 0x1Fu) == PD_MSG_TYPE_SOURCE_CAPS_DATA && ((header >> 12) & 0x07u) != 0u;
+            if(!caps) break;
+            ppm->pe_src_caps_acked = true;
+            pe_arm_timer(ppm);
+            break;
+        }
         default:
             break;
         }
@@ -1969,6 +2044,7 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             // Soft_Reset draws another retry-fail and the escalation runs away
             // to Hard Reset and Error against a device that is merely not PD.
             // The nCapsCount retry in ucsi_ppm_pe_tick owns the outcome.
+            ppm->pe_src_caps_acked = false;
             pe_arm_timer(ppm);
             break;
         case(int)UcsiPpmPeWaitForSoftResetAccept:
@@ -2209,6 +2285,16 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         // Resend Source_Capabilities periodically until partner replies with
         // a Request, capped at nCapsCount (partner is Type-C only after that).
         if(ppm->pe_typec_only) break;
+        if(ppm->pe_src_caps_acked) {
+            // Acknowledged and still no Request: a PD engine that is wedged,
+            // and the Hard Reset, with its VBUS cycle, is what brings it back
+            // (PD R3.2 §8.3.3.2.3).
+            if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) {
+                UCSI_LOG_W(ppm, "no request to acknowledged source caps");
+                pe_request_hard_reset(ppm);
+            }
+            break;
+        }
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SOURCE_CAP_MS)) {
             // Advertising without a supply behind it is worse than staying
             // quiet — the partner may write us off as broken. Wait it out
@@ -2237,6 +2323,23 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
                     pe_arm_timer(ppm);
                 }
             }
+        }
+        break;
+    case(int)UcsiPpmPeSrcRecover:
+        if(!ppm->pe_src_recover_drained) {
+            bool above = true;
+            const bool drained =
+                ucsi_ppm_phy_measure_vbus_threshold(ppm, UCSI_PPM_PE_VSAFE0V_MV, &above) == UcsiPpmStatusOk && !above;
+            if(drained) {
+                pe_src_recover_drained(ppm);
+            } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
+                // Nothing more to do about VBUS that will not come down;
+                // the partner's own recovery clock runs regardless.
+                UCSI_LOG_W(ppm, "hard reset: vbus did not reach vSafe0V in time");
+                pe_src_recover_drained(ppm);
+            }
+        } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MS)) {
+            pe_src_recover_done(ppm);
         }
         break;
     default:
@@ -2298,7 +2401,12 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
     case(int)UcsiPpmPeSrcSendCapabilities:
         if(ppm->pe_typec_only) return UCSI_PPM_NO_TIMEOUT;
-        return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SOURCE_CAP_MS);
+        return pe_timer_remaining_ms(ppm, ppm->pe_src_caps_acked ? UCSI_PPM_PE_SENDER_RESPONSE_MS : UCSI_PPM_PE_SOURCE_CAP_MS);
+    case(int)UcsiPpmPeSrcRecover: {
+        if(ppm->pe_src_recover_drained) return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SRC_RECOVER_MS);
+        const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS);
+        return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
+    }
     default:
         return UCSI_PPM_NO_TIMEOUT;
     }

@@ -362,8 +362,7 @@ UcsiPpmStatus ucsi_ppm_get_contract(const UcsiPpm* ppm, UcsiPpmContractInfo* out
     if(!ppm || !out) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
     memset(out, 0, sizeof(*out));
-    const bool ready = ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSrcReady;
-    if(ready) {
+    if(ppm->pe_explicit_contract) {
         out->contract_in_place = true;
         out->voltage_mv = ppm->pe_negotiated_voltage_mv;
         out->current_ma = ppm->pe_negotiated_current_ma;

@@ -2,20 +2,6 @@
 
 Where the code of `lib/usb` differs from the documents in this directory. The documents describe the intended behaviour; an entry here is a defect to fix, and goes away with the fix. Each entry names the document section it contradicts and the code that does it.
 
-## type-c.md
-
-| Section | Document says | Code does | Where |
-|---|---|---|---|
-| §3 | the negotiated current is the sink's limit while a contract exists, AMS in flight or not | the contract is used only while the policy engine is in SnkReady; during any AMS inside a contract (a renegotiation, a swap) the limit falls back to the Rp reading with the TypeC tag, and inside a contract that Rp is SinkTxOk/NG, 3 A or 1.5 A, not an allowance | `ucsi_ppm_tc_update_sink_current_limit` in `src/ucsi_ppm_tc.c` |
-
-## policy-engine.md
-
-| Section | Document says | Code does | Where |
-|---|---|---|---|
-| §3 | an acknowledged advertisement starts SenderResponse, and a Request that does not come is a Hard Reset | no SenderResponse runs in SrcSendCapabilities: every advertisement is repeated 150 ms later whether or not it was acknowledged, nCapsCount times, then the partner is Type-C only. A sink whose PD engine is wedged is never reset | `ucsi_ppm_pe_tick`, `ucsi_ppm_pe_on_tx_retried` in `src/ucsi_ppm_pe.c` |
-| §7 | a source Hard Reset cycles VBUS and VCONN and advertises after tSrcRecover | the engine re-advertises at once on the VBUS that is already up; VBUS and VCONN are not touched | `pe_restart_after_reset` in `src/ucsi_ppm_pe.c` |
-| §4 Get_Status | "powered from the partner" while a sink contract exists | reported only in SnkReady; during an AMS inside the contract the answer is "battery" | `pe_send_status` in `src/ucsi_ppm_pe.c` |
-
 ## protocol.md
 
 | Section | Document says | Code does | Where |
