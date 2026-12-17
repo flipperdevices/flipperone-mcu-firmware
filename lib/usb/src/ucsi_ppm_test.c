@@ -4149,6 +4149,49 @@ static bool test_pe_snk_selects_highest_power_pdo(void) {
     return true;
 }
 
+// config.sink_preferred_mv: the product's voltage wins when the source offers
+// it at the full current our sink_caps ask for at it, even against more power
+// elsewhere; offered short of that, the most power wins as usual.
+static bool test_pe_snk_prefers_the_configured_voltage(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, false, false, false, false, false);
+    ppm->config.sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 1800, false, false, false, false, false);
+    ppm->config.sink_caps.pdos[3] = ucsi_ppm_pdo_fixed_sink(15000, 1660, false, false, false, false, false);
+    ppm->config.sink_caps.count = 4;
+    ppm->config.sink_preferred_mv = 12000;
+
+    // 27 W at 9 V and 24.9 W at 15 V on offer; 12 V at our full 1.8 A is 21.6 W.
+    const uint32_t pdos[4] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, false, false, false, false),
+        ucsi_ppm_pdo_fixed_source(12000, 3000, false, false, false, false),
+        ucsi_ppm_pdo_fixed_source(15000, 3000, false, false, false, false),
+    };
+    simulate_pd_message(ppm, 0x01u, pdos, 4);
+    TEST_ASSERT(ppm->pe_requested_pdo_index == 3u);
+    TEST_ASSERT(((sent_request_rdo() >> 10) & 0x3FFu) == 180u); // 1800 mA
+    ucsi_ppm_free(ppm);
+
+    // 12 V at 1 A only: 12 W, not the point the preference is about.
+    ppm = mock_attach(false);
+    ppm->config.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, false, false, false, false, false);
+    ppm->config.sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 1800, false, false, false, false, false);
+    ppm->config.sink_caps.count = 3;
+    ppm->config.sink_preferred_mv = 12000;
+    const uint32_t short_pdos[3] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, false, false, false, false),
+        ucsi_ppm_pdo_fixed_source(12000, 1000, false, false, false, false),
+    };
+    simulate_pd_message(ppm, 0x01u, short_pdos, 3);
+    TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_snk_ignores_voltage_absent_from_our_sink_caps(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_widen_sink_caps(ppm); // 5 / 9 / 12 V only
@@ -11213,6 +11256,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_attach_enters_wait_capabilities),
     TEST_ENTRY(test_pe_snk_recv_source_caps_sends_request),
     TEST_ENTRY(test_pe_snk_selects_highest_power_pdo),
+    TEST_ENTRY(test_pe_snk_prefers_the_configured_voltage),
     TEST_ENTRY(test_pe_snk_ignores_voltage_absent_from_our_sink_caps),
     TEST_ENTRY(test_pe_snk_clamps_request_to_our_sink_capability),
     TEST_ENTRY(test_pe_snk_skips_non_fixed_pdos),

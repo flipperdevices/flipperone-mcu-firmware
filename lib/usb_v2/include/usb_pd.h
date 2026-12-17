@@ -189,6 +189,9 @@ typedef struct {
     UcsiPpmRpCurrent source_rp_current;
     UcsiPpmPdoList source_caps; /**< First PDO must be Fixed 5 V. */
     UcsiPpmPdoList sink_caps; /**< First PDO must be Fixed 5 V. */
+    /** As a sink, the voltage to Request when offered at the full current of
+     * our sink_caps entry at it; 0 picks the most power. */
+    uint16_t sink_preferred_mv;
     /** Required: VID and PID of the product, what the PD identity says we
      * are. The default config leaves them 0 and the core refuses that. */
     UcsiPpmProductIdentity identity;

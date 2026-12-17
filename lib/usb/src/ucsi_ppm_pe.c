@@ -684,9 +684,10 @@ static uint16_t pe_sink_allowance_ma(const UcsiPpm* ppm, uint16_t voltage_mv) {
     return 0u;
 }
 
-// Chooses which Source_Capabilities entry to Request: the most power we are
-// allowed to take. Object positions are 1-based; returns 0 only if the source
-// published nothing we can use at all.
+// Chooses which Source_Capabilities entry to Request: the product's preferred
+// voltage when it is offered with the full current our sink_caps ask for at
+// it, otherwise the most power we are allowed to take. Object positions are
+// 1-based; returns 0 only if the source published nothing we can use at all.
 //
 // Only Fixed PDOs are considered. Variable and Battery supplies do not
 // guarantee a voltage, and Augmented (PPS) needs a different RDO and a periodic
@@ -709,6 +710,13 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
         const uint16_t offered_ma = pdo_fixed_current_ma(pdo);
         const uint16_t current_ma = offered_ma < allowed_ma ? offered_ma : allowed_ma;
         const uint32_t power_mw = ((uint32_t)voltage_mv * current_ma) / 1000u;
+
+        // The preferred voltage at the full current we ask for at it: the
+        // charger's best operating point beats a few watts more elsewhere.
+        if(voltage_mv == ppm->config.sink_preferred_mv && offered_ma >= allowed_ma) {
+            *out_current_ma = current_ma;
+            return (uint8_t)(i + 1u);
+        }
 
         // Strictly greater, so an equal-power tie keeps the entry found first.
         // PD R3.0 §6.4.1.2 orders Fixed PDOs by ascending voltage, so that is

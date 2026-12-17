@@ -29,11 +29,11 @@
 #define PD_SINK_MIN_INPUT_MA (100u)
 
 // The most a PDO installed over UCSI SET_PDOS may promise: the ceilings the
-// lists in pd_config_fill are built to. Sourcing is bounded by the charger's
-// OTG path, sinking by its input stage, both by the 3 A the connector is
-// rated for, and no host gets to advertise past that.
-#define PD_SOURCE_MAX_MV (12000u)
-#define PD_SINK_MAX_MV   (15000u)
+// lists in pd_config_fill are built to. Sourcing is bounded by the product's
+// 20 W source rating, sinking by the charger's input stage, both by the 3 A
+// the connector is rated for, and no host gets to advertise past that.
+#define PD_SOURCE_MAX_MV (9000u)
+#define PD_SINK_MAX_MV   (20000u)
 #define PD_PDO_MAX_MA    (3000u)
 
 // VINDPM as a fraction of the contract voltage. The threshold has to sit low
@@ -487,25 +487,31 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->irq_gpio = &gpio_cpu_audio_hp_int;
 
     config->cc_operation_mode = UcsiPpmCcModeDrp;
-    config->source_rp_current = UcsiPpmRpCurrent1A5;
+    // 15 W guaranteed to any sink (the VIF's PD_Power_As_Source_Guaranteed):
+    // 5 V at 3 A, so Rp says 3 A.
+    config->source_rp_current = UcsiPpmRpCurrent3A;
 
-    // Source: vSafe5V is mandatory at position 1, the rest are upgrades the
-    // partner may Request. Capped at 12 V / 3 A = 36 W because the charger's
-    // OTG path is the weakest link in the chain, not the connector or the
-    // battery. Unconstrained Power (4th arg) is deliberately false — it claims
+    // Source, the VIF's list less PPS: 20 W PDP, vSafe5V mandatory at
+    // position 1, 9 V at the 2.22 A the PDP allows (the Power Rules, PD R3.2
+    // §10.2). Unconstrained Power (4th arg) is deliberately false — it claims
     // mains behind us (PD R3.0 Table 6-9), and we run off one cell. The
     // flags belong to the first PDO alone; in the others they are reserved
-    // (PD R3.2 Table 6.10).
+    // (PD R3.2 Table 6.10). The PPS APDO of the VIF is not offered yet.
     config->source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
-    config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, false, false, false, false);
-    config->source_caps.pdos[2] = ucsi_ppm_pdo_fixed_source(12000, 3000, false, false, false, false);
-    config->source_caps.count = 3;
+    config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2220, false, false, false, false);
+    config->source_caps.count = 2;
 
+    // Sink, the VIF's list less PPS: 25 W at most (PD_Power_As_Sink), the
+    // current at each voltage the one that power allows. 12 V is the
+    // charger's best operating point and is taken whenever a source offers
+    // it at our full 1.8 A, 21.6 W; otherwise the most power wins.
     config->sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
-    config->sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, false, false, false, false, false);
-    config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 3000, false, false, false, false, false);
-    config->sink_caps.pdos[3] = ucsi_ppm_pdo_fixed_sink(15000, 3000, false, false, false, false, false);
-    config->sink_caps.count = 4;
+    config->sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 2220, false, false, false, false, false);
+    config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 1800, false, false, false, false, false);
+    config->sink_caps.pdos[3] = ucsi_ppm_pdo_fixed_sink(15000, 1660, false, false, false, false, false);
+    config->sink_caps.pdos[4] = ucsi_ppm_pdo_fixed_sink(20000, 1250, false, false, false, false, false);
+    config->sink_caps.count = 5;
+    config->sink_preferred_mv = 12000;
 
     // The PD identity names the same product as the USB device descriptor.
     // XID stays 0: it is USB-IF assigned with a certification we do not

@@ -114,6 +114,10 @@ typedef struct {
 
     UcsiPpmPdoList source_caps;
     UcsiPpmPdoList sink_caps;
+    // As a sink, the voltage to Request when the source offers it with at
+    // least the current our sink_caps entry at it asks for; 0 picks the most
+    // power. See docs/policy-engine.md §3.
+    uint16_t sink_preferred_mv;
 
     UcsiPpmProductIdentity identity;
 
