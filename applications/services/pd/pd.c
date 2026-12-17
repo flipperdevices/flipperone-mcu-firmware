@@ -525,8 +525,18 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->identity.hw_version = (uint8_t)furi_hal_version_get_hw_version();
 
     config->supports_usb_pd = true;
+    config->supports_typec_current = true;
     config->power_source_vbus = true;
+    // Claimed because implemented: the Linux ucsi driver sends GET_PDOS and
+    // GET_CABLE_PROPERTY only for the bits GET_CAPABILITY sets, and the
+    // partner's PDOs reach its power supply sysfs through GET_PDOS.
+    config->supports_set_ccom = true;
+    config->supports_pdo_details = true;
+    config->supports_cable_details = true;
+    config->supports_pd_reset_notif = true;
+    config->supports_negotiated_pl_notif = true;
     config->connector_usb2_capable = true;
+    config->connector_usb3_capable = true; // USB 3.2 Gen 1 on the port
 }
 
 static Pd* pd_alloc(void) {
