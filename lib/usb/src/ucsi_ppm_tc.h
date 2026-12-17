@@ -72,6 +72,11 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm);
 // ucsi_ppm_tick, which is what makes it pick up TC and PE changes alike.
 void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm);
 
+// The Type-C Current the port runs at outside a contract: the partner's Rp
+// as a sink (the debounced level), our own as a source. GET_CONNECTOR_STATUS
+// reports it as the Power Operation Mode (docs/ucsi-commands.md §7).
+UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm);
+
 // True when we may open an Atomic Message Sequence of our own. PD 3.0
 // collision avoidance (R3.2 §7.2): a Sink reads the Source's Rp off BC_LVL and
 // Shall Not start an AMS while it reads SinkTxNG. Always true for a Source (it

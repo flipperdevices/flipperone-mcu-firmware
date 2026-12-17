@@ -72,6 +72,7 @@ Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`.
 | Contract established, either role                               | Power Operation Mode Change, Negotiated Power Level Change; plus Power Direction Changed and Partner Changed when it is the first contract after a PR_Swap |
 | PR_Swap done, then the partner proved not PD capable in the new role (the policy engine gave up waiting for Source_Capabilities or a Request) | Power Direction Changed, Partner Changed, later than ideal, but within the OPM's 5 s swap wait |
 | DR_Swap accepted, ours or the partner's                         | Partner Changed                                                                                        |
+| The partner's Rp settles at another Type-C Current while we sink without a contract | Power Operation Mode Change                                                               |
 | Parked AMS lost (§5)                                            | Error, with CC Communication Error in Error Information                                                |
 | Partner refused a swap or Request the OPM started (a Wait to a Request is asked again after tSinkRequest first, and the retry's answer counts) | Error, with Partner Rejected Swap or Contract Negotiation Failure |
 | Hard Reset completed, ours or the partner's                     | PD Reset Complete; plus Error with the Hard Reset bit when it ended an AMS the OPM started              |
@@ -129,7 +130,7 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 | Field                          | Value                                                                                  |
 |--------------------------------|----------------------------------------------------------------------------------------|
 | Connector Status Change        | the accumulated bitmap (§4), cleared by this read                                      |
-| Power Operation Mode           | attached: PD with a contract, else USB default; never Type-C Current 1.5/3 A           |
+| Power Operation Mode           | attached: PD with a contract, else the Type-C Current the port runs at, the partner's Rp as a sink and ours as a source: USB default, 1.5 A or 3 A |
 | Connect Status                 | 1 in AttachedSrc or AttachedSnk                                                        |
 | Power Direction                | 1 when we source                                                                       |
 | Connector Partner Flags        | USB once attached, nothing else                                                        |
@@ -153,5 +154,5 @@ Opcodes handled: PPM_RESET, CANCEL, CONNECTOR_RESET, ACK_CC_CI, SET_NOTIFICATION
 - Cable discovery (SOP'); GET_CABLE_PROPERTY reports the no-e-marker floor.
 - READ_POWER_LEVEL, GET_PD_MESSAGE, GET_ATTENTION_VDO, SET_USB, GET_LPM_PPM_INFO, CHUNKING_SUPPORT, SET_RETIMER_MODE, firmware update and security commands.
 - Partner Sink_Capabilities, so GET_PDOS cannot report them.
-- Type-C Current in Power Operation Mode, Battery Charging Status, the External Supply and Battery Charging notifications.
+- Battery Charging Status, the External Supply and Battery Charging notifications.
 - More than one connector.

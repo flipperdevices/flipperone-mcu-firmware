@@ -589,6 +589,24 @@ static void write_field(uint8_t* buf, uint32_t bit_offset, uint32_t width, uint6
 // Power Operation Mode values (UCSI 3.0 Table 6-43).
 #define CONNSTAT_POM_USB_DEFAULT 1u
 #define CONNSTAT_POM_PD          3u
+#define CONNSTAT_POM_TYPE_C_1A5  4u
+#define CONNSTAT_POM_TYPE_C_3A   5u
+
+// PD with a contract, else the Type-C Current the port runs at: the partner's
+// Rp as a sink, ours as a source (docs/ucsi-commands.md §7).
+static uint8_t connstat_power_op_mode(const UcsiPpm* ppm) {
+    if(ucsi_ppm_pe_has_contract(ppm)) {
+        return CONNSTAT_POM_PD;
+    }
+    switch(ucsi_ppm_tc_type_c_current(ppm)) {
+    case UcsiPpmRpCurrent1A5:
+        return CONNSTAT_POM_TYPE_C_1A5;
+    case UcsiPpmRpCurrent3A:
+        return CONNSTAT_POM_TYPE_C_3A;
+    default:
+        return CONNSTAT_POM_USB_DEFAULT;
+    }
+}
 
 // Bit offsets within the GET_CONNECTOR_STATUS payload (docs/ucsi-commands.md §7).
 #define CONNSTAT_OFF_CHANGE_BITMAP    0u
@@ -835,8 +853,7 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     const bool is_pd = ucsi_ppm_pe_has_contract(ppm);
 
     if(is_attached) {
-        const uint8_t pom = is_pd ? CONNSTAT_POM_PD : CONNSTAT_POM_USB_DEFAULT;
-        write_field(msg, CONNSTAT_OFF_POWER_OP_MODE, 3u, pom);
+        write_field(msg, CONNSTAT_OFF_POWER_OP_MODE, 3u, connstat_power_op_mode(ppm));
         write_field(msg, CONNSTAT_OFF_CONNECT_STATUS, 1u, 1u);
         write_field(msg, CONNSTAT_OFF_POWER_DIRECTION, 1u, ppm->tc_role_is_src ? 1u : 0u);
 

@@ -5226,6 +5226,70 @@ static bool test_cs_pd_contract_sets_pom_pd_and_rdo(void) {
     return true;
 }
 
+static void ack_command_completed(UcsiPpm* ppm) {
+    uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
+    uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
+}
+
+// Outside a contract the Power Operation Mode is the Type-C Current (UCSI
+// Table 6-43): the partner's Rp as a sink, with a change notified once the
+// level has settled; ours as a source.
+static bool test_cs_type_c_current_is_the_pom_without_a_contract(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    uint8_t resp[19];
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 1u); // no Rp read yet: USB default
+    ack_command_completed(ppm);
+
+    // The charger's Rp reads 3 A: Type-C 3 A once debounced, and the OPM is told.
+    simulate_bc_lvl_changed(ppm, 0b11u);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_last_bc_lvl == 0b11u);
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 0u, 16u) & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 5u);
+    ack_command_completed(ppm);
+
+    // 1.5 A: the other Type-C level.
+    simulate_bc_lvl_changed(ppm, 0b10u);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 0u, 16u) & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 4u);
+    ack_command_completed(ppm);
+
+    // Still 1.5 A: nothing to tell.
+    simulate_bc_lvl_changed(ppm, 0b10u);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(!(read_packed_field(resp, 0u, 16u) & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE));
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 4u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cs_source_pom_is_our_rp(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    TEST_ASSERT(ppm->config.source_rp_current == UcsiPpmRpCurrent3A);
+    uint8_t resp[19];
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 5u);
+    ack_command_completed(ppm);
+
+    ppm->config.source_rp_current = UcsiPpmRpCurrent1A5;
+    send_get_connector_status(ppm, resp);
+    TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 4u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static UcsiPpm* mock_snk_ready_rev(uint8_t rev);
 
 static bool test_cs_bcd_pd_version_is_the_negotiated_revision(void) {
@@ -11411,6 +11475,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cs_attach_sets_connect_change_bitmap),
     TEST_ENTRY(test_cs_second_get_clears_bitmap),
     TEST_ENTRY(test_cs_pd_contract_sets_pom_pd_and_rdo),
+    TEST_ENTRY(test_cs_type_c_current_is_the_pom_without_a_contract),
+    TEST_ENTRY(test_cs_source_pom_is_our_rp),
     TEST_ENTRY(test_cs_bcd_pd_version_is_the_negotiated_revision),
     TEST_ENTRY(test_cs_detach_sets_connect_change),
     TEST_ENTRY(test_cs_src_partner_type_and_direction),

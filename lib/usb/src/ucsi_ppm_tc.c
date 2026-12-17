@@ -95,6 +95,20 @@ static uint16_t tc_rp_advertised_current_ma(uint8_t bc_lvl) {
     }
 }
 
+UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm) {
+    if(ppm->tc_role_is_src) {
+        return ppm->config.source_rp_current;
+    }
+    switch(ppm->tc_last_bc_lvl) {
+    case UCSI_PPM_TC_BC_LVL_SINK_TX_NG:
+        return UcsiPpmRpCurrent1A5;
+    case UCSI_PPM_TC_BC_LVL_SINK_TX_OK:
+        return UcsiPpmRpCurrent3A;
+    default:
+        return UcsiPpmRpCurrentUsbDefault;
+    }
+}
+
 void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm) {
     if(!ppm->config.sink_current_limit) return;
 
@@ -1023,8 +1037,12 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     if(ucsi_ppm_pe_pr_swap_in_progress(ppm)) return;
 
     // Keep the debounced CC level current whatever else happens — the sink
-    // current limit is derived from it too.
-    (void)tc_bc_lvl_settle(ppm);
+    // current limit is derived from it too, and outside a contract so is the
+    // Power Operation Mode the OPM sees (docs/ucsi-commands.md §4).
+    const UcsiPpmRpCurrent before = ucsi_ppm_tc_type_c_current(ppm);
+    if(tc_bc_lvl_settle(ppm) && !ppm->pe_explicit_contract && ucsi_ppm_tc_type_c_current(ppm) != before) {
+        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+    }
 
     // VBUS is the detach signal, but it drops legitimately for the length of
     // a Hard Reset, so on its own it decides nothing.
