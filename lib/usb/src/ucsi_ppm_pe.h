@@ -113,6 +113,10 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm);
 // moved; otherwise the list serves the next negotiation.
 UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm);
 
+// As a sink under a contract: Accept received for a Request at another
+// voltage, PS_RDY not yet.
+bool ucsi_ppm_pe_snk_voltage_in_transition(const UcsiPpm* ppm);
+
 // Every deduplicated message from PRL; non-SOP ones are dropped.
 void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 

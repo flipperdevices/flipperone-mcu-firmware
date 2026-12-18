@@ -296,8 +296,10 @@ static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
     // VINDPM does not apply to OTG.
     if(event->contract.contract_in_place && event->contract.is_source) return;
 
+    // The floor while VBUS moves to another voltage: a threshold kept from the
+    // higher one would cut the input for the length of the transition.
     uint32_t vindpm_mv = PD_SINK_VINDPM_MIN_MV;
-    if(event->contract.contract_in_place) {
+    if(event->contract.contract_in_place && !event->contract.voltage_in_transition) {
         vindpm_mv = ((uint32_t)event->contract.voltage_mv * PD_SINK_VINDPM_PERCENT) / 100u;
         if(vindpm_mv < PD_SINK_VINDPM_MIN_MV) vindpm_mv = PD_SINK_VINDPM_MIN_MV;
     }
@@ -318,7 +320,9 @@ static void pd_usb_pd_event(const void* message, void* context) {
         usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "connector: %s", pd_connector_state_str(event->connector_state));
         break;
     case UsbPdEventTypeContractChanged:
-        if(event->contract.contract_in_place) {
+        if(event->contract.voltage_in_transition) {
+            usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "contract: voltage in transition");
+        } else if(event->contract.contract_in_place) {
             usb_pd_log(
                 instance->usb_pd,
                 FuriLogLevelInfo,

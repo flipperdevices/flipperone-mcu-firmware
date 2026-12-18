@@ -342,6 +342,8 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         }
         // Rp stays on the connected pin alone (§4.5.2.2.9.1).
         (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false));
+        // Off before the supply goes on against it.
+        tc_attach_wait_discharge(ppm, false);
         ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true);
     } else {
         // VBUS that rose before AttachWait raises no I_VBUSOK edge: read the

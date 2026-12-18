@@ -898,7 +898,8 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         return;
     }
 
-    // An unacknowledged Connector Change Indicator is cleared too (docs/ucsi-commands.md §2).
+    // An unacknowledged Connector Change Indicator is cleared too and comes
+    // back with the completion below (docs/ucsi-commands.md §2).
     cci_store(ppm, 0u);
 
     uint32_t result_cci;
@@ -962,8 +963,12 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         break;
     }
 
-    // Keeps a connector change the handler raised: CONNECTOR_RESET tears the
-    // session down synchronously.
+    // A change the OPM has not read is announced with the completion: one the
+    // handler raised (CONNECTOR_RESET tears the session down synchronously),
+    // and one whose indicator this command wiped before the OPM had looked.
+    if((uint32_t)ppm->connector_status_change & ppm->notification_mask) {
+        result_cci |= ((uint32_t)UCSI_PPM_NUM_CONNECTORS & 0x7Fu) << UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT;
+    }
     cci_store(ppm, result_cci | (cci_load(ppm) & UCSI_PPM_CCI_CONNECTOR_CHANGE_MASK));
     ppm->cmd_state = stays_idle ? UcsiPpmCmdStateIdle : UcsiPpmCmdStateWaitForAck;
 

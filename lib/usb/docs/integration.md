@@ -76,7 +76,7 @@ The core's hooks run on the worker thread, inside a tick or a host command; the 
 | `ucsi_alert` | CCI has news, after the image refresh | raises the intercom's UCSI interrupt |
 | `ucsi_lock`, `ucsi_unlock` | around every image update | the intercom's register lock |
 
-The pubsub delivers connector state and contract changes on the worker thread. The service logs them and, on every contract change as a sink, including its loss, queues the charger's input voltage threshold to its own thread: 85 % of the contract voltage, 4.4 V floor and the value without a contract. The charger derives that threshold from the VBUS present when the adapter appeared, always 5 V, and never revisits it.
+The pubsub delivers connector state and contract changes on the worker thread. The service logs them and, on every contract change as a sink, including its loss, queues the charger's input voltage threshold to its own thread: 85 % of the contract voltage, 4.4 V floor and the value without a contract. The floor also holds while VBUS moves to another voltage (the contract reports `voltage_in_transition` from the Accept to PS_RDY): a threshold kept from a higher voltage would cut the input for the length of the move down. The charger derives that threshold from the VBUS present when the adapter appeared, always 5 V, and never revisits it.
 
 ## 7. The device's policy
 

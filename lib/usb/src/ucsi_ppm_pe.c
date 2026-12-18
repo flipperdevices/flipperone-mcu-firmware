@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <furi.h>
 
 #define TAG "UcsiPe"
 
@@ -625,8 +624,13 @@ static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo) {
 
     ppm->pe_requested_pdo_index = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
     ppm->pe_current_rdo = rdo;
-    // Whatever Wait we were serving out is overtaken by this Request.
+    // Whatever Wait we were serving out is overtaken by this Request, a
+    // retry already parked for SinkTxOk included: its RDO names the list
+    // this Request may have replaced.
     ppm->pe_snk_request_retry_pending = false;
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry) {
+        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    }
     pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForAccept);
     pe_arm_timer(ppm);
     return true;
@@ -1034,6 +1038,17 @@ bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm) {
     return ppm->pe_explicit_contract;
 }
 
+bool ucsi_ppm_pe_snk_voltage_in_transition(const UcsiPpm* ppm) {
+    if(!ppm->pe_explicit_contract || ppm->pe_state != (int)UcsiPpmPeSnkWaitForPsRdy) {
+        return false;
+    }
+    const uint8_t pos = ppm->pe_requested_pdo_index;
+    if(pos == 0u || pos > ppm->pe_received_pdo_count) {
+        return false;
+    }
+    return ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]) != ppm->pe_negotiated_voltage_mv;
+}
+
 // The reason for GET_ERROR_STATUS (docs/ucsi-commands.md §4); bits add up
 // until the OPM reads them.
 static void pe_report_error(UcsiPpm* ppm, uint16_t error_bits) {
@@ -1073,7 +1088,7 @@ static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
 
 // PE_PRS_SRC_SNK_Transition_to_off (PD R3.2 §9.2.20.3), where our PR_Swap as
 // a source and the partner's meet.
-static void pe_pr_swap_src_begin_transition_to_off(UcsiPpm* ppm) {
+static void pe_pr_swap_src_begin_transition_to_off(UcsiPpm* ppm, bool accept_is_ours) {
     // The source contract is over whichever way the swap ends.
     ppm->pe_received_pdo_count = 0u;
     ppm->pe_requested_pdo_index = 0u;
@@ -1084,13 +1099,41 @@ static void pe_pr_swap_src_begin_transition_to_off(UcsiPpm* ppm) {
     ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_explicit_contract = false;
 
+    // The supply goes off from the tick (pe_pr_swap_src_supply_off),
+    // tSrcTransition after the Accept: a sink that has not heard it would
+    // take the loss of VBUS for a detach. An Accept of ours counts from its
+    // GoodCRC, the partner's from now.
+    ppm->pe_src_supply_commanded = false;
+    ppm->pe_src_accept_acked = !accept_is_ours;
+    ppm->pe_src_accept_acked_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    pe_set_state(ppm, (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    pe_arm_timer(ppm); // the Accept's verdict window
+}
+
+// True once the supply is off and VBUS is draining.
+static bool pe_pr_swap_src_supply_off(UcsiPpm* ppm) {
+    if(ppm->pe_src_supply_commanded) {
+        return true;
+    }
+    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+    if(!ppm->pe_src_accept_acked) {
+        if(!pe_timer_expired(ppm, UCSI_PPM_PE_TX_VERDICT_MS)) {
+            return false;
+        }
+        ppm->pe_src_accept_acked = true;
+        ppm->pe_src_accept_acked_at_ms = ppm->pe_timer_start_ms + UCSI_PPM_PE_TX_VERDICT_MS;
+    }
+    if((uint32_t)(now - ppm->pe_src_accept_acked_at_ms) < UCSI_PPM_PE_SRC_TRANSITION_MS) {
+        return false;
+    }
+    ppm->pe_src_supply_commanded = true;
     ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
     // Nothing else of ours pulls VBUS down once the supply is off.
     if(ppm->config.gpio_write_vbus_discharge) {
         ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, true);
     }
-    pe_set_state(ppm, (int)UcsiPpmPePrSwapSrcTransitionToOff);
     pe_arm_timer(ppm); // tSafe0V
+    return true;
 }
 
 static void pe_pr_swap_src_discharge_done(UcsiPpm* ppm) {
@@ -1236,7 +1279,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
                 return;
             }
             ucsi_ppm_prl_flush_tx(ppm);
-            pe_pr_swap_src_begin_transition_to_off(ppm);
+            pe_pr_swap_src_begin_transition_to_off(ppm, true);
             return;
         }
         // As a sink the partner's VBUS may be all we have.
@@ -1382,7 +1425,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         break;
     case(int)UcsiPpmPePrSwapSrcSendSwap:
         if(type == PD_MSG_TYPE_ACCEPT) {
-            pe_pr_swap_src_begin_transition_to_off(ppm);
+            pe_pr_swap_src_begin_transition_to_off(ppm, false);
         } else if(
             type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT ||
             type == PD_MSG_TYPE_NOT_SUPPORTED) {
@@ -2231,7 +2274,9 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             break;
         }
         case(int)UcsiPpmPeSrcTransitionSupply:
-            // The Accept's GoodCRC starts tSrcTransition (pe_src_command_supply).
+        case(int)UcsiPpmPePrSwapSrcTransitionToOff:
+            // The Accept's GoodCRC starts tSrcTransition (pe_src_command_supply,
+            // pe_pr_swap_src_supply_off).
             if(!ppm->pe_src_accept_acked) {
                 ppm->pe_src_accept_acked = true;
                 ppm->pe_src_accept_acked_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -2456,6 +2501,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPePrSwapSrcTransitionToOff: {
         // PE_PRS_SRC_SNK_Transition_to_off. The comparator's step
         // (docs/protocol.md §8) sets the real threshold.
+        if(!pe_pr_swap_src_supply_off(ppm)) {
+            break;
+        }
         bool above = true;
         const bool drained = ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PE_VSAFE0V_MV, &above) && !above;
         if(drained) {
@@ -2599,6 +2647,14 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeSrcReadvertise:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
     case(int)UcsiPpmPePrSwapSrcTransitionToOff: {
+        if(!ppm->pe_src_supply_commanded) {
+            // As for a Request: the verdict window, then tSrcTransition.
+            if(!ppm->pe_src_accept_acked) {
+                return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_TX_VERDICT_MS);
+            }
+            const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_src_accept_acked_at_ms);
+            return since >= UCSI_PPM_PE_SRC_TRANSITION_MS ? 0u : UCSI_PPM_PE_SRC_TRANSITION_MS - since;
+        }
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS);
         return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
     }

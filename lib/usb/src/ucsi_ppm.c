@@ -354,6 +354,7 @@ UcsiPpmStatus ucsi_ppm_get_contract(const UcsiPpm* ppm, UcsiPpmContractInfo* out
         out->current_ma = ppm->pe_negotiated_current_ma;
         out->is_source = ppm->tc_role_is_src;
         out->is_dfp = ppm->pe_data_role_is_dfp;
+        out->voltage_in_transition = ucsi_ppm_pe_snk_voltage_in_transition(ppm);
     }
     return UcsiPpmStatusOk;
 }

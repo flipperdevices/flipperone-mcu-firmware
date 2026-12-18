@@ -82,6 +82,9 @@ typedef struct {
     uint16_t current_ma;
     bool is_source;
     bool is_dfp;
+    /** As a sink: the source accepted a Request for another voltage and VBUS
+     * is on its way there. voltage_mv is still the old one. */
+    bool voltage_in_transition;
 } UcsiPpmContractInfo;
 
 UcsiPpmStatus ucsi_ppm_get_contract(const UcsiPpm* ppm, UcsiPpmContractInfo* out);

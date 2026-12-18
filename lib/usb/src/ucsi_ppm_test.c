@@ -8405,6 +8405,74 @@ static bool test_pe_snk_not_supported_to_a_request_is_a_refusal(void) {
     return true;
 }
 
+// A retry parked for SinkTxOk names a position of the list in force when it
+// was asked; a new advertisement answered meanwhile overtakes it.
+static bool test_pe_snk_parked_retry_does_not_outlive_its_list(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
+    g_mock_time_ms += 110; // tSinkRequest: the retry is due and gets parked
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+
+    const uint32_t caps = ucsi_ppm_pdo_fixed_source(5000, 3000, false, false, false, false);
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &caps, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_contract_reports_a_voltage_in_transition(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    UcsiPpmContractInfo info;
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &info) == UcsiPpmStatusOk);
+    TEST_ASSERT(info.contract_in_place && !info.voltage_in_transition);
+
+    // Accept to a Request at the contract's own voltage moves nothing.
+    ppm->pe_state = (int)UcsiPpmPeSnkWaitForPsRdy;
+    ucsi_ppm_get_contract(ppm, &info);
+    TEST_ASSERT(!info.voltage_in_transition);
+
+    const uint8_t other = (uint8_t)(ppm->pe_received_pdo_count + 1u);
+    ppm->pe_received_pdos[other - 1u] = ucsi_ppm_pdo_fixed_source((uint16_t)(ppm->pe_negotiated_voltage_mv + 4000u), 1000, false, false, false, false);
+    ppm->pe_received_pdo_count = other;
+    ppm->pe_requested_pdo_index = other;
+    ucsi_ppm_get_contract(ppm, &info);
+    TEST_ASSERT(info.voltage_in_transition);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The indicator a command wiped before the OPM looked comes back with the
+// command's completion, until GET_CONNECTOR_STATUS reads the change.
+static bool test_cmd_completion_carries_an_unread_connector_change(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    TEST_ASSERT(ppm->connector_status_change != 0u);
+
+    uint8_t op = UCSI_PPM_OPCODE_GET_CAPABILITY;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(cci_connector_change(ppm));
+
+    uint8_t payload[19];
+    send_get_connector_status(ppm, payload);
+    TEST_ASSERT(!cci_connector_change(ppm));
+
+    // A change the mask keeps quiet stays out of CCI.
+    ppm->notification_mask = UCSI_PPM_NOTIF_CMD_COMPLETED;
+    ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_ERROR);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(!cci_connector_change(ppm));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_snk_wait_with_contract_requests_again(void) {
     UcsiPpm* ppm = mock_snk_ready();
     const uint32_t contract_rdo = ppm->pe_current_rdo;
@@ -8968,6 +9036,10 @@ static bool test_pe_pr_swap_full_src_to_snk_flow(void) {
 
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    // The supply stays on for tSrcTransition after the Accept.
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
     TEST_ASSERT(!g_mock_vbus_source_last);
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
@@ -9051,6 +9123,13 @@ static bool test_pe_pr_swap_received_as_source_accepted(void) {
 
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    // A partner that has not heard the Accept would take the loss of VBUS
+    // for a detach: the supply goes off tSrcTransition after its GoodCRC.
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+    let_supply_move(ppm);
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
     TEST_ASSERT(!g_mock_vbus_source_last);
 
@@ -9088,7 +9167,7 @@ static bool test_prl_staged_goodcrc_restaged_after_a_role_change(void) {
     const uint8_t id = (uint8_t)((ppm->phy_tx_staged_header >> 9) & 0x07u);
 
     mock_set_vbus_above_safe0v(false);
-    g_mock_time_ms += 10;
+    g_mock_time_ms += 30; // tSrcTransition, then the supply goes off
     mock_txns_reset();
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd);
@@ -9148,6 +9227,8 @@ static bool test_pe_pr_swap_src_vbus_never_drains_hard_resets(void) {
     mock_src_initiate_pr_swap(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
     TEST_ASSERT(!g_mock_vbus_source_last);
 
     g_mock_time_ms += 700; // past tSafe0V (650 ms)
@@ -9168,7 +9249,9 @@ static bool test_pe_pr_swap_src_source_on_timeout_is_error_recovery(void) {
     mock_set_vbus_above_safe0v(false);
     mock_src_initiate_pr_swap(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
-    g_mock_time_ms += 60;
+    g_mock_time_ms += 30; // tSrcTransition: supply off, VBUS already low
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 60; // the settle after Rd
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn);
 
@@ -10955,7 +11038,9 @@ static bool test_pe_pr_swap_src_ps_rdy_retry_fail_is_error_recovery(void) {
     mock_set_vbus_above_safe0v(false);
     mock_src_initiate_pr_swap(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
-    g_mock_time_ms += 60;
+    g_mock_time_ms += 30; // tSrcTransition: supply off, VBUS already low
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 60; // the settle after Rd
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn);
     mock_txns_reset();
@@ -11490,6 +11575,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_reject_with_contract_keeps_it),
     TEST_ENTRY(test_pe_snk_not_supported_to_a_request_is_a_refusal),
     TEST_ENTRY(test_pe_snk_wait_with_contract_requests_again),
+    TEST_ENTRY(test_pe_snk_parked_retry_does_not_outlive_its_list),
+    TEST_ENTRY(test_contract_reports_a_voltage_in_transition),
+    TEST_ENTRY(test_cmd_completion_carries_an_unread_connector_change),
     TEST_ENTRY(test_pe_snk_wait_retry_waits_for_sink_tx_ok),
     TEST_ENTRY(test_pe_snk_new_capabilities_cancel_wait_retry),
     TEST_ENTRY(test_pe_snk_wait_cap_timeout_triggers_hard_reset),

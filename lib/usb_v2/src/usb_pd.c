@@ -406,7 +406,11 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
     }
 
     const bool state_changed = state != instance->state_snapshot;
-    const bool contract_changed = memcmp(&contract, &instance->contract_snapshot, sizeof(contract)) != 0;
+    const UcsiPpmContractInfo* was = &instance->contract_snapshot;
+    // Field by field: the padding of an assigned struct is not defined.
+    const bool contract_changed = contract.contract_in_place != was->contract_in_place || contract.voltage_mv != was->voltage_mv ||
+                                  contract.current_ma != was->current_ma || contract.is_source != was->is_source || contract.is_dfp != was->is_dfp ||
+                                  contract.voltage_in_transition != was->voltage_in_transition;
 
     if(state_changed || contract_changed) {
         FURI_CRITICAL_ENTER();
@@ -578,6 +582,10 @@ static int32_t usb_pd_worker(void* context) {
     if(instance->config.irq_gpio) {
         furi_hal_gpio_init(instance->config.irq_gpio, GpioModeInput, GpioPullUp, GpioSpeedLow);
         furi_hal_gpio_add_int_callback(instance->config.irq_gpio, GpioConditionFall, usb_pd_fusb302_isr, instance);
+        // INT_N that fell during the bring-up gives no edge.
+        if(!furi_hal_gpio_read(instance->config.irq_gpio)) {
+            furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventPhyIrq);
+        }
     }
 
     FURI_LOG_I(TAG, "up: FUSB302 @ 0x%02X", instance->config.fusb302_i2c_addr);

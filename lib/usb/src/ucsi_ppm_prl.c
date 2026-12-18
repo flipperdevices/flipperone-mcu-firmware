@@ -1,4 +1,3 @@
-#include <furi.h>
 #include "ucsi_ppm_prl.h"
 #include "ucsi_ppm_pe.h"
 #include "ucsi_ppm_tc.h"
