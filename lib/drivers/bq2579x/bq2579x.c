@@ -399,9 +399,9 @@ Bq2579xStatus bq2579x_get_charger_temperature(Bq2579x* instance, float* temperat
     furi_check(instance);
     furi_check(temperature);
     Bq2579xStatus res = Bq2579xStatusUnknown;
-    uint16_t raw_temperature = 0;
+    int16_t raw_temperature = 0;
     do {
-        res = bq2579x_read_reg16(instance, Bq2579xRegTDIEADC, &raw_temperature);
+        res = bq2579x_read_reg16(instance, Bq2579xRegTDIEADC, (uint16_t*)&raw_temperature);
         if(res == Bq2579xStatusOk) {
             *temperature = raw_temperature * 0.5f; // Convert to temperature (0.5°C per LSB)
         }
