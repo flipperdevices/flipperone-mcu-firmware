@@ -58,8 +58,8 @@ typedef struct {
 
 static void haptic_test_label_value(Clay_ElementId id, Clay_String label, Clay_String value) {
     CLAY(id, {.layout = {.sizing = {.width = CLAY_SIZING_GROW(0)}, .childGap = 6, .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}}}) {
-        CLAY_TEXT(label, CLAY_TEXT_CONFIG({.fontId = FontButton, .textColor = COLOR_BLACK}));
-        CLAY_TEXT(value, CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK}));
+        CLAY_TEXT(label, CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK}));
+        CLAY_TEXT(value, CLAY_TEXT_CONFIG({.fontId = FontButton, .textColor = COLOR_BLACK}));
     }
 }
 
@@ -99,11 +99,11 @@ static bool haptic_test_layout(void* _model) {
                     },
             }) {
             haptic_test_label_value(CLAY_APP_ID("Effect"), CLAY_STRING("Effect"), clay_helper_string_from_chars(model->effect_number));
-            CLAY_TEXT(clay_helper_string_from_chars(haptic_effect_names[model->effect]), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK}));
+            CLAY_TEXT(clay_helper_string_from_chars(haptic_effect_names[model->effect]), CLAY_TEXT_CONFIG({.fontId = FontBig, .textColor = COLOR_BLACK}));
             haptic_test_label_value(CLAY_APP_ID("Length"), CLAY_STRING("Length"), clay_helper_string_from_chars(model->length));
             CLAY(CLAY_APP_ID("Spacer"), {.layout = {.sizing = {.height = CLAY_SIZING_GROW(0)}}}) {
             }
-            CLAY_TEXT(clay_helper_string_from_chars(haptic_test_status_text[model->status]), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK}));
+            CLAY_TEXT(clay_helper_string_from_chars(haptic_test_status_text[model->status]), CLAY_TEXT_CONFIG({.fontId = FontBig, .textColor = COLOR_BLACK}));
         }
 
         CLAY_TEXT(CLAY_STRING("Up/Down: effect   Left/Right: length   OK: play"), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK}));
