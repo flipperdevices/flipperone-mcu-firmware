@@ -48,5 +48,17 @@ size_t uart_pio_blocking_tx(const uint8_t* data, size_t size) {
     for(size_t i = 0; i < size; i++) {
         uart_tx_program_putc(uart_pio_instance->pio, uart_pio_instance->sm, data[i]);
     }
+    // A log line that ends here is on the wire before a crash can halt the core.
+    uart_pio_tx_wait_idle();
     return size;
+}
+
+void uart_pio_tx_wait_idle(void) {
+    if(uart_pio_instance == NULL) {
+        return;
+    }
+    while(!pio_sm_is_tx_fifo_empty(uart_pio_instance->pio, uart_pio_instance->sm)) {
+    }
+    // One character in flight: 8n1 is ten bit times.
+    furi_delay_us(10 * 1000000UL / uart_pio_instance->baud_rate + 1);
 }

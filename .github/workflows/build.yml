@@ -5,32 +5,77 @@ on:
     branches:
       - dev
     tags:
-      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+*'
   pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Declaring 'permissions' drops every unlisted scope to 'none', so list everything
-# the workflow needs:
-# - contents: write — 'softprops/action-gh-release' creates releases and uploads assets
-# - issues/pull-requests: write — 'peter-evans/create-or-update-comment' posts the
-#   firmware link comment on PRs (PR comments go through the issues API)
 permissions:
   contents: write
   issues: write
   pull-requests: write
 
 env:
-  # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
-  BUILD_TYPE: Release
-  ARM_NONE_EABI_GCC_VERSION: 14.2.1-1.1
-  PICO_SDK_VERSION: 2.2.0
+  # Which artifacts to pack and ship: release builds for tags, debug builds for branches.
+  SHIPPED_BUILD_TYPE: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}
 
 jobs:
-  build:
+  # Every configure preset in CMakePresets.json
+  presets:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        sparse-checkout: |
+          targets
+          scripts
+        # A tag is checked against the release branches and the other tags.
+        fetch-depth: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '1' }}
+
+    # Every job needs this one, so a tag that breaks the policy builds nothing.
+    - name: Check the tag against the release policy
+      if: ${{ startsWith(github.ref, 'refs/tags/') }}
+      env:
+        TAG: ${{ github.ref_name }}
+      run: python3 scripts/release_tag_check.py "$TAG"
+
+    - name: List presets
+      id: list
+      env:
+        TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
+      run: |
+        BUILD_TYPE="release "
+        if [ "$TAGGED" != true ]; then
+          BUILD_TYPE="$BUILD_TYPE debug"
+        fi
+
+        matrix=$(python3 scripts/ci_presets.py --build-type $BUILD_TYPE)
+        echo "presets: $matrix"
+        echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  firmware:
+    name: firmware (${{ matrix.preset }})
+    runs-on: ubuntu-latest
+    needs: presets
+
+    strategy:
+      # One preset failing to build says nothing about the others, so let them finish
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.presets.outputs.matrix) }}
+
+    env:
+      BUILD_DIR: ${{ github.workspace }}/firmware/build/${{ matrix.preset }}
+
+    # Identical across the matrix — the targets only differ in what they build
+    outputs:
+      branch_name: ${{ steps.names.outputs.branch_name }}
+      commit_sha: ${{ steps.names.outputs.commit_sha }}
 
     steps:
     - name: Clean workspace
@@ -39,146 +84,215 @@ jobs:
         rm -rf "${{ github.workspace }}"
         mkdir -p "${{ github.workspace }}"
 
-    - name: Restore cached toolchain and pico-sdk
-      id: cache
-      uses: actions/cache/restore@v5
-      with:
-        path: |
-          arm-none-eabi-gcc
-          pico-sdk
-        key: gcc-${{ env.ARM_NONE_EABI_GCC_VERSION }}-pico-sdk-${{ env.PICO_SDK_VERSION }}
-
-    - name: Install cmake
-      run: |
-        sudo apt-get install cmake
-
-    - name: Install ARM GCC {{ env.ARM_NONE_EABI_GCC_VERSION }}
-      if: steps.cache.outputs.cache-hit != 'true'
-      run: |
-        wget https://github.com/xpack-dev-tools/arm-none-eabi-gcc-xpack/releases/download/v${{ env.ARM_NONE_EABI_GCC_VERSION }}/xpack-arm-none-eabi-gcc-${{ env.ARM_NONE_EABI_GCC_VERSION }}-linux-x64.tar.gz
-        tar -xzf xpack-arm-none-eabi-gcc-${{ env.ARM_NONE_EABI_GCC_VERSION }}-linux-x64.tar.gz
-        mv xpack-arm-none-eabi-gcc-${{ env.ARM_NONE_EABI_GCC_VERSION }} arm-none-eabi-gcc
-
-    - name: Add ARM GCC to PATH
-      run: |
-        export PATH=$PWD/arm-none-eabi-gcc/bin:$PATH
-        echo "$PWD/arm-none-eabi-gcc/bin" >> $GITHUB_PATH
-        arm-none-eabi-gcc --version
-
     - name: Checkout firmware
       uses: actions/checkout@v6
       with:
         path: firmware
         submodules: recursive
-        fetch-depth: 2
+        fetch-depth: 0
+        fetch-tags: true
+        # Build the commit the image will name: the PR head, not the merge ref.
+        ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
     - name: 'Get commit details'
       id: names
-      run: |
-        if [[ ${{ github.event_name }} == 'pull_request' ]]; then
-          TYPE="pull"
-        elif [[ "${{ github.ref }}" == "refs/tags/"* ]]; then
-          TYPE="tag"
-        else
-          TYPE="other"
-        fi
-        python3 firmware/scripts/get_env.py "--event_file=${{ github.event_path }}" "--type=$TYPE"
-        echo "event_type=$TYPE" >> $GITHUB_OUTPUT
+      run: python3 firmware/scripts/get_env.py "--event_file=${{ github.event_path }}"
 
-    - name: Checkout pico-sdk/${{ env.PICO_SDK_VERSION }}
-      if: steps.cache.outputs.cache-hit != 'true'
-      uses: actions/checkout@v6
+    # The toolchain release pinned in toolchain.json, as developers get it
+    - name: Set up toolchain
+      uses: ./firmware/.github/actions/toolchain
       with:
-        repository: raspberrypi/pico-sdk
-        ref: ${{ env.PICO_SDK_VERSION }}
-        path: pico-sdk
-
-    - name: Checkout pico-sdk submodules
-      if: steps.cache.outputs.cache-hit != 'true'
-      working-directory: ${{github.workspace}}/pico-sdk
-      run: git submodule update --init
-
-    - name: Create Build Environment
-      # Some projects don't allow in-source building, so create a separate build directory
-      # We'll use this as our working directory for all subsequent commands
-      working-directory: ${{github.workspace}}/firmware
-      run:  cmake -E make_directory ${{github.workspace}}/firmware/build
+        firmware_dir: ${{ github.workspace }}/firmware
 
     - name: Configure CMake
-      # Use a bash shell so we can use the same syntax for environment variable
-      # access regardless of the host operating system
-      shell: bash
-      working-directory: ${{github.workspace}}/firmware/build
-      # Note the current convention is to use the -S and -B options here to specify source 
-      # and build directories, but this is only available with CMake 3.13 and higher.  
-      # The CMake binaries on the Github Actions machines are (as of this writing) 3.12
-      run: PICO_SDK_PATH=../../pico-sdk cmake .. -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DCMAKE_EXE_LINKER_FLAGS="-Wl,-Map=${{github.workspace}}/firmware/build/flipperone-mcu-firmware.elf.map"
-
-    - name: Get core count
-      id: core_count
-      run : cat /proc/cpuinfo  | grep processor | wc -l
+      working-directory: ${{github.workspace}}/firmware
+      run: cmake --preset ${{ matrix.preset }}
 
     - name: Build
-      working-directory: ${{github.workspace}}/firmware/build
-      shell: bash
-      # Execute the build.  You can specify a specific target with "--target <NAME>"
-      run: cmake --build . --config $BUILD_TYPE --parallel $(nproc)
+      working-directory: ${{github.workspace}}/firmware
+      run: cmake --build --preset ${{ matrix.preset }}
 
-    # memmap_default.ld does `INCLUDE "pico_flash_region.ld"` (the FLASH region),
-    # but that file is generated into the build dir. Co-locate both so MemBrowse
-    # can resolve the include — passing them separately drops the FLASH region.
-    - name: Collect linker script for MemBrowse
-      working-directory: ${{github.workspace}}/firmware/build
+    # A release has to be rebuildable: the same tag built in another directory has to
+    # give the same bytes, the recovery image included.
+    - name: 'Rebuild and compare'
+      if: ${{ startsWith(github.ref, 'refs/tags/') }}
+      working-directory: ${{github.workspace}}/firmware
       run: |
-        mkdir -p ldscripts
-        cp ../../pico-sdk/src/rp2_common/pico_crt0/rp2350/memmap_default.ld ldscripts/
-        cp "$(find . -name pico_flash_region.ld -print -quit)" ldscripts/
+        cmake --preset ${{ matrix.preset }} -B "$RUNNER_TEMP/repro"
+        cmake --build "$RUNNER_TEMP/repro"
+        python3 scripts/mcu_artifacts.py compare --left "$BUILD_DIR" --right "$RUNNER_TEMP/repro"
+
+    - name: Fail if the build modified tracked files
+      working-directory: ${{github.workspace}}/firmware
+      shell: bash
+      run: |
+        if ! git diff --quiet; then
+          echo "::error::Build modified tracked files"
+          git diff --stat
+          exit 1
+        fi
+
+    # One report per board, from the release build on every ref: the memory trend
+    # must not switch binaries at a tag. MemBrowse needs the linker script tree
+    # flattened into one directory: scripts/membrowse_ldscripts.sh.
+    - name: Collect linker script for MemBrowse
+      if: ${{ matrix.build_type == 'release' }}
+      run: >
+        ${{github.workspace}}/firmware/scripts/membrowse_ldscripts.sh
+        ${{github.workspace}}/firmware
+        "$BUILD_DIR"
+        "$PICO_SDK_PATH"
 
     - name: Run MemBrowse analysis
+      if: ${{ matrix.build_type == 'release' }}
       uses: membrowse/membrowse-action@v1
       env:
         GIT_DIR: ${{github.workspace}}/firmware/.git
         GIT_WORK_TREE: ${{github.workspace}}/firmware
       with:
-        target_name: rp2350-flipperone
-        elf: firmware/build/flipperone-mcu-firmware.elf
-        ld: firmware/build/ldscripts/memmap_default.ld
-        map_file: firmware/build/flipperone-mcu-firmware.elf.map
+        # f2 continues the history recorded before targets had their own names
+        target_name: ${{ matrix.target == 'f2' && 'rp2350-flipperone' || format('flipper-one-mcu-{0}', matrix.target) }}
+        elf: ${{ env.BUILD_DIR }}/flipperone-mcu-firmware.elf
+        ld: ${{ env.BUILD_DIR }}/ldscripts/memmap_default.ld
+        map_file: ${{ env.BUILD_DIR }}/flipperone-mcu-firmware.elf.map
+        # MemBrowse can't evaluate the DEFINED() fallbacks in set_memory_locations.incl,
+        # so the RP2350 locations from default_locations.ld go in directly.
+        linker_vars: >-
+          RAM_ORIGIN=0x20000000 RAM_LENGTH=512k
+          SCRATCH_X_ORIGIN=0x20080000 SCRATCH_X_LENGTH=4k
+          SCRATCH_Y_ORIGIN=0x20081000 SCRATCH_Y_LENGTH=4k
+          XIP_RAM_ORIGIN=0x13FFC000 XIP_RAM_LENGTH=16k
         api_key: ${{ secrets.MEMBROWSE_API_KEY }}
         api_url: ${{ vars.MEMBROWSE_API_URL }}
 
-    - name: Save Cache
-      id: cache-save
-      if: steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v5
-      with:
-        path: |
-          arm-none-eabi-gcc
-          pico-sdk
-        key: ${{ steps.cache.outputs.cache-primary-key }}
-
     - name: 'Make artifacts directory'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.build_type == env.SHIPPED_BUILD_TYPE }}
       run: |
         rm -rf artifacts
         mkdir artifacts
 
-    - name: 'Move upload files'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+    # Published names have one owner, this script: no other job re-derives one.
+    # The build type that is not shipped on this ref stops here: its bytes are discarded.
+    - name: 'Pack artifacts'
+      id: pack
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.build_type == env.SHIPPED_BUILD_TYPE }}
+      env:
+        TARGET: ${{ matrix.target }}
+        SUFFIX: ${{ steps.names.outputs.suffix }}
       run: |
-        mv ${{github.workspace}}/firmware/build/flipperone-mcu-firmware.uf2 artifacts/flipper-one-mcu-f100-firmware-${SUFFIX}.uf2
+        python3 firmware/scripts/mcu_artifacts.py pack \
+          --variant firmware \
+          --target "$TARGET" \
+          --suffix "$SUFFIX" \
+          --build-dir "$BUILD_DIR" \
+          --out artifacts \
+          --github-output "$GITHUB_OUTPUT"
 
-    - name: 'Upload artifacts to update server'
-      if: ${{ !github.event.pull_request.head.repo.fork }}
+    # Fixed name, so the jobs below can find it; the versioned names are in its manifest.
+    - name: 'Stash artifacts for the jobs below'
+      if: ${{ !github.event.pull_request.head.repo.fork && matrix.build_type == env.SHIPPED_BUILD_TYPE }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.pack.outputs.artifact_name }}
+        path: artifacts/*
+        if-no-files-found: error
+
+  mcu-system-smoke:
+    needs: [firmware, publish]
+    if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mcu-system-smoke.yml
+    # The root and the branch go in once, from the names publish reports: a job output that
+    # contains the masked download host is dropped.
+    with:
+      artifact: ${{ needs.publish.outputs.system_artifact }}
+      base_url: ${{ vars.FONE_MCU_FIRMWARE_URL }}/${{ needs.firmware.outputs.branch_name }}
+      firmware_name: ${{ needs.publish.outputs.system_firmware }}
+      table_name: ${{ needs.publish.outputs.partition_table }}
+    secrets:
+      MCU_PR_TEST_TOKEN: ${{ secrets.MCU_PR_TEST_TOKEN }}
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: firmware
+    # Every non-fork run publishes; a tag lands in a directory named after it.
+    if: ${{ !github.event.pull_request.head.repo.fork }}
+    permissions:
+      contents: read
+    outputs:
+      files: ${{ steps.describe.outputs.files }}
+      partition_table: ${{ steps.describe.outputs.partition_table }}
+      system_firmware: ${{ steps.describe.outputs.system_firmware }}
+      system_artifact: ${{ steps.describe.outputs.system_artifact }}
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        sparse-checkout: scripts/mcu_artifacts.py
+        sparse-checkout-cone-mode: false
+
+    # Not merged: describe() reads one manifest per artifact directory.
+    - name: 'Collect artifacts from every target'
+      uses: actions/download-artifact@v4
+      with:
+        pattern: mcu-*
+        path: artifacts
+
+    - name: 'Describe what was published'
+      id: describe
+      env:
+        SYSTEM_TARGET: ${{ vars.FONE_MCU_SYSTEM_TARGET }}
       run: |
-        FILES=$(for CUR in $(ls artifacts/); do echo "-F files=@artifacts/$CUR"; done)
-        curl --fail -L -H "Token: ${{ secrets.INDEXER_TOKEN }}" \
-            -F "branch=${BRANCH_NAME}" \
-            ${FILES[@]} \
-            "${{ secrets.INDEXER_URL }}"/flipper-one-mcu/uploadfiles
+        python3 scripts/mcu_artifacts.py describe \
+          --artifacts-dir artifacts \
+          --system-target "$SYSTEM_TARGET" \
+          --github-output "$GITHUB_OUTPUT"
+
+    # The indexer wipes the destination on every request, so every file goes in one call.
+    - name: 'Upload artifacts to update server'
+      shell: bash
+      env:
+        UPLOAD_FILES: ${{ steps.describe.outputs.upload_files }}
+        INDEXER_TOKEN: ${{ secrets.INDEXER_TOKEN }}
+        INDEXER_URL: ${{ secrets.INDEXER_URL }}
+      run: |
+        mapfile -t FILES <<< "$UPLOAD_FILES"
+        echo "Publishing ${#FILES[@]} files"
+        printf '  %s\n' "${FILES[@]}"
+        ARGS=()
+        for FILE in "${FILES[@]}"; do ARGS+=(-F "files=@$FILE"); done
+        curl --fail -L -H "Token: $INDEXER_TOKEN" \
+            -F "branch=${{ needs.firmware.outputs.branch_name }}" \
+            "${ARGS[@]}" \
+            "$INDEXER_URL"/flipper-one-mcu/uploadfiles
+
+  # A job of its own: the matrix would have every target rewriting one comment.
+  comment:
+    runs-on: ubuntu-latest
+    needs: [firmware, publish]
+    if: ${{ !github.event.pull_request.head.repo.fork && github.event.pull_request }}
+
+    steps:
+    # Links are what publish reported: no file name is built here.
+    - name: 'Compose comment'
+      env:
+        COMMIT_SHA: ${{ needs.firmware.outputs.commit_sha }}
+        BASE: ${{ vars.FONE_MCU_FIRMWARE_URL }}/${{ needs.firmware.outputs.branch_name }}
+        PARTITION_TABLE: ${{ needs.publish.outputs.partition_table }}
+        FILES: ${{ needs.publish.outputs.files }}
+      run: |
+        {
+          echo "**Compiled firmware for commit \`$COMMIT_SHA\`:**"
+          echo "- [Partition table]($BASE/$PARTITION_TABLE)"
+          jq -r --arg base "$BASE" 'to_entries[] | .key as $target
+                 | "- [🍓 \($target) UF2 file](\($base)/\(.value.firmware_uf2))",
+                   (if .value.recovery_uf2 then "- [🛟 \($target) recovery UF2](\($base)/\(.value.recovery_uf2))" else empty end)' \
+            <<< "$FILES"
+        } > comment.md
+        cat comment.md
 
     - name: 'Find previous comment'
-      if: ${{ !github.event.pull_request.head.repo.fork && github.event.pull_request }}
       uses: peter-evans/find-comment@v3
       id: find-comment
       with:
@@ -187,23 +301,77 @@ jobs:
         body-includes: 'Compiled firmware for commit'
 
     - name: 'Create or update comment'
-      if: ${{ !github.event.pull_request.head.repo.fork && github.event.pull_request }}
       uses: peter-evans/create-or-update-comment@v4
       with:
         comment-id: ${{ steps.find-comment.outputs.comment-id }}
         issue-number: ${{ github.event.pull_request.number }}
-        body: |
-          **Compiled firmware for commit `${{steps.names.outputs.commit_sha}}`:**
-          - [🍓 UF2 file](https://update.flipperzero.one/builds/flipper-one-mcu/${{steps.names.outputs.branch_name}}/flipper-one-mcu-f100-firmware-${{steps.names.outputs.suffix}}.uf2)
+        body-path: comment.md
         edit-mode: replace
 
+  release:
+    # action-gh-release uses the built-in GITHUB_TOKEN: there is no release secret.
+    runs-on: ubuntu-latest
+    needs: firmware
+    if: startsWith(github.ref, 'refs/tags/')
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        sparse-checkout: scripts/mcu_artifacts.py
+        sparse-checkout-cone-mode: false
+
+    # Not merged: the manifest of each artifact stays in its own directory, so the file
+    # list comes from what the matrix jobs recorded.
+    - name: 'Collect artifacts from every target'
+      uses: actions/download-artifact@v4
+      with:
+        pattern: mcu-*
+        path: artifacts
+
+    - name: 'List the release files'
+      id: release
+      run: |
+        python3 scripts/mcu_artifacts.py release \
+          --artifacts-dir artifacts \
+          --github-output "$GITHUB_OUTPUT"
+
     - name: 'Create GitHub Release'
-      # Only on version-tag pushes (e.g. 1.4.3). Creates the release for the tag and
-      # attaches the .uf2 built above. action-gh-release uses the built-in
-      # GITHUB_TOKEN by default, so no secret needs to be configured.
-      if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v3
       with:
-        files: artifacts/*.uf2
+        files: ${{ steps.release.outputs.files }}
         generate_release_notes: true
         fail_on_unmatched_files: true
+        prerelease: ${{ contains(github.ref_name, '-') }}
+        make_latest: ${{ !contains(github.ref_name, '-') }}
+
+  # The single required check of the branch ruleset: it names the jobs it depends on, so
+  # the matrix can change without touching the ruleset.
+  checks:
+    runs-on: ubuntu-latest
+    needs: [firmware, publish, release, mcu-system-smoke]
+    if: always()
+
+    steps:
+    - name: 'Check the jobs above'
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
+        INTERNAL_PR: ${{ github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork }}
+      run: |
+        echo "firmware: ${{ needs.firmware.result }}"
+        echo "publish:  ${{ needs.publish.result }}"
+        echo "release:  ${{ needs.release.result }}"
+        echo "mcu-system-smoke: ${{ needs.mcu-system-smoke.result }}"
+        [ "${{ needs.firmware.result }}" = "success" ] || exit 1
+        case "${{ needs.publish.result }}" in success|skipped) ;; *) exit 1 ;; esac
+        case "${{ needs.release.result }}" in success|skipped) ;; *) exit 1 ;; esac
+        # A tag ships a GitHub release and puts its build on the update server.
+        if [ "$EVENT_NAME" = push ] && [ "$TAGGED" = true ]; then
+          [ "${{ needs.publish.result }}" = "success" ] || exit 1
+          [ "${{ needs.release.result }}" = "success" ] || exit 1
+        fi
+        if [ "$EVENT_NAME" = pull_request ] && [ "$INTERNAL_PR" = true ]; then
+          [ "${{ needs.mcu-system-smoke.result }}" = success ] || exit 1
+        else
+          case "${{ needs.mcu-system-smoke.result }}" in success|skipped) ;; *) exit 1 ;; esac
+        fi
