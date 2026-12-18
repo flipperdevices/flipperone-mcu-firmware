@@ -9,6 +9,7 @@
 #include <furi_hal_resources.h>
 #include <furi_hal_usb.h>
 #include <furi_hal_version.h>
+#include <furi_power_config.h>
 #include <power/power.h>
 #include <i2c_intercom/i2c_registers.h>
 
@@ -51,6 +52,7 @@ struct Pd {
     // Refreshed on this service's thread, read on the UsbPd worker.
     FuriEventLoopTimer* alt_power_timer;
     volatile bool alt_power_ok;
+    const char* alt_power_failure; // the reason last logged, NULL when the reads work
 
     // The charger's input limits as the stack last decided them. Written on
     // the UsbPd worker, read on this service's thread, under the critical
@@ -119,20 +121,26 @@ static void pd_alt_power_refresh(void* context) {
 
     PowerDevice devices = 0;
     (void)power_is_device_initialized(instance->power, &devices);
+    const char* failure = NULL;
     if(!(devices & PowerDeviceBq28z620)) {
-        FURI_LOG_W(TAG, "alt power: no fuel gauge, assuming no battery");
+        failure = "no fuel gauge";
     } else if(!power_bq28z620_get_relative_state_of_charge(instance->power, &soc)) {
-        FURI_LOG_W(TAG, "alt power: soc read failed, assuming no battery");
+        failure = "soc read failed";
     } else {
         Bq28z620StdCmdBatteryStatusRegBits status = {0};
         if(!power_bq28z620_get_battery_status(instance->power, &status)) {
-            FURI_LOG_W(TAG, "alt power: battery status read failed, assuming no battery");
+            failure = "battery status read failed";
         } else {
             fully_discharged = status.fully_discharged;
             ok = soc >= PD_ALT_POWER_MIN_SOC_PERCENT && !fully_discharged;
         }
     }
 
+    // Once per failure, not on every refresh.
+    if(failure && failure != instance->alt_power_failure) {
+        FURI_LOG_W(TAG, "alt power: %s, assuming no battery", failure);
+    }
+    instance->alt_power_failure = failure;
     if(ok != instance->alt_power_ok) {
         FURI_LOG_I(TAG, "alt power: soc %u%%%s -> %s", soc, fully_discharged ? ", fully discharged" : "", ok ? "yes" : "no");
     }
@@ -321,8 +329,21 @@ static void pd_usb_pd_event(const void* message, void* context) {
     }
 }
 
+// Without a PD stack nobody raises the charger's boot-time input limit after
+// a negotiation: charge as a board without PD would. Again after every
+// charger reset, which puts the boot-time limit back.
+static void pd_no_stack_input_limit(Pd* instance) {
+    if(!power_bq2579x_set_input_current_limit_ma(instance->power, FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT) ||
+       !power_bq2579x_ico_enable(instance->power, true)) {
+        FURI_LOG_W(TAG, "charger input limit fallback failed");
+    }
+}
+
 static bool pd_handle_reset_config(Pd* instance) {
-    if(!instance->usb_pd) return false;
+    if(!instance->usb_pd) {
+        pd_no_stack_input_limit(instance);
+        return false;
+    }
     usb_pd_reset(instance->usb_pd);
     return true;
 }
@@ -494,6 +515,7 @@ static Pd* pd_alloc(void) {
         furi_pubsub_subscribe(usb_pd_get_pubsub(instance->usb_pd), pd_usb_pd_event, instance);
     } else {
         FURI_LOG_E(TAG, "Failed to initialize PD stack");
+        pd_no_stack_input_limit(instance);
     }
 
     furi_record_create(RECORD_PD, instance);

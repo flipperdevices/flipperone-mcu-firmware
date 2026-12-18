@@ -6340,6 +6340,36 @@ static bool test_cmd_set_sink_path_switches_the_product_and_the_status(void) {
     return true;
 }
 
+// A source contract made on a list of the OPM's: the product's list coming
+// back is advertised, or the partner would Request by position from a list
+// it never saw.
+static bool test_cmd_ppm_reset_readvertises_a_restored_source_list(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    uint8_t op = UCSI_PPM_OPCODE_PPM_RESET;
+
+    // The mock put its second PDO straight into the config.
+    ppm->product_source_caps = ppm->config.source_caps;
+
+    // The product's list still in place: nothing to say.
+    mock_txns_reset();
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    g_mock_time_ms += 30; // past tSinkTx, were anything parked
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(7000, 2000, false, false, false, false);
+    mock_txns_reset();
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
+    TEST_ASSERT(ppm->config.source_caps.pdos[1] == ppm->product_source_caps.pdos[1]);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_cmd_ppm_reset_puts_the_sink_path_back_on(void) {
     // docs/ucsi-commands.md §7 PPM_RESET; the product is not asked when the
     // path is on already.
@@ -7067,6 +7097,57 @@ static bool test_phy_control0_int_mask_stays_clear_after_attach(void) {
 // INT_N low when an answer is due: the chip has unread state, maybe a frame
 // on the way in or a collision from the GoodCRC just sent. Nothing goes out
 // before the pump has read it.
+// A chip that holds INT_N low and cannot be drained must not keep the tick
+// running back to back: after UCSI_PPM_PHY_IRQ_STUCK_TICKS it is pumped on a
+// timer.
+static bool test_tick_backs_off_when_int_n_stays_low(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    g_mock_regs[Fusb302RegInterrupt] = 0;
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    g_mock_int_n_low = true;
+
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    for(unsigned i = 1u; i < UCSI_PPM_PHY_IRQ_STUCK_TICKS; ++i) {
+        mock_txns_reset();
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+    }
+    mock_txns_reset();
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT((ppm->pending_flags & UCSI_PPM_PENDING_PHY_IRQ) == 0u);
+    const uint32_t retry = ucsi_ppm_next_timeout_ms(ppm);
+    TEST_ASSERT(retry > 0u && retry <= UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
+
+    // The protocol layer's deadlines cannot be served with the pin low and
+    // must not ask for ticks: here a verdict long overdue.
+    ppm->prl_tx_retry_pending = true;
+    ppm->prl_tx_inflight_valid = true;
+    ppm->prl_tx_inflight_at_ms = g_mock_time_ms - 100u;
+    TEST_ASSERT(ucsi_ppm_prl_next_timeout_ms(ppm) == 0u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) > 0u);
+    ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_inflight_valid = false;
+
+    // A tick before the retry is due leaves the chip alone.
+    g_mock_time_ms += 1;
+    mock_txns_reset();
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_txn_count == 0u);
+
+    // The retry finds the pin released and the immediate service is back.
+    g_mock_time_ms += UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS;
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+    g_mock_int_n_low = false;
+    mock_txns_reset();
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_txn_count > 0u);
+    TEST_ASSERT(ppm->phy_irq_undrained_ticks == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_prl_flush_defers_to_the_pump_while_int_n_is_low(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
@@ -10046,6 +10127,13 @@ static bool test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error(void) {
     TEST_ASSERT(p2->connector_status_change & UCSI_PPM_CSC_ERROR);
     TEST_ASSERT(p2->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
     ucsi_ppm_free(p2);
+
+    // Error never returns to Ready: nothing is parked there.
+    UcsiPpm* p3 = mock_snk_ready();
+    p3->pe_state = (int)UcsiPpmPeStateError;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(p3, true) == UcsiPpmStatusInvalidArg);
+    TEST_ASSERT(p3->pe_deferred_ams == 0u);
+    ucsi_ppm_free(p3);
     return true;
 }
 
@@ -11409,6 +11497,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_soft_reset_waits_for_the_goodcrc_on_the_wire),
     TEST_ENTRY(test_phy_pump_reads_the_status_block_in_one_burst),
     TEST_ENTRY(test_phy_control0_int_mask_stays_clear_after_attach),
+    TEST_ENTRY(test_tick_backs_off_when_int_n_stays_low),
     TEST_ENTRY(test_prl_flush_defers_to_the_pump_while_int_n_is_low),
     TEST_ENTRY(test_phy_pump_drops_an_all_ones_block),
     TEST_ENTRY(test_tc_reapplies_the_chip_configuration_after_a_failed_write),
@@ -11557,6 +11646,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_set_pdos_asks_the_product),
     TEST_ENTRY(test_cmd_set_sink_path_without_a_switch_is_not_supported),
     TEST_ENTRY(test_cmd_set_sink_path_switches_the_product_and_the_status),
+    TEST_ENTRY(test_cmd_ppm_reset_readvertises_a_restored_source_list),
     TEST_ENTRY(test_cmd_ppm_reset_puts_the_sink_path_back_on),
     TEST_ENTRY(test_cmd_ppm_reset_puts_the_configured_mode_on_cc),
     TEST_ENTRY(test_cmd_set_sink_path_is_rejected_when_not_sinking),

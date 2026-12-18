@@ -302,8 +302,12 @@ void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char
 // Stops as soon as INT_N is low again: the chip comes first, the rest waits
 // for the next tick.
 static void usb_pd_log_flush(UsbPd* instance) {
+    // INT_N already low with no tick due at once: the core pumps a chip it
+    // cannot drain on a timer (docs/protocol.md §3), and the lines saying so
+    // must not wait for the pin.
+    const bool stuck = instance->config.irq_gpio && !furi_hal_gpio_read(instance->config.irq_gpio) && ucsi_ppm_next_timeout_ms(instance->ppm) != 0u;
     while(instance->log_count > 0u) {
-        if(instance->config.irq_gpio && !furi_hal_gpio_read(instance->config.irq_gpio)) {
+        if(!stuck && instance->config.irq_gpio && !furi_hal_gpio_read(instance->config.irq_gpio)) {
             return;
         }
         const UsbPdLogLine* line = &instance->log_ring[instance->log_head];

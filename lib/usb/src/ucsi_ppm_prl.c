@@ -299,9 +299,12 @@ static void prl_deliver_give_up(UcsiPpm* ppm);
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     // INT_N low: the chip has something to report first, and a collision read
     // after our write would be pinned on our frame (docs/protocol.md §5). The
-    // flag brings the tick straight back.
+    // flag brings the tick straight back, unless the chip is stuck: then the
+    // tick's own timer pumps it.
     if(ucsi_ppm_phy_int_asserted(ppm)) {
-        (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
+        if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+            (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
+        }
         return;
     }
     // A collision give-up deferred until the receive FIFO was drained, with

@@ -207,11 +207,27 @@ static uint32_t pack_bm_optional_features(const UcsiPpmConfig* c) {
 
 static uint32_t fail_with_error(UcsiPpm* ppm, uint16_t error_bits);
 
+static bool pdo_lists_equal(const UcsiPpmPdoList* a, const UcsiPpmPdoList* b) {
+    return a->count == b->count && memcmp(a->pdos, b->pdos, a->count * sizeof(a->pdos[0])) == 0;
+}
+
 static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
     const UcsiPpmCcOperationMode mode_before = ppm->current_cc_operation_mode;
+    const UcsiPpmPdoList source_before = ppm->config.source_caps;
+    const UcsiPpmPdoList sink_before = ppm->config.sink_caps;
     ucsi_ppm_cmd_reset_state(ppm);
     if(ppm->current_cc_operation_mode != mode_before) {
         ucsi_ppm_tc_cc_mode_changed(ppm);
+    }
+    // A partner in a contract made on a SET_PDOS list is told the product's
+    // list is back, as SET_PDOS told it: its next Request would otherwise
+    // name a position of a list it never saw. A failure to tell leaves the
+    // list for the next negotiation.
+    if(!pdo_lists_equal(&source_before, &ppm->config.source_caps)) {
+        (void)ucsi_ppm_pe_src_caps_changed(ppm);
+    }
+    if(!pdo_lists_equal(&sink_before, &ppm->config.sink_caps)) {
+        (void)ucsi_ppm_pe_snk_caps_changed(ppm);
     }
     memset(&ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN], 0, UCSI_PPM_SIZE_MESSAGE_IN);
     memset(&ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_OUT], 0, UCSI_PPM_SIZE_MESSAGE_OUT);

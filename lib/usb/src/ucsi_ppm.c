@@ -93,8 +93,6 @@ static void regfile_reset(UcsiPpm* ppm) {
 
 UcsiPpm* ucsi_ppm_alloc(void) {
     UcsiPpm* ppm = (UcsiPpm*)malloc(sizeof(UcsiPpm));
-    if(!ppm) return NULL;
-    memset(ppm, 0, sizeof(*ppm));
     ppm->lifecycle = UcsiPpmLifecycleAllocated;
     return ppm;
 }
@@ -121,6 +119,7 @@ UcsiPpmStatus ucsi_ppm_init(UcsiPpm* ppm, const UcsiPpmConfig* config) {
     regfile_reset(ppm);
     ucsi_ppm_cmd_reset_state(ppm);
     ppm->pending_flags = 0u;
+    ppm->phy_irq_undrained_ticks = 0u;
 
     UcsiPpmStatus s = ucsi_ppm_phy_init(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
@@ -168,6 +167,7 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
 
     regfile_reset(ppm);
     ppm->pending_flags = 0u;
+    ppm->phy_irq_undrained_ticks = 0u;
     return UcsiPpmStatusOk;
 }
 
@@ -226,6 +226,16 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // pump (docs/protocol.md §3). The flags are taken atomically, as the
     // notifications may run from an interrupt (docs/integration.md §2).
     uint32_t flags = __atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
+    if(ppm->phy_irq_undrained_ticks >= UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+        // A chip that cannot be drained is pumped on a timer: at once, it
+        // would keep this thread running for as long as INT_N stays low.
+        const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->phy_irq_undrained_at_ms);
+        if(waited >= UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS) {
+            flags |= UCSI_PPM_PENDING_PHY_IRQ;
+        } else {
+            flags &= ~UCSI_PPM_PENDING_PHY_IRQ;
+        }
+    }
     if(flags & UCSI_PPM_PENDING_PHY_IRQ) {
         bool drained = false;
         for(uint32_t i = 0u; i < UCSI_PPM_PHY_IRQ_DRAIN_LIMIT && !drained; i++) {
@@ -234,7 +244,22 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
             // Without an INT_N pin this reads false: one pump per tick.
             drained = !ucsi_ppm_phy_int_asserted(ppm);
         }
-        if(!drained) UCSI_LOG_W(ppm, "int still asserted after %u pumps", (unsigned)UCSI_PPM_PHY_IRQ_DRAIN_LIMIT);
+        if(drained) {
+            ppm->phy_irq_undrained_ticks = 0u;
+        } else {
+            if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+                ppm->phy_irq_undrained_ticks++;
+                UCSI_LOG_W(ppm, "int still asserted after %u pumps", (unsigned)UCSI_PPM_PHY_IRQ_DRAIN_LIMIT);
+                if(ppm->phy_irq_undrained_ticks == UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+                    UCSI_LOG_W(ppm, "int stuck low, pumping every %u ms", (unsigned)UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
+                }
+            }
+            ppm->phy_irq_undrained_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+            if(ppm->phy_irq_undrained_ticks >= UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+                // What the send points inside the loop raised.
+                (void)__atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
+            }
+        }
     }
     flags = __atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_POWER_SUPPLY_RDY, __ATOMIC_SEQ_CST);
     if(flags & UCSI_PPM_PENDING_POWER_SUPPLY_RDY) {
@@ -266,9 +291,22 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
 
     const uint32_t tc = ucsi_ppm_tc_next_timeout_ms(ppm);
     const uint32_t pe = ucsi_ppm_pe_next_timeout_ms(ppm);
-    const uint32_t prl = ucsi_ppm_prl_next_timeout_ms(ppm);
     uint32_t next = tc < pe ? tc : pe;
-    return prl < next ? prl : next;
+    if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+        const uint32_t prl = ucsi_ppm_prl_next_timeout_ms(ppm);
+        if(prl < next) {
+            next = prl;
+        }
+    } else {
+        // The send point does nothing while INT_N is low, so the protocol
+        // layer's deadlines, once due, would ask for a tick every time.
+        const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->phy_irq_undrained_at_ms);
+        const uint32_t retry = waited >= UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS ? 0u : UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS - waited;
+        if(retry < next) {
+            next = retry;
+        }
+    }
+    return next;
 }
 
 UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm) {

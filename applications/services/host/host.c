@@ -136,11 +136,13 @@ static void host_reported(Host* instance, CpuState cpu_state) {
 
 // No PD contract or charger setting outlives the host's power or the firmware
 static void host_reset_pd_and_charger(Host* instance) {
+    // The charger first: what the pd service sets on its reset must outlive
+    // the charger's.
+    power_bq2579x_reset_config(instance->power);
+
     Pd* pd = furi_record_open(RECORD_PD);
     pd_reset_config(pd);
     furi_record_close(RECORD_PD);
-
-    power_bq2579x_reset_config(instance->power);
 }
 
 static void host_power_cut(Host* instance) {

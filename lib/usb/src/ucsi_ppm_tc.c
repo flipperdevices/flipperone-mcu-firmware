@@ -652,6 +652,10 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
     }
 
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return UCSI_PPM_NO_TIMEOUT;
+    // ucsi_ppm_tc_tick serves neither deadline through a swap.
+    if(ucsi_ppm_pe_pr_swap_in_progress(ppm)) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
 
     uint32_t next = UCSI_PPM_NO_TIMEOUT;
     if(ppm->tc_bc_lvl_pending_valid) {

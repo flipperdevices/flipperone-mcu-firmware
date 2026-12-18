@@ -81,6 +81,9 @@ typedef struct {
 // Register file layout (UCSI 3.0 Table 4-1).
 #define UCSI_PPM_REGFILE_SIZE 528u
 
+#define UCSI_PPM_PHY_IRQ_STUCK_TICKS    2u
+#define UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS 100u
+
 #define UCSI_PPM_OFFSET_VERSION     0u
 #define UCSI_PPM_SIZE_VERSION       3u
 #define UCSI_PPM_OFFSET_RESERVED1   3u
@@ -227,6 +230,12 @@ struct UcsiPpm {
     // tick's take use an atomic read-modify-write, so a flag raised from an
     // interrupt meanwhile is kept (docs/integration.md §2).
     volatile uint32_t pending_flags;
+
+    // Ticks in a row that left INT_N low after all their pumps, and when the
+    // last one ended. From UCSI_PPM_PHY_IRQ_STUCK_TICKS on the chip is pumped
+    // on a timer, not at once (docs/protocol.md §3).
+    uint8_t phy_irq_undrained_ticks;
+    uint32_t phy_irq_undrained_at_ms;
 
     // CONTROL0 as last written, without its self-clearing bits. TX_FLUSH and
     // TX_START are written on top of it, not read-modify-written: they sit on

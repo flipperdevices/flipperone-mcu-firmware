@@ -219,15 +219,18 @@ static void pe_flush_pr_swap_notify(UcsiPpm* ppm) {
     if(bits) ucsi_ppm_notify_connector_change(ppm, bits);
 }
 
+static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
+
 static void pe_to_error(UcsiPpm* ppm) {
     // Terminal until detach; recoverable errors go through pe_request_hard_reset.
     pe_set_state(ppm, (int)UcsiPpmPeStateError);
+    // Ready never comes back, and a parked request waits for Ready.
+    pe_drop_deferred_ams(ppm, "policy engine error");
 }
 
 static void pe_request_hard_reset(UcsiPpm* ppm);
 static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset);
 static void pe_error_recovery(UcsiPpm* ppm, const char* why);
-static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
 static void pe_report_error(UcsiPpm* ppm, uint16_t error_bits);
 static void pe_opm_ams_refused(UcsiPpm* ppm, uint16_t error_bits);
 static bool pe_send_control(UcsiPpm* ppm, uint8_t msg_type);
@@ -1845,6 +1848,9 @@ static bool pe_ams_start_allowed(const UcsiPpm* ppm) {
 // (docs/policy-engine.md §6): PRL_Tx_Src_Pending and PRL_Tx_Snk_Start_of_AMS
 // (PD R3.2 Figures 9.8, 9.9). Ok: the request will go out.
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp) {
+    if(ppm->pe_state == (int)UcsiPpmPeStateError) {
+        return UcsiPpmStatusInvalidArg;
+    }
     ppm->pe_deferred_ams = (uint8_t)kind;
     ppm->pe_deferred_ams_current_ma = current_ma;
     ppm->pe_deferred_ams_to_dfp = to_dfp;
