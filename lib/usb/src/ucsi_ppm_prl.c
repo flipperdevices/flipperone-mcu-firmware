@@ -304,7 +304,7 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     // after our write would be pinned on our frame (docs/protocol.md §5). The
     // flag brings the tick straight back.
     if(ucsi_ppm_phy_int_asserted(ppm)) {
-        ppm->pending_flags |= UCSI_PPM_PENDING_PHY_IRQ;
+        (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
         return;
     }
     // A collision give-up deferred until the receive FIFO was drained, with

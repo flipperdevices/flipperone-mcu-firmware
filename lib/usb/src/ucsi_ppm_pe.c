@@ -285,7 +285,7 @@ static void pe_request_soft_reset(UcsiPpm* ppm) {
 // (docs/policy-engine.md §7).
 static void pe_request_hard_reset(UcsiPpm* ppm) {
     UCSI_LOG_W(ppm, "hard reset (state=%d, counter=%u)", ppm->pe_state, (unsigned)ppm->pe_hard_reset_counter);
-    if(ppm->pe_hard_reset_counter >= UCSI_PPM_PE_HARD_RESET_MAX) {
+    if(ppm->pe_hard_reset_counter > UCSI_PPM_PE_HARD_RESET_MAX) {
         if(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities) {
             // A sink whose Hard Reset budget ran out waiting for
             // Source_Capabilities takes the source for non-responsive (PD

@@ -5625,7 +5625,7 @@ static bool test_pe_hard_reset_rx_restarts_without_counter_bump(void) {
 static UcsiPpm* mock_snk_exhaust_hard_resets(void) {
     UcsiPpm* ppm = mock_attach(false);
 
-    for(int i = 0; i < 2; ++i) {
+    for(int i = 0; i < 3; ++i) {
         g_mock_time_ms += 600;
         ucsi_ppm_tick(ppm);
         simulate_hard_reset_sent(ppm);
@@ -5636,21 +5636,21 @@ static UcsiPpm* mock_snk_exhaust_hard_resets(void) {
 }
 
 static bool test_pe_snk_no_pd_partner_settles_on_typec(void) {
-    // A plain USB host never sends Source_Capabilities. Two Hard Resets are
+    // A plain USB host never sends Source_Capabilities. Three Hard Resets are
     // spent finding that out, then the sink settles for Type-C power (PD R3.2
     // §9.2.4.8: the Source is non-responsive). Error would be wrong, a dumb
     // hub is a good power source, and more Hard Resets only cost it VBUS
     // cycles.
     UcsiPpm* ppm = mock_attach(false);
 
-    for(int i = 0; i < 2; ++i) {
+    for(int i = 0; i < 3; ++i) {
         g_mock_time_ms += 600;
         ucsi_ppm_tick(ppm);
         TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
         simulate_hard_reset_sent(ppm);
         TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
     }
-    TEST_ASSERT(ppm->pe_hard_reset_counter == 2u);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 3u);
 
     g_mock_time_ms += 600;
     ucsi_ppm_tick(ppm);
@@ -5663,7 +5663,7 @@ static bool test_pe_snk_no_pd_partner_settles_on_typec(void) {
     g_mock_time_ms += 5000;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
-    TEST_ASSERT(ppm->pe_hard_reset_counter == 2u);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 3u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8027,6 +8027,15 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 2u);
+
+    // The third and last.
+    simulate_hard_reset_sent(ppm);
+    simulate_src_recovery(ppm);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 35;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 3u);
 
     // The budget spent: Type-C only, VBUS stays, no Error.
     simulate_hard_reset_sent(ppm);
