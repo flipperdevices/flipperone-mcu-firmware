@@ -544,7 +544,6 @@ static int32_t usb_pd_worker(void* context) {
     instance->event_loop = furi_event_loop_alloc();
 
     instance->ppm = ucsi_ppm_alloc();
-    furi_check(instance->ppm);
 
     UcsiPpmConfig ppm_config;
     usb_pd_fill_ppm_config(instance, &ppm_config);

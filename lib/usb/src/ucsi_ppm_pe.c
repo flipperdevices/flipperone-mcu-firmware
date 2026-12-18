@@ -226,6 +226,18 @@ static void pe_to_error(UcsiPpm* ppm) {
     pe_set_state(ppm, (int)UcsiPpmPeStateError);
     // Ready never comes back, and a parked request waits for Ready.
     pe_drop_deferred_ams(ppm, "policy engine error");
+    // Nor is the contract kept by anything from here on: the partner's Hard
+    // Reset would go unnoticed and the old terms be reported until detach.
+    if(ppm->pe_explicit_contract) {
+        ppm->pe_explicit_contract = false;
+        ppm->pe_requested_pdo_index = 0u;
+        ppm->pe_current_rdo = 0u;
+        ppm->pe_contract_pdo_index = 0u;
+        ppm->pe_contract_rdo = 0u;
+        ppm->pe_negotiated_voltage_mv = 0u;
+        ppm->pe_negotiated_current_ma = 0u;
+        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE);
+    }
 }
 
 static void pe_request_hard_reset(UcsiPpm* ppm);
@@ -1850,6 +1862,18 @@ static bool pe_ams_start_allowed(const UcsiPpm* ppm) {
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp) {
     if(ppm->pe_state == (int)UcsiPpmPeStateError) {
         return UcsiPpmStatusInvalidArg;
+    }
+    // One slot. Our own capability query gives way and is asked again later
+    // (docs/policy-engine.md §5); any other request that loses the slot is
+    // reported as lost.
+    const PeDeferredAms parked = (PeDeferredAms)ppm->pe_deferred_ams;
+    if(parked != PeDeferredAmsNone && parked != kind) {
+        if(kind == PeDeferredAmsPartnerCaps) {
+            return UcsiPpmStatusOk;
+        }
+        if(parked != PeDeferredAmsPartnerCaps) {
+            pe_drop_deferred_ams(ppm, "replaced by a later request");
+        }
     }
     ppm->pe_deferred_ams = (uint8_t)kind;
     ppm->pe_deferred_ams_current_ma = current_ma;

@@ -57,6 +57,10 @@ void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm);
 // reports it as the Power Operation Mode (docs/ucsi-commands.md §7).
 UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm);
 
+// A chip that stays silent is not worth 100 attempts a second.
+#define UCSI_PPM_TC_PHY_CONFIG_FAST_RETRIES  10u
+#define UCSI_PPM_TC_PHY_CONFIG_SLOW_RETRY_MS 1000u
+
 // STATUS0.BC_LVL as a sink reads the source's Rp: 1.5 A is SinkTxNG, 3 A is
 // SinkTxOk (PD R3.2 Table 5.1).
 #define UCSI_PPM_TC_BC_LVL_SINK_TX_NG 0b10u

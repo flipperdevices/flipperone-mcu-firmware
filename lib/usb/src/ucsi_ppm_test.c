@@ -5193,21 +5193,40 @@ static bool test_cs_orientation_cc2_flipped(void) {
     return true;
 }
 
-static bool test_cs_ack_clears_indicator_not_bitmap(void) {
-    // docs/ucsi-commands.md §2, §4: only reading GET_CONNECTOR_STATUS clears
-    // the Connector Status Change bitmap.
-    UcsiPpm* ppm = mock_attach(false);
-    uint32_t cci = read_cci(ppm);
-    TEST_ASSERT(((cci >> UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT) & 0x7Fu) != 0u);
-
+static void send_connector_change_ack(UcsiPpm* ppm) {
     uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
     uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
+}
 
-    cci = read_cci(ppm);
-    TEST_ASSERT(((cci >> UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT) & 0x7Fu) == 0u);
+static bool cci_connector_change(UcsiPpm* ppm) {
+    return ((read_cci(ppm) >> UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT) & 0x7Fu) != 0u;
+}
+
+static bool test_cs_ack_keeps_the_indicator_for_unread_changes(void) {
+    // docs/ucsi-commands.md §2, §4: only reading GET_CONNECTOR_STATUS clears
+    // the Connector Status Change bitmap, and an acknowledge that leaves
+    // changes unread is answered with the indicator again.
+    UcsiPpm* ppm = mock_attach(false);
+    TEST_ASSERT(cci_connector_change(ppm));
+
+    send_connector_change_ack(ppm);
     TEST_ASSERT(ppm->connector_status_change != 0u);
+    TEST_ASSERT(cci_connector_change(ppm));
+
+    uint8_t payload[19];
+    send_get_connector_status(ppm, payload);
+    TEST_ASSERT(ppm->connector_status_change == 0u);
+    // A change between the read and the acknowledge: the Linux driver is
+    // still busy with the first and drops this interrupt.
+    ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_ERROR);
+    send_connector_change_ack(ppm);
+    TEST_ASSERT(cci_connector_change(ppm));
+
+    send_get_connector_status(ppm, payload);
+    send_connector_change_ack(ppm);
+    TEST_ASSERT(!cci_connector_change(ppm));
 
     ucsi_ppm_free(ppm);
     return true;
@@ -7284,6 +7303,58 @@ static bool test_phy_pump_drops_an_all_ones_block(void) {
 // Seen on the bench: the rebuild after a Hard Reset landed on a bus another
 // master held. TC re-applies the whole configuration for its state from the
 // tick until the chip takes it, not to run a chip that has half of it.
+// A chip that stays silent is retried fast a few times, then once a second.
+static bool test_tc_chip_configuration_retry_backs_off(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    g_mock_write_fail_count = 100000;
+    simulate_hard_reset_rx(ppm);
+    TEST_ASSERT(ppm->tc_phy_config_pending);
+    for(unsigned i = 0; i < 3u * UCSI_PPM_TC_PHY_CONFIG_FAST_RETRIES; ++i) {
+        mock_txns_reset();
+        g_mock_time_ms += 10;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ppm->tc_phy_config_pending);
+    TEST_ASSERT(ppm->tc_phy_config_attempts == UCSI_PPM_TC_PHY_CONFIG_FAST_RETRIES);
+    TEST_ASSERT(ucsi_ppm_tc_next_timeout_ms(ppm) > 10u);
+    g_mock_write_fail_count = 0;
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The policy engine in Error holds no contract: nothing there would notice
+// the partner ending it.
+static bool test_pe_error_drops_the_contract(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_has_contract(ppm));
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    ppm->connector_status_change = 0u;
+
+    // SenderResponse runs out and the Hard Reset cannot be written.
+    g_mock_write_fail_count = 100000;
+    g_mock_time_ms += 60;
+    ucsi_ppm_tick(ppm);
+    g_mock_write_fail_count = 0;
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateError);
+    TEST_ASSERT(!ucsi_ppm_pe_has_contract(ppm));
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_prl_reset_forgets_a_deferred_give_up(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->prl_tx_give_up_pending = true;
+    ucsi_ppm_prl_soft_reset(ppm);
+    TEST_ASSERT(!ppm->prl_tx_give_up_pending);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_tc_reapplies_the_chip_configuration_after_a_failed_write(void) {
     UcsiPpm* ppm = mock_snk_ready();
     mock_txns_reset();
@@ -10128,6 +10199,18 @@ static bool test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error(void) {
     TEST_ASSERT(p2->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
     ucsi_ppm_free(p2);
 
+    // One slot: a request that loses it to a later one is reported too.
+    UcsiPpm* p4 = mock_snk_ready();
+    simulate_source_rp(p4, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(p4, 1500u) == UcsiPpmStatusOk);
+    p4->connector_status_change = 0u;
+    p4->error_info = 0u;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(p4, true) == UcsiPpmStatusOk);
+    TEST_ASSERT(p4->pe_deferred_ams != 0u);
+    TEST_ASSERT(p4->connector_status_change & UCSI_PPM_CSC_ERROR);
+    TEST_ASSERT(p4->error_info & UCSI_PPM_ERR_CC_COMMUNICATION);
+    ucsi_ppm_free(p4);
+
     // Error never returns to Ready: nothing is parked there.
     UcsiPpm* p3 = mock_snk_ready();
     p3->pe_state = (int)UcsiPpmPeStateError;
@@ -11450,7 +11533,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cs_detach_sets_connect_change),
     TEST_ENTRY(test_cs_src_partner_type_and_direction),
     TEST_ENTRY(test_cs_orientation_cc2_flipped),
-    TEST_ENTRY(test_cs_ack_clears_indicator_not_bitmap),
+    TEST_ENTRY(test_cs_ack_keeps_the_indicator_for_unread_changes),
     TEST_ENTRY(test_cs_failed_attach_does_not_notify),
 
     TEST_ENTRY(test_notify_mask_zero_blocks_alert),
@@ -11501,6 +11584,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_flush_defers_to_the_pump_while_int_n_is_low),
     TEST_ENTRY(test_phy_pump_drops_an_all_ones_block),
     TEST_ENTRY(test_tc_reapplies_the_chip_configuration_after_a_failed_write),
+    TEST_ENTRY(test_tc_chip_configuration_retry_backs_off),
+    TEST_ENTRY(test_pe_error_drops_the_contract),
+    TEST_ENTRY(test_prl_reset_forgets_a_deferred_give_up),
     TEST_ENTRY(test_prl_refused_write_is_retried_with_the_same_id),
     TEST_ENTRY(test_prl_refused_write_gives_up_after_the_limit),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),

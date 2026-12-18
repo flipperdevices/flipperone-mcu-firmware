@@ -292,6 +292,7 @@ struct UcsiPpm {
     // counter feeds the log line at the end.
     bool tc_phy_config_pending;
     uint16_t tc_phy_config_attempts;
+    uint32_t tc_phy_config_at_ms; // the last attempt
 
     // Last value handed to config.sink_current_limit, so the callback only
     // fires on real changes. `valid` separates "never reported" from

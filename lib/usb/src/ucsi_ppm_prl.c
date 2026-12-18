@@ -72,6 +72,7 @@ UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm) {
     ppm->prl_tx_inflight_valid = false;
     ppm->prl_tx_retry_pending = false;
     ppm->prl_tx_refused = false;
+    ppm->prl_tx_give_up_pending = false;
     ppm->prl_tx_collisions = 0u;
     ppm->prl_messages_delivered = 0u;
     return UcsiPpmStatusOk;

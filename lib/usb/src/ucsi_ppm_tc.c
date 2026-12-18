@@ -555,8 +555,19 @@ static void tc_rearm_phy_after_hard_reset(UcsiPpm* ppm) {
 
 // After a failed write the chip's state is unknown (a reset may or may not
 // have taken), so states that start from a chip init get it again.
+static uint32_t tc_phy_config_retry_ms(const UcsiPpm* ppm) {
+    return ppm->tc_phy_config_attempts < UCSI_PPM_TC_PHY_CONFIG_FAST_RETRIES ? UCSI_PPM_TC_PHY_CONFIG_RETRY_MS : UCSI_PPM_TC_PHY_CONFIG_SLOW_RETRY_MS;
+}
+
 static void tc_apply_phy_config(UcsiPpm* ppm) {
-    ppm->tc_phy_config_attempts++;
+    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+    if(ppm->tc_phy_config_attempts > 0u && (uint32_t)(now - ppm->tc_phy_config_at_ms) < tc_phy_config_retry_ms(ppm)) {
+        return;
+    }
+    ppm->tc_phy_config_at_ms = now;
+    if(ppm->tc_phy_config_attempts < UINT16_MAX) {
+        ppm->tc_phy_config_attempts++;
+    }
     ppm->tc_phy_config_pending = false;
     UcsiPpmPhyToggleMode toggle_mode;
     switch(ppm->tc_state) {
@@ -630,7 +641,10 @@ static uint32_t tc_remaining_ms(const UcsiPpm* ppm, uint32_t started_ms, uint32_
 uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
     if(ppm->tc_phy_config_pending) {
         // Whatever else is due, the chip has to be configured first.
-        return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
+        if(ppm->tc_phy_config_attempts == 0u) {
+            return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
+        }
+        return tc_remaining_ms(ppm, ppm->tc_phy_config_at_ms, tc_phy_config_retry_ms(ppm));
     }
     if(ppm->phy_toggle_result_pending && ppm->tc_state == (int)UcsiPpmTcStateUnattached) {
         return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;

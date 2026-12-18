@@ -21,12 +21,15 @@
 // the MCU alone.
 #define PD_SINK_MIN_INPUT_MA (100u)
 
-// Ceilings for a PDO installed over UCSI SET_PDOS, the ones the
-// pd_config_fill lists are built to: the 20 W source rating, the charger's
-// input stage and the connector's 3 A.
+// Limits for a PDO installed over UCSI SET_PDOS, the ones the
+// pd_config_fill lists are built to: the 20 W source and 25 W sink ratings,
+// the charger's input stage and the connector's 3 A.
 #define PD_SOURCE_MAX_MV (9000u)
 #define PD_SINK_MAX_MV   (20000u)
 #define PD_PDO_MAX_MA    (3000u)
+#define PD_PDO_MIN_MV    (5000u)
+#define PD_SOURCE_MAX_MW (20000u)
+#define PD_SINK_MAX_MW   (25000u)
 
 // VINDPM as a fraction of the contract voltage: below the source's ±5%
 // tolerance plus the cable drop, so a healthy source is not throttled, and
@@ -156,21 +159,25 @@ static bool pd_has_alt_power(void* context) {
 static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdos) {
     Pd* instance = context;
     const uint16_t max_mv = source ? PD_SOURCE_MAX_MV : PD_SINK_MAX_MV;
+    const uint32_t max_mw = source ? PD_SOURCE_MAX_MW : PD_SINK_MAX_MW;
     for(uint8_t i = 0; i < pdos->count; ++i) {
         const uint16_t mv = ucsi_ppm_pdo_fixed_voltage_mv(pdos->pdos[i]);
         const uint16_t ma = ucsi_ppm_pdo_fixed_current_ma(pdos->pdos[i]);
-        if(mv > max_mv || ma > PD_PDO_MAX_MA) {
+        const uint32_t mw = (uint32_t)mv * ma / 1000u;
+        if(mv < PD_PDO_MIN_MV || mv > max_mv || ma > PD_PDO_MAX_MA || mw > max_mw) {
             usb_pd_log(
                 instance->usb_pd,
                 FuriLogLevelWarn,
                 TAG,
-                "%s pdo%u %u mV %u mA refused, the limit is %u mV %u mA",
+                "%s pdo%u %u mV %u mA refused, the limits are %u..%u mV, %u mA, %lu mW",
                 source ? "source" : "sink",
                 i + 1u,
                 mv,
                 ma,
+                PD_PDO_MIN_MV,
                 max_mv,
-                PD_PDO_MAX_MA);
+                PD_PDO_MAX_MA,
+                (unsigned long)max_mw);
             return false;
         }
     }

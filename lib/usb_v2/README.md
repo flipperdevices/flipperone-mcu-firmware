@@ -1,27 +1,16 @@
 # usb_v2 — self-hosted USB-C PD / UCSI service
 
-OS-native shell around the `UcsiPpm` core from `lib/usb`. The core stays a
-pure state machine; this library owns the runtime around it:
+OS-native shell around the `UcsiPpm` core from `lib/usb`. The core stays a pure state machine; this library owns the runtime around it:
 
 - a dedicated worker thread with a `FuriEventLoop`;
 - FUSB302 I2C traffic (bus acquire/release included);
 - the FUSB302 interrupt, on a GPIO supplied by the caller;
 - all state machine timers;
-- an ISR-safe UCSI register channel for an external OPM (host CPU behind
-  `i2c_intercom`).
+- an ISR-safe UCSI register channel for an external OPM (host CPU behind `i2c_intercom`).
 
-The runtime is fully event-driven, there is no periodic tick. The worker
-sleeps until a FUSB302 interrupt, a UCSI write or a power-ready notification
-arrives, or until the next state-machine deadline reported by the core via
-`ucsi_ppm_next_timeout_ms()` (Type-C debounce, PE protocol timers) expires —
-a one-shot timer is re-armed to the exact deadline after every piece of
-activity. With nothing attached the thread does not wake at all, except for
-the optional lost-IRQ poll safety net (`phy_poll_period_ms`, default 250 ms,
-0 to disable).
+The runtime is fully event-driven, there is no periodic tick. The worker sleeps until a FUSB302 interrupt, a UCSI write or a power-ready notification arrives, or until the next state-machine deadline reported by the core via `ucsi_ppm_next_timeout_ms()` (Type-C debounce, PE protocol timers) expires — a one-shot timer is re-armed to the exact deadline after every piece of activity. With nothing attached the thread does not wake at all, except for the optional lost-IRQ poll safety net (`phy_poll_period_ms`, default 250 ms, 0 to disable).
 
-The integrator provides only product policy (PDO lists, CC mode, UCSI
-capability flags) and the power path (VBUS source on/off, supply
-programming) — those depend on the board, not on the PD stack.
+The integrator provides only product policy (PDO lists, CC mode, UCSI capability flags) and the power path (VBUS source on/off, supply programming) — those depend on the board, not on the PD stack.
 
 ## Usage
 
@@ -81,10 +70,7 @@ void example(void) {
 
 ## OPM (UCSI-over-intercom) glue
 
-The register file image lives in RAM for the life of the instance, so a
-transport whose reader runs in an ISR serves host reads straight from it;
-writes go through `usb_pd_ucsi_write`, ISR-safe and non-blocking, in any
-chunks:
+The register file image lives in RAM for the life of the instance, so a transport whose reader runs in an ISR serves host reads straight from it; writes go through `usb_pd_ucsi_write`, ISR-safe and non-blocking, in any chunks:
 
 ```c
 // The intercom's I2C slave ISR reads the image directly (i2c_negotiator):
@@ -97,36 +83,14 @@ usb_pd_ucsi_write(pd, offset, length, data);
 usb_pd_ucsi_read(pd, USB_PD_UCSI_OFFSET_CCI, USB_PD_UCSI_SIZE_CCI, buf);
 ```
 
-The image is updated under `ucsi_lock` / `ucsi_unlock` from the config: the
-worker refreshes the PPM-owned fields and `usb_pd_ucsi_write` stores the
-OPM's bytes with it held. Give the lock that masks the reader when the reader
-runs above FURI_CRITICAL (the intercom's slave ISR does: `i2c_registers_lock`),
-and leave it NULL for FURI_CRITICAL otherwise. The lock is taken from ISR
-context too, so it must be ISR-safe.
+The image is updated under `ucsi_lock` / `ucsi_unlock` from the config: the worker refreshes the PPM-owned fields and `usb_pd_ucsi_write` stores the OPM's bytes with it held. Give the lock that masks the reader when the reader runs above FURI_CRITICAL (the intercom's slave ISR does: `i2c_registers_lock`), and leave it NULL for FURI_CRITICAL otherwise. The lock is taken from ISR context too, so it must be ISR-safe.
 
-Both directions share one 528-byte image of the register file (plain memory,
-no queue — nothing to overflow), split by field ownership: the worker
-refreshes the PPM-owned fields (VERSION, CCI, MESSAGE_IN) from the core, and
-the OPM writes the OPM-owned ones (CONTROL, MESSAGE_OUT). The two sets never
-overlap, so a read is a single memcpy over the whole space and MESSAGE_OUT
-reads back exactly what the host wrote. Writes outside CONTROL / MESSAGE_OUT
-are rejected, matching UCSI.
+Both directions share one 528-byte image of the register file (plain memory, no queue — nothing to overflow), split by field ownership: the worker refreshes the PPM-owned fields (VERSION, CCI, MESSAGE_IN) from the core, and the OPM writes the OPM-owned ones (CONTROL, MESSAGE_OUT). The two sets never overlap, so a read is a single memcpy over the whole space and MESSAGE_OUT reads back exactly what the host wrote. Writes outside CONTROL / MESSAGE_OUT are rejected, matching UCSI.
 
-The command is dispatched only when the **last byte of CONTROL** (offset 15)
-is written: that write is the UCSI doorbell, and it is the only one that
-wakes the worker. Writing the opcode byte first therefore does not trigger a
-half-written command. `ucsi_alert` fires after the image refresh, so CCI is
-always coherent by the time the host reacts.
+The command is dispatched only when the **last byte of CONTROL** (offset 15) is written: that write is the UCSI doorbell, and it is the only one that wakes the worker. Writing the opcode byte first therefore does not trigger a half-written command. `ucsi_alert` fires after the image refresh, so CCI is always coherent by the time the host reacts.
 
 ## Notes
 
-- Do not run together with another FUSB302 user (the legacy `pd` service in
-  `applications/services/pd`) — they will race on the chip registers, and
-  the BSP allows only one attached FUSB302 callback at a time.
-- `irq_gpio` is the FUSB302 INT_N line, taken directly rather than through
-  the main expander: no I2C round trip to find out who interrupted, and no
-  dependency on the expander's own interrupt configuration. It is claimed on
-  start and released on `usb_pd_free()`, so alloc/free cycles are symmetric.
-- If `power_supply_ready_async` is set, call
-  `usb_pd_notify_power_supply_ready()` once the programmed rail settles;
-  otherwise readiness is signaled synchronously after `power_supply_set`.
+- Do not run together with another FUSB302 user (the legacy `pd` service in `applications/services/pd`) — they will race on the chip registers, and the BSP allows only one attached FUSB302 callback at a time.
+- `irq_gpio` is the FUSB302 INT_N line, taken directly rather than through the main expander: no I2C round trip to find out who interrupted, and no dependency on the expander's own interrupt configuration. It is claimed on start and released on `usb_pd_free()`, so alloc/free cycles are symmetric.
+- If `power_supply_ready_async` is set, call `usb_pd_notify_power_supply_ready()` once the programmed rail settles; otherwise readiness is signaled synchronously after `power_supply_set`.

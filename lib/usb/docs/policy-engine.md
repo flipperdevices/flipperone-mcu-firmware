@@ -32,7 +32,7 @@ Terms, beyond those of the two sibling documents: **AMS** is an Atomic Message S
 | PrSwapSrcTransitionToOff | our VBUS down to vSafe0V | tSafe0V 650 ms, then VBUS back on and Hard Reset |
 | PrSwapSrcAssertRd | the chip to settle after the termination flip | 50 ms, then we send PS_RDY |
 | PrSwapSrcWaitSourceOn | the partner's PS_RDY saying its VBUS is up | PSSourceOn 480 ms, then Error Recovery |
-| Error | nothing: terminal until detach | |
+| Error | nothing: terminal until detach, with no contract | |
 
 SenderResponse is measured from the GoodCRC the partner answers our frame with, as the spec has it, so it is re-armed when the protocol layer reports the frame delivered; a frame that never gets a verdict still times out from when it was queued. A frame the protocol layer sends again after a collision re-arms the timer of the state that waits for its answer (SenderResponse, PSTransition on the source side, PSSourceOn after our PS_RDY, the advertisement spacing). The timers that run from the partner's own Accept or PS_RDY are not moved by either.
 
@@ -93,7 +93,7 @@ The OPM is told of a completed swap (Power Direction Changed, Partner Changed) t
 
 ## 6. Collision avoidance and parked AMS
 
-Only the first message of an AMS of ours is gated; answers inside the partner's AMS, Soft_Reset and Hard Reset are not. A request that may not go yet is parked before any state changes or timer starts (a message merely held in the transmit queue would time out while waiting): the command that asked completes, and the request goes out from the tick when it may. The Error state never returns to Ready, so nothing is parked there (the command fails) and what was parked on the way in is dropped with the OPM told.
+Only the first message of an AMS of ours is gated; answers inside the partner's AMS, Soft_Reset and Hard Reset are not. A request that may not go yet is parked before any state changes or timer starts (a message merely held in the transmit queue would time out while waiting): the command that asked completes, and the request goes out from the tick when it may. The Error state never returns to Ready, so nothing is parked there (the command fails) and what was parked on the way in is dropped with the OPM told. There is one slot: a request parked while another waits takes its place and the OPM is told the first was lost, except that our own capability query gives way quietly and is asked again later (§5).
 
 - **Sink**: allowed when Type-C reads the source's Rp as anything but SinkTxNG (type-c.md §8). The parked request goes out on the CC level interrupt that brings Rp back; if that has not happened 500 ms after the parking (the spec has no timer here; a source that leaves Rp at 1.5 A would otherwise hold the request for the life of the connection) the request is dropped and the OPM told (ucsi-commands.md §5). The clock runs from Ready: a request parked behind the source's own negotiation (below) starts its 500 ms when that negotiation is over.
 - **Source**, with an R3.0 partner: parking is the rule. Parking drops our Rp to SinkTxNG, and the request goes out once tSinkTx (20 ms, the spec's maximum, taken as a floor) has passed from then. With an R2.0 partner Rp is not a signal and the request goes at once.

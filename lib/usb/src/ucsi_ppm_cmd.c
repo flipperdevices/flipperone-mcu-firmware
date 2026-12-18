@@ -316,6 +316,12 @@ static uint32_t handle_ack_cc_ci(UcsiPpm* ppm) {
     }
     if(ack & UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK) {
         cci &= ~UCSI_PPM_CCI_CONNECTOR_CHANGE_MASK;
+        // One notification at a time (UCSI 3.0 §5): a change raised since
+        // the OPM read the status has waited for this acknowledge, and the
+        // commands in between wiped its indicator.
+        if((uint32_t)ppm->connector_status_change & ppm->notification_mask) {
+            cci |= ((uint32_t)UCSI_PPM_NUM_CONNECTORS & 0x7Fu) << UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT;
+        }
     }
     return cci;
 }

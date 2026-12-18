@@ -93,7 +93,7 @@ PD R3.x replaced collide-and-retry with a licence the source grants through its 
 
 ## 9. Chip configuration that failed
 
-Every register write this layer makes to configure the chip goes through `tc_phy`. If one fails, the configuration is marked pending and the tick re-applies the whole of it for whatever state Type-C is in by then, every 10 ms until it lands (an attached port is rebuilt from a software reset as in §6). One warning is logged when the episode starts and one line when it ends. The Rp write and the policy engine's PR_Swap writes are outside this and have their own recovery.
+Every register write this layer makes to configure the chip goes through `tc_phy`. If one fails, the configuration is marked pending and the tick re-applies the whole of it for whatever state Type-C is in by then, every 10 ms for the first 10 attempts and once a second after them, until it lands (an attached port is rebuilt from a software reset as in §6). One warning is logged when the episode starts and one line when it ends. The Rp write and the policy engine's PR_Swap writes are outside this and have their own recovery.
 
 ## 10. Timers
 
