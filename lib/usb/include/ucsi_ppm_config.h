@@ -53,11 +53,11 @@ uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo);
 typedef bool (*UcsiPpmPdosAcceptFn)(void* ctx, bool source, const UcsiPpmPdoList* pdos);
 
 /** Switches the sink path, our draw from the partner's VBUS, on or off: UCSI
- * SET_SINK_PATH (docs/ucsi-commands.md §7). Called only while attached as a
- * sink, and off only when has_alt_power says we survive it. Return false if
- * the hardware cannot do it; the command then fails with Set Sink Path
- * Rejected. Optional; NULL makes the command Not Supported. The core
- * switches it back on at detach. */
+ * SET_SINK_PATH (docs/ucsi-commands.md §7). Called for the command only
+ * while attached as a sink, and off only when has_alt_power says we survive
+ * it. Return false if the hardware cannot do it; the command then fails with
+ * Set Sink Path Rejected. Optional; NULL makes the command Not Supported.
+ * The core switches it back on at detach and PPM_RESET. */
 typedef bool (*UcsiPpmSinkPathSetFn)(void* ctx, bool enable);
 
 typedef enum {
@@ -78,9 +78,9 @@ typedef enum {
     UcsiPpmRpCurrent3A,
 } UcsiPpmRpCurrent;
 
-/** Who we are on the wire. Sent in Source_Capabilities_Extended (PD R3.2
- * Table 6.50 bytes 0..9) and, once Discover_Identity is answered, in the
- * Product VDO; the two must agree, which is why both read from here. */
+/** Who we are on the wire: the identity of Source_Capabilities_Extended (PD
+ * R3.2 Table 6.50, bytes 0..9). An answer to Discover_Identity, NAKed today,
+ * would have to carry the same values. */
 typedef struct {
     uint16_t vid; /**< USB-IF assigned Vendor ID; init refuses 0. */
     uint16_t pid; /**< Vendor assigned Product ID; init refuses 0. */
@@ -97,16 +97,13 @@ typedef struct {
     UcsiPpmAlertFn alert;
     UcsiPpmI2cReadFn i2c_read;
     UcsiPpmI2cWriteFn i2c_write;
-    /** Optional; see ucsi_ppm_hal.h. */
     UcsiPpmI2cWriteReadFn i2c_write_read;
     UcsiPpmGpioWriteFn gpio_write_vbus_source;
     UcsiPpmPowerSupplySetFn power_supply_set;
     UcsiPpmHasAltPowerFn has_alt_power;
-    /** Optional; see ucsi_ppm_hal.h. */
+    /** Optional. */
     UcsiPpmSinkCurrentLimitFn sink_current_limit;
-    /** Optional; see above. */
     UcsiPpmPdosAcceptFn pdos_accept;
-    /** Optional; see above. */
     UcsiPpmSinkPathSetFn sink_path_set;
 
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
@@ -123,7 +120,7 @@ typedef struct {
     UcsiPpmPdoList sink_caps;
     /** As a sink, the voltage to Request when the source offers it with at
      * least the current our sink_caps entry at it asks for; 0 picks the most
-     * power. See docs/policy-engine.md §3. */
+     * power. See docs/policy-engine.md §2. */
     uint16_t sink_preferred_mv;
 
     UcsiPpmProductIdentity identity;

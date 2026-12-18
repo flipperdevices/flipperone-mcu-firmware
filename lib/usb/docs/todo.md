@@ -17,7 +17,7 @@
 
 - [ ] 🟢 **SET_SINK_PATH отвечает Not Supported.** Ядро умеет
       переключать sink path через хук `sink_path_set`, но power service
-      не даёт вызова, отключающего вход bq25792 (`EN_HIZ`,
+      не даёт вызова, отключающего вход BQ2579x (`EN_HIZ`,
       `power_bq2579x_set_power_switch` — только ship/shutdown). Когда
       появится — задать хук в `pd_config_fill`; Linux `ucsi` команду не
       шлёт, так что для v1 не блокирует.

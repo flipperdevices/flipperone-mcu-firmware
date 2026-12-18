@@ -10,7 +10,7 @@ Terms:
 - **Rp, Rd, Ra**: the pull-up a source presents on CC, the pull-down a sink presents, and the termination on a cable plug's VCONN pin. The Rp current (USB default, 1.5 A or 3 A) tells a sink how much it may draw before a PD contract.
 - **BC_LVL**: the FUSB302's two-bit reading of the voltage on the measured CC pin. On a source it says whether a partner's Rd is there and at what level; on a sink it says which Rp the source presents. The same code means different things in the two roles. The chip also flags a reading taken while the line carries BMC traffic; such samples are dropped in both roles.
 - **Contract, parked AMS**: as defined in ucsi-commands.md: an explicit PD contract from PS_RDY until a detach, Hard Reset or PR_Swap ends it, and a message of ours the policy engine holds back until collision avoidance (§8) lets it go.
-- **Product hooks**: the functions in `UcsiPpmConfig` for the hardware outside the chip: `gpio_write_vbus_source` (our 5 V onto VBUS), `gpio_write_vbus_discharge` (a pull-down on VBUS, optional), `sink_current_limit` (how much we may draw), `has_alt_power` (whether we survive losing the partner's VBUS). The product fills the equivalent `UsbPdConfig` fields in `applications/services/pd/pd.c`, which `lib/usb_v2/src/usb_pd.c` maps onto these; on the device they drive the bq25792 charger.
+- **Product hooks**: the functions in `UcsiPpmConfig` for the hardware outside the chip: `gpio_write_vbus_source` (our 5 V onto VBUS), `gpio_write_vbus_discharge` (a pull-down on VBUS, optional), `sink_current_limit` (how much we may draw), `has_alt_power` (whether we survive losing the partner's VBUS). The product fills the equivalent `UsbPdConfig` fields in `applications/services/pd/pd.c`, which `lib/usb_v2/src/usb_pd.c` maps onto these; on the device they drive the BQ2579x charger.
 
 ## 1. States
 
@@ -48,7 +48,7 @@ While Attached.SNK the stack tells the product how much it may draw, through `si
 
 "Given up on PD" is the policy engine's conclusion that the partner does not speak it: a sink that spent its Hard Reset budget waiting for Source_Capabilities, a source whose Source_Capabilities were never answered. It is withdrawn if the partner speaks PD after all.
 
-The tag matters to the product: the bq25792 probes past the configured input limit to find what the source can really deliver, and a PD partner still negotiating sees that overdraw as a fault and Hard Resets. The product therefore allows the probe only with the TypeCOnly tag. USB default Rp is reported as 500 mA, the USB 2.0 figure, because the chip cannot tell a USB 3 port's 900 mA from it.
+The tag matters to the product: the BQ2579x probes past the configured input limit to find what the source can really deliver, and a PD partner still negotiating sees that overdraw as a fault and Hard Resets. The product therefore allows the probe only with the TypeCOnly tag. USB default Rp is reported as 500 mA, the USB 2.0 figure, because the chip cannot tell a USB 3 port's 900 mA from it.
 
 The Rp reading used here is the debounced one (§4), seeded by the raw read at commit.
 

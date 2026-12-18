@@ -1,43 +1,14 @@
 /** @file
- * Self-contained USB-C PD / UCSI PPM service built on top of the UcsiPpm
- * core (lib/usb).
+ * USB-C PD / UCSI PPM service around the UcsiPpm core (lib/usb). It owns the
+ * worker thread, the FUSB302 I2C traffic and interrupt, and every timer; the
+ * integrator supplies policy (PDO lists, CC mode, identity) and the power path
+ * (VBUS source, supply). See lib/usb/docs/integration.md.
  *
- * Unlike the bare UcsiPpm core, this library owns its own runtime:
- * - a dedicated worker thread running a FuriEventLoop;
- * - the FUSB302 I2C traffic (bus acquire/release included);
- * - the FUSB302 interrupt (a GPIO supplied by the caller);
- * - all state machine timers.
+ * usb_pd_ucsi_read() and usb_pd_ucsi_write() serve the UCSI register file to an
+ * external OPM from an image in RAM. Both are ISR-safe and take any
+ * granularity; a command dispatches once the last byte of CONTROL is written.
  *
- * The runtime is event-driven, not polled: the worker sleeps until either
- * a FUSB302 interrupt / UCSI write / power-ready notification arrives, or
- * the next state-machine deadline reported by the core
- * (ucsi_ppm_next_timeout_ms) expires — a one-shot timer is re-armed to the
- * exact deadline after every piece of activity. With nothing attached and
- * no deadlines armed the thread does not wake at all (except the optional
- * lost-IRQ poll safety net).
- *
- * The only things left to the integrator are policy (PDO lists, CC mode)
- * and the power path (VBUS source enable / supply voltage programming),
- * because those belong to the product, not to the PD stack.
- *
- * OPM-facing UCSI channel
- * -----------------------
- * usb_pd_ucsi_read() / usb_pd_ucsi_write() implement the UCSI register
- * interface (VERSION / CCI / CONTROL / MESSAGE_IN / MESSAGE_OUT) for an
- * external OPM (e.g. the host CPU behind i2c_intercom). Both calls are
- * ISR-safe and accept any granularity — single bytes included:
- * - the whole 528-byte space is readable, served from an image of the
- *   register file kept coherent by the worker thread;
- * - writes are accepted for CONTROL and MESSAGE_OUT (the OPM-owned fields)
- *   and staged in that same image; the command is handed to the worker only
- *   when the last byte of CONTROL has been written (the UCSI doorbell), so
- *   partially written commands never dispatch.
- * When the PPM raises a UCSI alert (command completed / connector change),
- * the `ucsi_alert` callback fires from the worker thread AFTER the image
- * has been refreshed, so the OPM glue can immediately serve CCI reads.
- *
- * @warning Do not run this library together with another FUSB302 user
- *          (e.g. the legacy `pd` service) — they will race on the chip.
+ * @warning No other FUSB302 user may run beside this library.
  */
 #pragma once
 
@@ -55,7 +26,7 @@
 extern "C" {
 #endif
 
-/** UCSI 3.0 Table 4-1 register file layout, for the OPM glue code. */
+/** UCSI 3.0 Table 4-1 register file layout. */
 #define USB_PD_UCSI_OFFSET_VERSION     0u
 #define USB_PD_UCSI_SIZE_VERSION       3u
 #define USB_PD_UCSI_OFFSET_CCI         4u
@@ -70,8 +41,8 @@ extern "C" {
 
 typedef struct UsbPd UsbPd;
 
-/** Events published on the pubsub returned by usb_pd_get_pubsub().
- * Callbacks run on the UsbPd worker thread — keep them short. */
+/** Events on usb_pd_get_pubsub(). Subscribers run on the worker thread: keep
+ * them short. */
 typedef enum {
     UsbPdEventTypeConnectorStateChanged,
     UsbPdEventTypeContractChanged,
@@ -83,70 +54,59 @@ typedef struct {
     UcsiPpmContractInfo contract;
 } UsbPdEvent;
 
-/** Enable/disable sourcing VBUS (e.g. bq25792 OTG on/off).
- * Called from the worker thread. */
+/** Start or stop sourcing VBUS. Worker thread. */
 typedef void (*UsbPdVbusSourceFn)(void* context, bool enable);
 
-/** Enable/disable a discharge path on VBUS. Optional. Used while VBUS
- * drains to vSafe0V after vbus_source_set(false), in a source→sink PR_Swap
- * or a Hard Reset as source: switched on at that point and off again once
- * VBUS is low or the wait gave up. Called from the worker thread. */
+/** Switch the VBUS discharge path. On while VBUS drains to vSafe0V after
+ * vbus_source_set(false) in a source-to-sink PR_Swap or a Hard Reset as
+ * source, off once VBUS is low or the wait gave up. Worker thread. */
 typedef void (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
-/** Program the source supply to the requested voltage/current.
- * Called from the worker thread. Return false on failure: the policy engine
- * Hard Resets the link at once, the Accept being already out.
+/** Program the source supply. Worker thread. Return false on failure: the
+ * Accept is already out, so the link is Hard Reset at once.
  *
- * If `power_supply_ready_async` is false (default), the library reports the
- * rail ready as soon as the call returns. If true, the integrator must call
- * usb_pd_notify_power_supply_ready() once the rail has settled. Either way
- * PS_RDY goes out only once VBUS, read through the FUSB302 comparator, is
- * at the requested voltage. */
+ * Without power_supply_ready_async the rail counts as ready when the call
+ * returns true; with it, call usb_pd_notify_power_supply_ready() once the
+ * rail has settled. Either way PS_RDY waits until the FUSB302 comparator sees
+ * VBUS at the requested voltage. */
 typedef bool (*UsbPdPowerSupplySetFn)(void* context, uint16_t voltage_mv, uint16_t current_limit_ma);
 
-/** Whether the device currently has a power source other than VBUS
- * (battery, DC jack). Optional; NULL means "no". Worker thread context. */
+/** Whether the device has a power source other than VBUS (battery, DC jack).
+ * NULL means no. Worker thread. */
 typedef bool (*UsbPdHasAltPowerFn)(void* context);
 
-/** How much current we may draw from the partner while attached as a sink,
- * and how much the number can be trusted — see UcsiPpmSinkLimitSource.
- * Called from the worker thread whenever the answer changes, and only then.
+/** The current we may draw from the partner as a sink, and where the number
+ * comes from. Worker thread, only when the value changes.
  *
- * Apply it to the input current limit of whatever charges from VBUS. Type-C
- * forbids exceeding the Rp advertisement before a contract exists, and a
- * charger left at its own maximum will brown the source out mid-negotiation
- * and get the connection Hard Reset. */
+ * Apply it to the input limit of whatever charges from VBUS: a charger left
+ * at its own maximum browns the source out mid-negotiation and the link gets
+ * Hard Reset. */
 typedef void (
     *UsbPdSinkCurrentLimitFn)(void* context, uint16_t current_ma, UcsiPpmSinkLimitSource source);
 
-/** The product's say on a PDO list the OPM wants to install with UCSI
- * SET_PDOS: `source` for source_caps, else sink_caps. The core has checked
- * the shape (1..7 Fixed PDOs, the first at 5 V); this is where the hardware
- * limits go. Return false to refuse, the command then fails with PPM Policy
- * Conflict and nothing changes. Optional; NULL accepts any well-formed
- * list. Worker thread context. */
+/** Accept or refuse a PDO list the OPM installs with UCSI SET_PDOS: `source`
+ * for source_caps, else sink_caps. The core has already checked the shape
+ * (1 to 7 Fixed PDOs, the first at 5 V); check the hardware limits here.
+ * False fails the command with PPM Policy Conflict and changes nothing. NULL
+ * accepts any well-formed list. Worker thread. */
 typedef bool (*UsbPdPdosAcceptFn)(void* context, bool source, const UcsiPpmPdoList* pdos);
 
-/** Switch the sink path, our draw from the partner's VBUS, on or off: UCSI
- * SET_SINK_PATH. Called only while attached as a sink, and off only when
- * has_alt_power says we survive it; the core switches it back on at detach.
- * Return false if the hardware cannot do it, the command then fails with
- * Set Sink Path Rejected. Optional; NULL makes the command Not Supported.
- * Worker thread context. */
+/** Switch our draw from the partner's VBUS: UCSI SET_SINK_PATH. Called only
+ * while attached as a sink, off only when has_alt_power is true, and back on
+ * by the core at detach. False fails the command with Set Sink Path Rejected.
+ * NULL makes the command Not Supported. Worker thread. */
 typedef bool (*UsbPdSinkPathSetFn)(void* context, bool enable);
 
-/** UCSI alert towards the OPM: CCI has news (command completed or connector
- * change). Fired from the worker thread after the register file image is
- * refreshed — typically used to raise the intercom interrupt line. */
+/** UCSI alert to the OPM: CCI has news. Worker thread, after the image is
+ * refreshed, so CCI can be served from inside the callback. */
 typedef void (*UsbPdUcsiAlertFn)(void* context);
 
-/** Critical section around the UCSI register file image. The worker holds it
- * while it refreshes the PPM-owned fields and usb_pd_ucsi_write() while it
- * stores OPM bytes, so whoever reads the image sees whole fields. Optional:
- * NULL means FURI_CRITICAL. An OPM transport whose reader runs above
- * FURI_CRITICAL (an I2C slave ISR reading usb_pd_ucsi_image() straight from
- * memory) supplies the lock that masks that reader. Keep in mind the lock is
- * taken from ISR context too. */
+/** Critical section around the UCSI register file image, taken by the
+ * worker's refresh and doorbell copy and by usb_pd_ucsi_read() and
+ * usb_pd_ucsi_write(), so a reader it masks sees whole fields. NULL means
+ * FURI_CRITICAL. A transport whose reader runs above FURI_CRITICAL (an I2C
+ * slave ISR reading usb_pd_ucsi_image()) supplies a lock that masks it. Must
+ * work from ISR context. */
 typedef uint32_t (*UsbPdUcsiLockFn)(void* context);
 typedef void (*UsbPdUcsiUnlockFn)(void* context, uint32_t state);
 
@@ -155,14 +115,12 @@ typedef struct {
     const FuriHalI2cBusHandle* i2c_bus;
     /** 0: 0x22. */
     uint8_t fusb302_i2c_addr;
-    /** FUSB302 INT_N line. Active-low open-drain, so it is configured as an
-     * input with a pull-up and triggers on the falling edge. NULL falls back
-     * to polling only, which needs phy_poll_period_ms set. */
+    /** FUSB302 INT_N, configured as an input with a pull-up, falling edge.
+     * NULL: polling only, phy_poll_period_ms must be non-zero. */
     const GpioPin* irq_gpio;
 
-    /** Lost-IRQ safety net: additionally poll FUSB302 interrupt registers
-     * this often. 0 disables polling (pure IRQ-driven). Without irq_gpio this
-     * becomes the only PHY event source and must be non-zero. */
+    /** Period of the lost-IRQ poll of the FUSB302 interrupt registers, in
+     * ms. 0 disables it. */
     uint32_t phy_poll_period_ms;
     /** 0: 2048 bytes. */
     uint32_t thread_stack_size;
@@ -199,10 +157,9 @@ typedef struct {
     /** First PDO must be Fixed 5 V. */
     UcsiPpmPdoList sink_caps;
     /** As a sink, the voltage to Request when offered at the full current of
-     * our sink_caps entry at it; 0 picks the most power. */
+     * our sink_caps entry at it; otherwise, or with 0, the most power. */
     uint16_t sink_preferred_mv;
-    /** Required: VID and PID of the product, what the PD identity says we
-     * are. The default config leaves them 0 and the core refuses that. */
+    /** Required: VID and PID must be non-zero, which the defaults are not. */
     UcsiPpmProductIdentity identity;
 
     bool supports_disabled_state;
@@ -232,77 +189,63 @@ typedef struct {
     bool connector_usb3_capable;
 } UsbPdConfig;
 
-/** Fill a config with sane device defaults: DRP with 1.5 A Rp, single
- * 5 V / 3 A source and sink PDO, USB PD supported, VBUS-powered, USB2
- * capable, 250 ms lost-IRQ poll. The caller still has to provide the power
- * path callbacks and the board's irq_gpio. */
+/** Defaults: DRP with 1.5 A Rp, one 5 V / 3 A source and sink PDO, USB PD,
+ * VBUS-powered, USB 2 capable, 250 ms poll. The caller still provides the
+ * power path callbacks, irq_gpio and the identity. */
 void usb_pd_config_init_default(UsbPdConfig* config);
 
-/** Allocate and start the PD service: spawns the worker thread, brings up
- * the FUSB302 over I2C, attaches the interrupt and starts the timers.
- * Blocks until the worker finished initialization.
- *
- * @return instance, or NULL if the FUSB302 bring-up failed (I2C errors,
- *         invalid policy config). */
+/** Start the worker and bring up the FUSB302. Blocks until that is done.
+ * @return NULL if the bring-up failed (I2C error, config the core refuses). */
 UsbPd* usb_pd_alloc(const UsbPdConfig* config);
 
-/** Stop the worker thread and release everything. Blocks until the thread
- * has joined. Safe to call with an attached partner (the chip is deinited
- * into a detached state). */
+/** Stop the worker and free everything; blocks until the thread has joined.
+ * An attached partner is fine: the chip is left with open terminations. */
 void usb_pd_free(UsbPd* instance);
 
-/** Pubsub delivering UsbPdEvent. Callbacks run on the worker thread. */
+/** Pubsub of UsbPdEvent; subscribers run on the worker thread. */
 FuriPubSub* usb_pd_get_pubsub(UsbPd* instance);
 
-/** Log a line of the product's own. On the worker thread, which is where the
- * UsbPdConfig callbacks and the pubsub subscribers run, the line joins the
- * core's in the ring and is written out after the tick: writing it at once
- * would cost the tick the better part of a millisecond. From any other
- * thread, or with a NULL instance, it goes straight to the log. */
+/** Log a product line. On the worker thread, where the UsbPdConfig callbacks
+ * and pubsub subscribers run, the line is held until the tick is over: a
+ * line costs the better part of a millisecond. From any other thread, or
+ * with a NULL instance, it is logged at once. */
 void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char* fmt, ...) __attribute__((__format__(__printf__, 4, 5)));
 
-/** Thread-safe connector state snapshot. */
+/** Thread-safe snapshot, taken after every tick. */
 UcsiPpmConnectorState usb_pd_get_connector_state(UsbPd* instance);
 
-/** Thread-safe contract snapshot.
+/** Thread-safe snapshot, taken after every tick.
  * @return true if an explicit PD contract is in place. */
 bool usb_pd_get_contract(UsbPd* instance, UcsiPpmContractInfo* out);
 
-/** Read from the UCSI register file. The whole 528-byte space is readable:
- * PPM-owned fields (VERSION / CCI / MESSAGE_IN) come from the core, and the
- * OPM-owned ones (CONTROL / MESSAGE_OUT) read back what the OPM wrote.
- * ISR-safe, non-blocking, any granularity — served from an image maintained
- * by the worker thread.
+/** Read the UCSI register file image. CONTROL and MESSAGE_OUT read back what
+ * the OPM wrote. ISR-safe, non-blocking.
  * @return false if [offset, offset+length) is outside the register file. */
 bool usb_pd_ucsi_read(UsbPd* instance, uint16_t offset, uint16_t length, uint8_t* data);
 
-/** The register file image itself, USB_PD_UCSI_REGFILE_SIZE bytes in RAM, for
- * a transport that serves host reads straight from memory (an I2C slave
- * ISR). Valid for the life of the instance. Whole fields are seen only by a
- * reader the configured ucsi_lock masks, see UsbPdUcsiLockFn. */
+/** The image itself, USB_PD_UCSI_REGFILE_SIZE bytes, valid for the life of
+ * the instance, for a transport that serves reads straight from memory. Only
+ * a reader that ucsi_lock masks sees whole fields, see UsbPdUcsiLockFn. */
 const volatile uint8_t* usb_pd_ucsi_image(const UsbPd* instance);
 
-/** Store an OPM write to the UCSI register file. ISR-safe, non-blocking, any
- * granularity — writing register space byte by byte is fine: data is staged
- * into the register file image, and the command is dispatched on the worker
- * thread only once the LAST byte of CONTROL (offset 15) has been written —
- * that write is the UCSI doorbell. Per the UCSI flow the OPM must not start
- * a new command until CCI reports the previous one completed.
- * @return false unless [offset, offset+length) lies entirely within CONTROL
- *         or MESSAGE_OUT — the only OPM-writable fields. */
+/** Store an OPM write in the image. ISR-safe, non-blocking, any chunks down
+ * to single bytes. A write covering the last byte of CONTROL (offset 15) is
+ * the doorbell: the worker then hands MESSAGE_OUT and CONTROL to the core.
+ * The OPM must not write a new command before CCI reports the previous one
+ * completed.
+ * @return false if a non-empty write is not entirely inside CONTROL or
+ *         MESSAGE_OUT. */
 bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const uint8_t* data);
 
-/** Reset the PPM: drop any contract, re-init the FUSB302 and return the
- * register file to its post-boot state. Non-blocking — the reset runs on the
- * worker thread; watch CCI or the pubsub for completion.
- *
- * This is the out-of-band equivalent of the OPM issuing PPM_RESET, and going
- * through it rather than writing the opcode into CONTROL keeps local resets
- * from colliding with a host command already in flight. */
+/** Reset the PPM: the out-of-band equivalent of PPM_RESET, which cannot
+ * collide with a host command in flight. Drops any contract, re-inits the
+ * FUSB302 and zeroes the PPM-owned fields bar VERSION. Non-blocking: runs on
+ * the worker. No UCSI alert is raised; an attached partner is published as a
+ * detach. */
 void usb_pd_reset(UsbPd* instance);
 
-/** Signal that the source supply rail has settled after power_supply_set().
- * Only needed when power_supply_ready_async is true. ISR-safe. */
+/** The source rail has settled after power_supply_set(). Only with
+ * power_supply_ready_async. ISR-safe. */
 void usb_pd_notify_power_supply_ready(UsbPd* instance);
 
 #ifdef __cplusplus

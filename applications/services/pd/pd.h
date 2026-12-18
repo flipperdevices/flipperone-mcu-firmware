@@ -28,9 +28,8 @@ bool pd_is_device_initialized(Pd* instance, PdDevice* device);
  * @return false if the PD stack failed to come up at boot. */
 bool pd_reset_config(Pd* instance);
 
-/** The underlying PD/UCSI stack, or NULL if it failed to come up. Owned by
- * this service, do not free. For the code that exposes UCSI to an external
- * OPM (see i2c_negotiator) and needs usb_pd_ucsi_read/write. */
+/** The PD/UCSI stack, or NULL if it failed to come up. Owned by this
+ * service, do not free. */
 UsbPd* pd_get_usb_pd(Pd* instance);
 
 /** Called when the PPM has news for the OPM (CCI updated). Runs on the UsbPd

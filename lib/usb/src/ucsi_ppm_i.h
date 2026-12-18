@@ -6,7 +6,6 @@
 extern "C" {
 #endif
 
-// Maximum number of Data Objects in a PD message (spec: 7).
 #define UCSI_PPM_PHY_MAX_OBJECTS 7
 
 // Frames PE may have queued and not yet on the wire. One drain of the receive
@@ -14,24 +13,22 @@ extern "C" {
 // more; the FIFO holds three frames at the most.
 #define UCSI_PPM_PRL_TX_QUEUE_LEN 4u
 
-// SOP* destination for outgoing / incoming PD messages.
-// v1 only originates SOP (port partner); SOP'/SOP'' are reserved for future
-// cable communication and are accepted by the encoder for forward compat.
+// Only SOP is ever sent. The PHY encodes and decodes SOP' and SOP'' too; PE
+// drops what arrives on them.
 typedef enum {
-    UcsiPpmPhySopTypeSop, // SOP — port partner
-    UcsiPpmPhySopTypeSopPrime, // SOP' — first cable plug
-    UcsiPpmPhySopTypeSopDoublePrime, // SOP'' — second cable plug
+    UcsiPpmPhySopTypeSop, // port partner
+    UcsiPpmPhySopTypeSopPrime, // first cable plug
+    UcsiPpmPhySopTypeSopDoublePrime, // second cable plug
 } UcsiPpmPhySopType;
 
 typedef struct {
     UcsiPpmPhySopType sop_type;
     uint16_t header;
     uint32_t objects[UCSI_PPM_PHY_MAX_OBJECTS];
-    uint8_t object_count; // 0..7; control messages use 0
-    // Set by the policy engine on the first message of an AMS of ours, read
-    // by the protocol layer: the partner's frame in place of its GoodCRC is a
-    // collision for this one and a Protocol Error for any other
-    // (docs/protocol.md §6). The PHY ignores it.
+    uint8_t object_count; // 0 for a control message
+    // Set by PE on the first message of an AMS of ours. The partner's frame
+    // in place of its GoodCRC parks this one for a retry and is a Protocol
+    // Error for any other (docs/protocol.md §4). The PHY ignores it.
     bool ams_first;
 } UcsiPpmPhyPdMsg;
 
@@ -74,14 +71,14 @@ typedef struct {
 #define VDM_CMD_TYPE_NAK       0x2u
 #define VDM_CMD_TYPE_BUSY      0x3u
 
-// PD Message Header Specification Revision, bits 7:6 (PD R3.0 §6.2.1.1.5).
-// 00b is R1.0 (deprecated) and 11b is reserved; neither is ever sent, and an
-// incoming 00b is read as R2.0 per docs/protocol.md §7.
+// Specification Revision field of the PD Message Header (PD R3.2 Table 6.2).
+// 00b (R1.0, deprecated) is never sent, and an incoming 00b reads as R2.0
+// (docs/protocol.md §7).
 #define UCSI_PPM_SPEC_REV_1_0 0x0u
 #define UCSI_PPM_SPEC_REV_2_0 0x1u
 #define UCSI_PPM_SPEC_REV_3_0 0x2u
 
-// UCSI 3.0 Table 4-1: register file layout. Total size 528 bytes.
+// Register file layout (UCSI 3.0 Table 4-1).
 #define UCSI_PPM_REGFILE_SIZE 528u
 
 #define UCSI_PPM_OFFSET_VERSION     0u
@@ -101,11 +98,11 @@ typedef struct {
 #define UCSI_PPM_OFFSET_RESERVED3   527u
 #define UCSI_PPM_SIZE_RESERVED3     1u
 
-// CONTROL[0] is the Command opcode byte. A non-zero write to this byte
-// triggers command processing (docs/ucsi-commands.md §2, docs/integration.md §5).
+// The opcode byte. A write starting here that leaves it non-zero runs the
+// command (docs/ucsi-commands.md §1).
 #define UCSI_PPM_OFFSET_CONTROL_COMMAND UCSI_PPM_OFFSET_CONTROL
 
-// UCSI command opcodes (UCSI 3.0 Table 6-87, Appendix A.1).
+// UCSI command opcodes (UCSI 3.0 Table A-1).
 #define UCSI_PPM_OPCODE_PPM_RESET                0x01u
 #define UCSI_PPM_OPCODE_CANCEL                   0x02u
 #define UCSI_PPM_OPCODE_CONNECTOR_RESET          0x03u
@@ -145,20 +142,17 @@ typedef struct {
 #define UCSI_PPM_CCI_ERROR                  (1u << 30)
 #define UCSI_PPM_CCI_COMMAND_COMPLETED      (1u << 31)
 
-// SET_NOTIFICATION_ENABLE bit positions (UCSI 3.0 Table 6-25). Bits 1..15
-// line up with the Connector Status Change bitmap (Table 6-44) and gate the
-// alerts raised via ucsi_ppm_notify_connector_change; the one exception,
-// Sink Path Status Change (bit 16 here, bit 13 there), is never raised. Bit
-// 0 gates the L2 Command Completed alert independently.
+// SET_NOTIFICATION_ENABLE (UCSI 3.0 Table 6-9). Bits 1..15 are the positions
+// of the Connector Status Change bitmap, so they gate its alerts directly
+// (docs/ucsi-commands.md §4).
 #define UCSI_PPM_NOTIF_CMD_COMPLETED         (1u << 0)
 
-// ACK_CC_CI bits in CONTROL (docs/ucsi-commands.md §7).
-// CONTROL bit 16 = byte 2 bit 0.
+// ACK_CC_CI acknowledge bits in CONTROL (UCSI 3.0 Table 6-7).
 #define UCSI_PPM_ACK_CC_CI_BYTE                       2u
 #define UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK       (1u << 0)
 #define UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK      (1u << 1)
 
-// Error Information bits (docs/ucsi-commands.md §7 GET_ERROR_STATUS).
+// Error Information bits (UCSI 3.0 Table 6-48).
 #define UCSI_PPM_ERR_UNRECOGNIZED_COMMAND       (1u << 0)
 #define UCSI_PPM_ERR_NONEXISTENT_CONNECTOR      (1u << 1)
 #define UCSI_PPM_ERR_INVALID_CMD_PARAMS         (1u << 2)
@@ -175,8 +169,8 @@ typedef struct {
 #define UCSI_PPM_ERR_REVERSE_CURRENT_PROTECTION (1u << 13)
 #define UCSI_PPM_ERR_SET_SINK_PATH_REJECTED     (1u << 14)
 
-// L2 command state machine (docs/ucsi-commands.md §2).
-// Busy/Processing are reserved for later; in v1 all handlers are synchronous.
+// Every command completes inside dispatch, so there is no Busy state
+// (docs/ucsi-commands.md §2).
 typedef enum {
     UcsiPpmCmdStateIdle = 0,
     UcsiPpmCmdStateWaitForAck,
@@ -192,31 +186,24 @@ struct UcsiPpm {
     UcsiPpmConfig config;
     uint8_t regfile[UCSI_PPM_REGFILE_SIZE];
 
-    // L2 command state.
     UcsiPpmCmdState cmd_state;
-    // 17-bit notification mask set via SET_NOTIFICATION_ENABLE
-    // (docs/ucsi-commands.md §7). Defaults to 0 — all notifications off.
     uint32_t notification_mask;
 
-    // Runtime CC mode after SET_CCOM (docs/ucsi-commands.md §7). Resets to
-    // config.initial_cc_operation_mode on init / PPM_RESET.
+    // SET_CCOM's mode; init and PPM_RESET put back the configured one.
     UcsiPpmCcOperationMode current_cc_operation_mode;
 
-    // Policy flags for swap requests from the partner (docs/ucsi-commands.md §7
-    // SET_UOR, SET_PDR). Both default to true after init / PPM_RESET; updated by
-    // SET_UOR bit 2 / SET_PDR bit 2.
+    // Accept Swaps of SET_UOR and SET_PDR: our answer to the partner's
+    // DR_Swap and PR_Swap. True after init and PPM_RESET.
     bool accept_dr_swap;
     bool accept_pr_swap;
 
-    // SET_SINK_PATH (docs/ucsi-commands.md §7): whether we are taking power from
-    // the partner's VBUS. The OPM may switch it off while attached as a
-    // sink; detach, init and PPM_RESET put it back on. Only meaningful with
-    // config.sink_path_set, without it the command is Not Supported.
+    // Whether we draw from the partner's VBUS. SET_SINK_PATH may switch it off
+    // while we sink; detach, init and PPM_RESET put it back on.
     bool sink_path_enabled;
 
-    // SET_PDOS may arrive in chunks (docs/ucsi-commands.md §7): the list collects
-    // here until End of Message, set_pdos_next_index is the Data Index the
-    // next chunk must carry (0 between series, so any series starts over).
+    // A SET_PDOS series being collected (docs/ucsi-commands.md §7).
+    // set_pdos_next_index is the Data Index the next chunk must carry, 0
+    // when no series is open.
     UcsiPpmPdoList set_pdos_stage;
     uint8_t set_pdos_stage_total;
     uint8_t set_pdos_next_index;
@@ -224,97 +211,75 @@ struct UcsiPpm {
     // PDOs the last accepted chunk added: a retry of that chunk replaces
     // them instead of appending.
     uint8_t set_pdos_last_chunk;
-    // The lists the product configured, put back by PPM_RESET in place of
-    // what SET_PDOS replaced (docs/ucsi-commands.md §7).
+    // The product's own lists, put back by PPM_RESET over what SET_PDOS
+    // installed.
     UcsiPpmPdoList product_source_caps;
     UcsiPpmPdoList product_sink_caps;
 
-    // Error Information of the last failed command (docs/ucsi-commands.md
-    // §3): overwritten by the next failure, cleared when GET_ERROR_STATUS
-    // reads it or by PPM_RESET. ACK_CC_CI does not clear it: Linux ACKs the
+    // Error Information (docs/ucsi-commands.md §3): a failed command replaces
+    // it, an Error connector change ORs its bit in, GET_ERROR_STATUS and
+    // PPM_RESET clear it. ACK_CC_CI does not: the Linux ucsi driver ACKs a
     // failed command before it reads the error.
     uint16_t error_info;
 
-    // Flags set by the notify_* entry points, from any context, and consumed
-    // in the tick; both sides use an atomic read-modify-write, so a flag
-    // raised from an interrupt while the tick takes its own is kept
-    // (docs/integration.md §2).
+    // Set from any context, consumed by the tick. The notifications and the
+    // tick's take use an atomic read-modify-write, so a flag raised from an
+    // interrupt meanwhile is kept (docs/integration.md §2).
     volatile uint32_t pending_flags;
 
-    // L4 PHY (ucsi_ppm_phy.c).
-    //   phy_control0            — CONTROL0 as last written, without its
-    //                             self-clearing bits. TX_FLUSH and TX_START
-    //                             are single writes on top of it instead of a
-    //                             read-modify-write: they sit on the path that
-    //                             has to beat the partner's tReceive.
-    //   phy_rx_nonempty_hint    — the pump's burst saw STATUS1.RX_EMPTY clear,
-    //                             so the next receive skips its own read of it.
-    //                             Cleared by whatever empties the FIFO in
-    //                             between: a reset, a flush.
-    //   phy_toggle_result_pending
-    //                           — the toggle finished but its result could
-    //                             not be read; TC reads it again from the
-    //                             tick (docs/protocol.md §2).
-    //   phy_tx_staged / phy_tx_staged_header
-    //                           — a GoodCRC with this header sits in the TX
-    //                             FIFO, to go out on TX_START alone. Anything
-    //                             else written to the FIFO flushes it first.
+    // CONTROL0 as last written, without its self-clearing bits. TX_FLUSH and
+    // TX_START are written on top of it, not read-modify-written: they sit on
+    // the path that has to beat the partner's tReceive.
     uint8_t phy_control0;
+    // The pump's burst saw STATUS1.RX_EMPTY clear, so the next receive skips
+    // its own read. Cleared by anything that empties the FIFO in between.
     bool phy_rx_nonempty_hint;
+    // The toggle finished but its result could not be read; TC reads it
+    // again from the tick (docs/protocol.md §2).
     bool phy_toggle_result_pending;
+    // A GoodCRC with this header sits in the TX FIFO, to go out on TX_START
+    // alone (docs/protocol.md §4). Anything else written to the FIFO flushes
+    // it first.
     bool phy_tx_staged;
     uint16_t phy_tx_staged_header;
 
-    // L3 Type-C state machine (ucsi_ppm_tc.c). Defined inline to avoid an
-    // extra forward declaration / pointer chase.
-    //   tc_state                 — current Type-C SM state (UcsiPpmTcState).
-    //   tc_orientation           — active CC pin once TOGGLE has settled.
-    //   tc_role_is_src           — true after TOGSS settled SRC; false after SNK.
-    //   tc_attach_wait_start_ms  — time_ms() at AttachWait entry; basis for
-    //                              the CCDebounce timer.
-    //   tc_vbus_seen             — true after VBUS_OK observed in AttachWait;
-    //                              gate for the AttachWait → Attached commit.
-    // We keep the values as raw ints/bool here to avoid pulling more types
-    // into this header; the actual UcsiPpmTcState enum lives in ucsi_ppm_tc.h.
+    // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
+    // ucsi_ppm_pe.h, to keep this header free of them.
     int tc_state;
     int tc_orientation;
+    // Our power role: from the toggle result at attach, flipped by PR_Swap.
     bool tc_role_is_src;
+    // AttachWait entry; AttachWait's timers run from it.
     uint32_t tc_attach_wait_start_ms;
+    // AttachWait.SNK saw VBUS; the commit to Attached.SNK waits for it.
     bool tc_vbus_seen;
     // AttachWait.SRC has the product's discharge path on while VBUS is
     // above vSafe0V.
     bool tc_attach_wait_discharging;
-    // Debounced STATUS0.BC_LVL on the active CC pin. Cached so the sink
-    // current limit can be recomputed without another I2C round trip.
-    // `pending` holds a candidate that has not sat still for tPDDebounce yet:
-    // a raw reading is only trustworthy while the line is idle, and CC
-    // changes must be debounced before acting on them (Type-C R2.0 §4.5.2.2).
+    // Debounced STATUS0.BC_LVL of the active CC pin (docs/type-c.md §4).
+    // `pending` is a candidate that has not yet held for tPDDebounce.
     uint8_t tc_last_bc_lvl;
     uint8_t tc_bc_lvl_pending;
     uint32_t tc_bc_lvl_pending_ms;
     bool tc_bc_lvl_pending_valid;
-    // Last Rp we actually programmed into CONTROL0.HOST_CUR, so the
-    // level-triggered source-side policy in ucsi_ppm_tc_update_source_rp costs
-    // no I2C when nothing changed. `valid` is cleared whenever the chip is
-    // re-initialised behind our back and the cache can no longer be trusted.
+    // Last Rp written to CONTROL0.HOST_CUR, so ucsi_ppm_tc_update_source_rp
+    // writes only on a change. `valid` is cleared when the chip may no longer
+    // hold it: a reset, a failed write.
     uint8_t tc_source_rp_applied;
     bool tc_source_rp_applied_valid;
 
-    // Sink-side VBUS loss. A Hard Reset drops VBUS on purpose and brings it
-    // back within tSrcRecover, so a loss only becomes a detach if it fails to
-    // return in time. Zero timestamp when VBUS is present.
+    // Sink-side VBUS loss: a detach only if VBUS does not return within
+    // tSrcRecover (docs/type-c.md §4). The timestamp is valid while
+    // tc_vbus_lost is set.
     uint32_t tc_vbus_lost_at_ms;
     bool tc_vbus_lost;
 
-    // When ErrorRecovery was entered: terminations stay open until
-    // tErrorRecovery has elapsed from here, then detection restarts.
+    // Terminations stay open until tErrorRecovery has passed from here.
     uint32_t tc_error_recovery_start_ms;
 
-    // The chip's configuration for the current TC state did not all land
-    // (a transaction failed). TC owns that configuration and re-applies it
-    // from the tick until it does, so a bus that was busy for a while does
-    // not leave the chip half-programmed for good. The counter is for the
-    // log line that says how long it took.
+    // A write of the chip configuration for the current TC state failed; the
+    // tick re-applies all of it until it lands (docs/type-c.md §9). The
+    // counter feeds the log line at the end.
     bool tc_phy_config_pending;
     uint16_t tc_phy_config_attempts;
 
@@ -325,60 +290,33 @@ struct UcsiPpm {
     UcsiPpmSinkLimitSource sink_current_limit_source;
     bool sink_current_limit_valid;
 
-    // L3 PRL (Protocol Layer) state, ucsi_ppm_prl.c.
-    //   prl_next_tx_msg_id      — MessageID stamped into the next outgoing
-    //                             header (PD R3.0 §6.2.1.1.4, 3-bit field).
-    //   prl_last_rx_msg_id      — MessageID of the last accepted SOP message,
-    //                             used for duplicate detection (PD §6.8.1).
-    //   prl_last_rx_valid       — gate for last_rx_msg_id: only meaningful
-    //                             after the first non-dup SOP delivery.
-    //   prl_messages_delivered  — running count of non-duplicate messages
-    //                             passed up to PE (introspection / tests;
-    //                             real PE would just consume them).
-    //   prl_our_spec_rev        — Specification Revision we stamp into every
-    //                             outgoing header, and into SWITCHES1 so the
-    //                             chip's auto-GoodCRC agrees with us. Starts at
-    //                             R3.0 and only ever drops (PD R3.0 §6.2.1.1.5:
-    //                             a port must not operate above its partner's
-    //                             revision). Reset on detach / Hard Reset.
-    //   prl_tx_queue / prl_tx_queue_head / prl_tx_queue_count
-    //                           — outgoing frames in the order PE queued them.
-    //                             PE answers from inside the RX drain and the
-    //                             PHY is half duplex, so an answer waits here
-    //                             until the receive FIFO is empty; the frames
-    //                             leave one at a time, each after the previous
-    //                             one's verdict (docs/protocol.md §5).
-    //   prl_tx_inflight_valid / prl_tx_inflight_msg / prl_tx_inflight_at_ms
-    //                           — the frame last handed to the chip, MessageID
-    //                             already stamped, until the chip reports its
-    //                             fate (I_TXSENT, I_RETRYFAIL or I_COLLISION),
-    //                             a frame from the partner shows the wire is
-    //                             free, or the verdict is overdue. A collision
-    //                             turns it into the retry below.
-    //   prl_tx_goodcrc_recent / prl_tx_goodcrc_at_ms
-    //                           — a software GoodCRC was written at this time.
-    //                             The chip never reports one done, so the next
-    //                             frame waits a fixed while, and a collision in
-    //                             that window is the GoodCRC's, not a retry.
-    //   prl_tx_retry_pending / prl_tx_retry_msg / prl_tx_collisions
-    //                           — a frame the chip refused to put on the wire
-    //                             because the partner was transmitting. Goes
-    //                             out again, same MessageID, once the receive
-    //                             side has been drained and nothing else is in
-    //                             flight; see docs/protocol.md §6. The counter is
-    //                             consecutive collisions of this one frame.
+    // Stamped as a frame is handed to the chip (docs/protocol.md §5).
     uint8_t prl_next_tx_msg_id;
+    // Duplicate detection (PD R3.2 §7.32.3); valid from the first SOP
+    // message after a reset.
     uint8_t prl_last_rx_msg_id;
     bool prl_last_rx_valid;
+    // The revision in every header PE builds. Starts at R3.0 and only drops
+    // (docs/protocol.md §7).
     uint8_t prl_our_spec_rev;
+    // Frames in the order PE queued them, held until a send point
+    // (docs/protocol.md §5).
     UcsiPpmPhyPdMsg prl_tx_queue[UCSI_PPM_PRL_TX_QUEUE_LEN];
     uint8_t prl_tx_queue_head;
     uint8_t prl_tx_queue_count;
+    // The frame last handed to the chip, MessageID stamped, until its
+    // verdict (I_TXSENT, I_RETRYFAIL, I_COLLISION), a frame from the partner,
+    // or the verdict is overdue. A collision turns it into the retry below.
     bool prl_tx_inflight_valid;
     UcsiPpmPhyPdMsg prl_tx_inflight_msg;
     uint32_t prl_tx_inflight_at_ms;
+    // A software GoodCRC was written at this time. The chip never reports it
+    // sent, so the next frame waits a fixed while, and a collision in that
+    // window is the GoodCRC's.
     bool prl_tx_goodcrc_recent;
     uint32_t prl_tx_goodcrc_at_ms;
+    // A frame that collided, to go out again with the same MessageID; the
+    // counter is consecutive collisions of this frame (docs/protocol.md §6).
     bool prl_tx_retry_pending;
     UcsiPpmPhyPdMsg prl_tx_retry_msg;
     uint8_t prl_tx_collisions;
@@ -386,57 +324,51 @@ struct UcsiPpm {
     // chip holds, which came before anything PE would send in answer, are
     // delivered.
     bool prl_tx_give_up_pending;
-    // The chip refused the FIFO write of the next frame due out, the queue's
-    // head or prl_tx_retry_msg (NACK on the bus — it does that for a while after the
-    // power-role flip). The frame stays where it is and the write is tried
-    // again; prl_tx_refused_at_ms bounds the whole wait, prl_tx_write_at_ms
+    // The chip NACKed the FIFO write of the next frame due out, the queue's
+    // head or prl_tx_retry_msg (docs/protocol.md §5). The frame stays where it
+    // is; prl_tx_refused_at_ms bounds the whole wait, prl_tx_write_at_ms
     // paces the attempts.
     bool prl_tx_refused;
     uint32_t prl_tx_refused_at_ms;
     uint32_t prl_tx_write_at_ms;
+    // For the tests.
     uint32_t prl_messages_delivered;
 
-    // L3 PE (Policy Engine) — ucsi_ppm_pe.c.
-    //   pe_state                 — current PE state (UcsiPpmPeState).
-    //   pe_timer_start_ms        — start of the currently-armed PE timer.
-    //   pe_received_pdos[]       — most recent Source_Capabilities payload.
-    //   pe_received_pdo_count    — number of PDOs in pe_received_pdos.
-    //   pe_requested_pdo_index   — 1-based PDO position we last Request-ed.
-    //   pe_negotiated_voltage_mv — committed contract voltage after PS_RDY.
-    //   pe_negotiated_current_ma — committed contract current after PS_RDY.
     int pe_state;
     uint32_t pe_timer_start_ms;
+    // The partner's last Source_Capabilities.
     uint32_t pe_received_pdos[UCSI_PPM_MAX_PDOS];
     uint8_t pe_received_pdo_count;
-    // The partner's capabilities asked for after a contract (docs/policy-
-    // engine.md §5): its Sink_Capabilities in either role, its
-    // Source_Capabilities as a source when its sink PDO says Dual-Role Power;
-    // as a sink pe_received_pdos holds those. _known: asked once, the list
-    // is what came, empty for a refusal or silence. Cleared at attach and
-    // after a Hard Reset; the source list again after a PR_Swap to source.
+    // The partner's capabilities asked for after a contract
+    // (docs/policy-engine.md §5): its Sink_Capabilities in either role, its
+    // Source_Capabilities as a source; as a sink pe_received_pdos holds
+    // those. _known: asked once, the list is what came, empty for a refusal
+    // or silence.
     uint32_t pe_partner_snk_pdos[UCSI_PPM_MAX_PDOS];
     uint8_t pe_partner_snk_pdo_count;
     bool pe_partner_snk_known;
     uint32_t pe_partner_src_pdos[UCSI_PPM_MAX_PDOS];
     uint8_t pe_partner_src_pdo_count;
     bool pe_partner_src_known;
+    // 1-based.
     uint8_t pe_requested_pdo_index;
+    // As a sink set at PS_RDY, current from our RDO; as a source set at the
+    // Accept, current from the PDO.
     uint16_t pe_negotiated_voltage_mv;
     uint16_t pe_negotiated_current_ma;
-    // The Request behind the contract in place, as it was when PS_RDY sealed
-    // it: pe_requested_pdo_index / pe_current_rdo describe the Request on the
-    // wire and move ahead of the contract while a renegotiation is out; when
-    // the Source Rejects or Waits, these restore them to the standing terms.
+    // The Request behind the contract in place, as PS_RDY sealed it.
+    // pe_requested_pdo_index and pe_current_rdo run ahead of it while a
+    // renegotiation is out, and are restored from it when the Source Rejects
+    // or Waits. GET_CONNECTOR_STATUS reports pe_contract_rdo.
     uint8_t pe_contract_pdo_index;
     uint32_t pe_contract_rdo;
-    // A Wait answered our Request (PD R3.2 §8.3.3.3.4): the same RDO goes out
-    // again once tSinkRequest has passed, measured by pe_timer_start_ms while
-    // the PE sits in SnkReady.
+    // A Wait answered our Request: the same RDO goes out again once
+    // tSinkRequest has passed (PD R3.2 §7.31.4.1), measured by
+    // pe_timer_start_ms while the PE sits in SnkReady.
     bool pe_snk_request_retry_pending;
     uint32_t pe_snk_request_retry_rdo;
-    // Source-side: counts retransmissions of Source_Capabilities while waiting
-    // for partner's Request. Bounded by nCapsCount (PD R3.0 §7.10.4) — exceeding
-    // it means partner is Type-C only / non-PD-capable.
+    // Source_Capabilities sent while waiting for a Request, bounded by
+    // nCapsCount (PD R3.2 §7.32.6).
     uint8_t pe_caps_counter;
     // The advertisement in SrcSendCapabilities got its GoodCRC: the partner
     // has a PD engine, SenderResponse runs instead of SourceCapability.
@@ -451,34 +383,24 @@ struct UcsiPpm {
     bool pe_src_recover_drained;
     // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none. Every
     // Source_Capabilities we send and every Request we judge goes through
-    // pe_src_advertised_caps, which applies them. Cleared with the rest of
-    // the PE state on detach and reset, kept across a Hard Reset.
+    // pe_src_advertised_caps, which applies them. Cleared on detach, reset
+    // and SET_PDOS, kept across a Hard Reset.
     uint32_t pe_src_max_power_mw;
     uint16_t pe_src_max_current_ma;
-    // Current PD RDO held by the explicit contract — sink side stores the
-    // RDO we sent; source side stores partner's RDO. Surfaced through
-    // GET_CONNECTOR_STATUS (docs/ucsi-commands.md §7 bits 32..63).
+    // The RDO of the Request last made: ours as a sink, the partner's as a
+    // source.
     uint32_t pe_current_rdo;
-    // Bounded retry count for self-initiated Hard Resets. PD R3.0 caps it at
-    // nHardResetCount = 2 (Table 7.12). Reset on entry to *Ready.
+    // Our Hard Resets, bounded by nHardResetCount (PD R3.2 §7.32.5). A
+    // contract resets it.
     uint8_t pe_hard_reset_counter;
-    // Set once a sink has spent its whole Hard Reset budget waiting for
-    // Source_Capabilities that never came: the partner is Type-C only, so we
-    // stop asking and live on the Rp advertisement (PD R3.0 §8.3.3.4.1).
-    // Cleared by any PD message from the partner, and on attach / reset.
+    // The partner does not speak PD: a sink spent its Hard Reset budget
+    // waiting for Source_Capabilities, or a source's advertisements drew no
+    // Request (docs/policy-engine.md §2, §3). Cleared by any PD message from
+    // the partner, and on attach and reset.
     bool pe_typec_only;
-    // Current data role. Initialised from tc_role_is_src at attach (sink=UFP,
-    // source=DFP) and updated independently by DR_Swap (PD R3.0 §6.3.10).
-    // Drives the Data Role bit in outgoing PD headers and Partner Type
-    // reported via GET_CONNECTOR_STATUS.
+    // DFP as a source, UFP as a sink at attach and after a Hard Reset;
+    // DR_Swap flips it.
     bool pe_data_role_is_dfp;
-    // A Sink-initiated AMS the Source has not licensed yet: PD 3.0 collision
-    // avoidance (R3.2 §7.2) forbids opening one while Rp reads SinkTxNG, so the
-    // request is parked here instead of being sent and left to time out. The PE
-    // tick replays it once Rp returns to SinkTxOk, and gives up after
-    // UCSI_PPM_PE_SINK_TX_WAIT_MS measured from _at_ms. Values are the
-    // arguments of whichever ucsi_ppm_pe_request_* call was deferred; the kind
-    // is a PeDeferredAms enum, private to ucsi_ppm_pe.c.
     // An explicit contract is in force (docs/ucsi-commands.md, Terms): from
     // the PS_RDY that made it until a detach, a Hard Reset or a PR_Swap ends
     // it. An AMS inside it does not.
@@ -487,6 +409,10 @@ struct UcsiPpm {
     // command completed, so a refusal, or a reset that ends the AMS, is
     // reported as an Error change (docs/ucsi-commands.md §4).
     bool pe_ams_opm;
+    // An AMS of ours parked until it may start (docs/policy-engine.md §6):
+    // a PeDeferredAms, private to ucsi_ppm_pe.c, and the arguments of the
+    // ucsi_ppm_pe_request_* call. A source's tSinkTx and a sink's
+    // UCSI_PPM_PE_SINK_TX_WAIT_MS run from _at_ms, held at now until Ready.
     uint8_t pe_deferred_ams;
     uint16_t pe_deferred_ams_current_ma;
     bool pe_deferred_ams_to_dfp;
@@ -517,10 +443,8 @@ struct UcsiPpm {
     uint32_t pe_chunk_at_ms;
     uint8_t pe_chunk_type;
 
-    // Accumulated Connector Status Change bitmap (UCSI 3.0 Table
-    // 6-44). PE / TC layers OR new bits in via ucsi_ppm_notify_connector_change;
-    // GET_CONNECTOR_STATUS reads + clears it. Not gated by notification mask
-    // — the mask only filters the OPM-facing alert (docs/ucsi-commands.md §4).
+    // Connector Status Change bitmap, accumulated whatever the notification
+    // mask; GET_CONNECTOR_STATUS reads and clears it (docs/ucsi-commands.md §4).
     uint16_t connector_status_change;
 };
 
@@ -539,18 +463,12 @@ struct UcsiPpm {
 #define UCSI_PPM_CSC_CONNECT_CHANGE          (1u << 14)
 #define UCSI_PPM_CSC_ERROR                   (1u << 15)
 
-// L3 → L2 event hook. PE/TC call this when they cross a state boundary OPM
-// might care about. Accumulates `change_bits` in the change bitmap, stamps
-// CCI.Connector Change Indicator (=our port number), and raises the alert
-// callback IF any of the raised CSC bits intersect notification_mask
-// (docs/ucsi-commands.md §4 — mask gates alert only; bitmap/CCI persist). Safe
-// to call multiple times in a single tick — bits OR together and the alert
-// fires once per call when gated through.
+// ORs change_bits into connector_status_change. Only when they meet
+// notification_mask does it stamp the CCI Connector Change Indicator and
+// raise the alert, once per call (docs/ucsi-commands.md §4).
 void ucsi_ppm_notify_connector_change(UcsiPpm* ppm, uint16_t change_bits);
 
-// Route a message to the host through config.log. No-op when the integrator
-// did not provide a log callback, so log sites are free to be verbose.
-// Defined in ucsi_ppm.c.
+// No-op without config.log.
 void ucsi_ppm_log(
     const UcsiPpm* ppm,
     UcsiPpmLogLevel level,
@@ -564,22 +482,17 @@ void ucsi_ppm_log(
 #define UCSI_LOG_I(ppm, ...) ucsi_ppm_log((ppm), UcsiPpmLogLevelInfo, TAG, __VA_ARGS__)
 #define UCSI_LOG_D(ppm, ...) ucsi_ppm_log((ppm), UcsiPpmLogLevelDebug, TAG, __VA_ARGS__)
 
-// pending_flags bits.
 #define UCSI_PPM_PENDING_PHY_IRQ           (1u << 0)
 #define UCSI_PPM_PENDING_POWER_SUPPLY_RDY  (1u << 1)
 
-// L2 entry point: invoked by L1 (register_write) when a non-zero CONTROL[0]
-// is detected. Reads the opcode + payload from the regfile, dispatches to
-// the handler, updates CCI / MESSAGE_IN, transitions cmd_state, and calls
-// the alert callback if CCI ends up non-zero. Defined in ucsi_ppm_cmd.c.
+// Runs the command whose opcode is in CONTROL[0] (docs/ucsi-commands.md §2).
 void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm);
 
-// Reset L2 command state to defaults (cmd_state = Idle, notification_mask = 0).
-// Called from ucsi_ppm_init / ucsi_ppm_reset. Defined in ucsi_ppm_cmd.c.
+// The command layer's PPM_RESET defaults (docs/ucsi-commands.md §7 PPM_RESET).
 void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm);
 
-// Detach: a sink path the OPM switched off goes back on, so the next
-// partner is taken as the product expects. No-op when it was never off.
+// Puts a sink path the OPM switched off back on, through the product hook;
+// no-op when it is on.
 void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm);
 
 #ifdef __cplusplus

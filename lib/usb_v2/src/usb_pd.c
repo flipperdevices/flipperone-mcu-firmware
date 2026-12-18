@@ -16,11 +16,11 @@
 #define USB_PD_DEFAULT_STACK_SIZE   2048u
 #define USB_PD_LOG_LINE_MAX         160u
 
-// IRQ wake-up latency and tick duration worth a log line.
+// Interrupt latency and tick length worth a warning.
 #define USB_PD_IRQ_LATE_US  1000u
 #define USB_PD_TICK_LONG_US 8000u
 
-// Lines the core logs during a tick, held until the tick is over.
+// Lines logged during a tick, held until it is over (docs/integration.md §4).
 #define USB_PD_LOG_RING 32u
 
 typedef struct {
@@ -29,79 +29,61 @@ typedef struct {
     char text[USB_PD_LOG_LINE_MAX];
 } UsbPdLogLine;
 
-// Custom event bits delivered to the worker event loop.
 typedef enum {
     UsbPdLoopEventPhyIrq = (1u << 0),
     UsbPdLoopEventPowerReady = (1u << 1),
     UsbPdLoopEventUcsiControl = (1u << 2),
     UsbPdLoopEventReset = (1u << 3),
     UsbPdLoopEventStop = (1u << 4),
-    UsbPdLoopEventTick = (1u << 5), // the core asked for a tick right away
+    UsbPdLoopEventTick = (1u << 5), // the core reported a deadline of 0
 } UsbPdLoopEvent;
 
-// Init handshake bits on init_flag.
 #define USB_PD_INIT_FLAG_DONE (1u << 0)
 
 struct UsbPd {
-    UsbPdConfig config; // Copy with defaults resolved.
+    UsbPdConfig config; // with the defaults resolved
 
     FuriThread* thread;
     FuriEventFlag* init_flag;
     bool init_ok;
 
-    // Owned by the worker thread; other threads may only pass it to
-    // furi_event_loop_set_custom_event (ISR/cross-thread safe).
+    // Worker-owned; other contexts only post custom events to it.
     FuriEventLoop* event_loop;
-    // One-shot timer armed to the next state-machine deadline reported by
-    // ucsi_ppm_next_timeout_ms; re-armed in the worker epilogue.
     FuriEventLoopTimer* sm_timer;
     FuriEventLoopTimer* phy_poll_timer;
 
     UcsiPpm* ppm;
 
-    // OPM-facing image of the register file, laid out 1:1 with the UCSI
-    // spec. Which side writes a byte follows field ownership, and the two
-    // sets never overlap:
-    //  - PPM-owned (VERSION, RESERVED1, CCI, MESSAGE_IN) — refreshed from
-    //    the core by the worker epilogue;
-    //  - OPM-owned (CONTROL, MESSAGE_OUT) — written by usb_pd_ucsi_write
-    //    from any context, handed to the core on the doorbell.
-    // So one buffer serves both directions and a read is a single memcpy.
-    // Note the core zeroes MESSAGE_OUT on PPM_RESET and that is not
-    // reflected here — harmless, the OPM owns that field and rewrites it
-    // before every command.
+    // PPM-owned fields come from the core in the epilogue, OPM-owned ones
+    // from usb_pd_ucsi_write; the sets do not overlap (docs/integration.md
+    // §5). A core reset leaves CONTROL and MESSAGE_OUT here as the OPM wrote
+    // them: it rewrites both before every command.
     uint8_t ucsi_regfile[USB_PD_UCSI_REGFILE_SIZE];
-    // Worker-only bounce buffer: MESSAGE_OUT is snapshotted here under a
-    // critical section, then pushed into the core outside of it.
+    // MESSAGE_OUT copied under the image lock, pushed to the core outside it.
     uint8_t ucsi_staging[USB_PD_UCSI_SIZE_MESSAGE_OUT];
 
-    // Set by the PPM alert callback, consumed in the worker epilogue.
     bool alert_pending;
 
-    // When INT_N fell while the worker was asleep in its loop, so the worker
-    // can tell how long waking up took. Edges that land mid-tick are served
-    // by the tick's own pin check and are not timed.
+    // When INT_N fell while the worker slept, to time the wake-up. Edges that
+    // land mid-tick are caught by the tick's pin check and not timed.
     volatile bool in_tick;
     volatile bool irq_pending;
     volatile uint32_t irq_at_us;
 
-    // Where a tick's time goes, reset at its start: waiting for the I2C bus
-    // and on it. Worker thread only.
+    // A tick's I2C time, for the long-tick warning. Worker only.
     uint32_t tick_i2c_wait_us;
     uint32_t tick_i2c_busy_us;
     uint32_t tick_i2c_txns;
 
-    // What the worker logged, written out once the tick is over: a log line
-    // costs the better part of a millisecond in the sinks, and the GoodCRC
-    // the chip leaves to us has 1.1 ms in total. Worker thread only; the
-    // thread id is how usb_pd_log tells the worker from everyone else.
+    // Held until the tick is over (docs/integration.md §4). Worker only; the
+    // thread id is how usb_pd_log tells the worker from the rest.
     FuriThreadId worker_id;
     UsbPdLogLine log_ring[USB_PD_LOG_RING];
     uint8_t log_head;
     uint8_t log_count;
     uint32_t log_dropped;
 
-    // Snapshots guarded by critical sections for cross-thread getters.
+    // Written under FURI_CRITICAL for the getters.
     UcsiPpmConnectorState state_snapshot;
     UcsiPpmContractInfo contract_snapshot;
 
@@ -111,8 +93,6 @@ struct UsbPd {
 static void usb_pd_worker_ucsi_control(UsbPd* instance);
 static void usb_pd_log_pushf(UsbPd* instance, FuriLogLevel level, const char* fmt, ...) __attribute__((__format__(__printf__, 3, 4)));
 
-// The image's critical section: the integrator's lock when it gave one (its
-// reader may sit above FURI_CRITICAL), FURI_CRITICAL otherwise.
 typedef struct {
     uint32_t user;
     __FuriCriticalInfo furi;
@@ -136,11 +116,9 @@ static inline void usb_pd_ucsi_unlock(UsbPd* instance, UsbPdUcsiLockState state)
     }
 }
 
-// FUSB302 INT_N falling edge, real ISR context. The chip holds the line low
-// until its interrupt registers read back clear, so an event raised while the
-// worker is mid-pump yields no second edge and this never fires again. The
-// worker closes that gap by re-reading the pin (gpio_read_fusb302_int) rather
-// than trusting one edge to mean one event.
+// The chip holds INT_N low until its interrupt registers read back clear, so
+// an event raised mid-pump gives no second edge: the core re-reads the pin
+// (gpio_read_fusb302_int) instead of taking one edge for one event.
 static void __isr __not_in_flash_func(usb_pd_fusb302_isr)(void* context) {
     UsbPd* instance = context;
     if(!instance->in_tick && !instance->irq_pending) {
@@ -155,8 +133,7 @@ static uint32_t usb_pd_hal_time_ms(void* context) {
     return furi_get_tick();
 }
 
-// Age of the edge this pass is serving; 0 once a pass was already running
-// when it came, which the pin check inside the pass handles.
+// 0 for an edge that came mid-tick, which the pin check inside it serves.
 static uint32_t usb_pd_hal_irq_age_us(void* context) {
     UsbPd* instance = context;
     return instance->irq_pending ? time_us_32() - instance->irq_at_us : 0u;
@@ -240,7 +217,7 @@ static UcsiPpmStatus usb_pd_hal_power_supply_set(void* context, uint16_t voltage
         return UcsiPpmStatusHalError;
     }
     if(!instance->config.power_supply_ready_async) {
-        // Rail settles synchronously — let the PE emit PS_RDY right away.
+        // The rail settled within the call.
         ucsi_ppm_notify_power_supply_ready(instance->ppm);
     }
     return UcsiPpmStatusOk;
@@ -316,7 +293,7 @@ void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char
     if(instance && furi_thread_get_current_id() == instance->worker_id) {
         usb_pd_log_push(instance, level, tag, fmt, args);
     } else {
-        // furi_log has no vprintf entry: format here, hand the line over whole.
+        // furi_log has no va_list entry.
         char text[USB_PD_LOG_LINE_MAX];
         vsnprintf(text, sizeof(text), fmt, args);
         furi_log_print_format(level, tag, "%s", text);
@@ -324,8 +301,8 @@ void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char
     va_end(args);
 }
 
-// Writes out what the tick logged. Stops as soon as INT_N is low again: the
-// chip comes first, the rest of the lines wait for the next tick.
+// Stops as soon as INT_N is low again: the chip comes first, the rest waits
+// for the next tick.
 static void usb_pd_log_flush(UsbPd* instance) {
     while(instance->log_count > 0u) {
         if(instance->config.irq_gpio && !furi_hal_gpio_read(instance->config.irq_gpio)) {
@@ -354,17 +331,13 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->i2c_write = usb_pd_hal_i2c_write;
     out->i2c_write_read = usb_pd_hal_i2c_write_read;
     out->gpio_write_vbus_source = usb_pd_hal_vbus_source;
-    // Optional on both sides: the core skips the discharge when it is NULL.
     out->gpio_write_vbus_discharge = instance->config.vbus_discharge_set ? usb_pd_hal_vbus_discharge : NULL;
     out->power_supply_set = usb_pd_hal_power_supply_set;
     out->has_alt_power = usb_pd_hal_has_alt_power;
     out->sink_current_limit = usb_pd_hal_sink_current_limit;
-    // Optional on both sides: without it the core takes any well-formed list.
     out->pdos_accept = cfg->pdos_accept ? usb_pd_hal_pdos_accept : NULL;
     out->sink_path_set = cfg->sink_path_set ? usb_pd_hal_sink_path_set : NULL;
-    // Lets the core keep pumping while INT_N is still held low. Without it a
-    // flag raised mid-pump would wait for the fallback poll, because a level
-    // that never releases produces no second edge for our ISR.
+    // Without it an event raised mid-pump waits for the poll (see the ISR).
     if(cfg->irq_gpio) out->gpio_read_fusb302_int = usb_pd_hal_read_irq_pin;
     out->log = usb_pd_hal_log;
     out->fusb302_i2c_addr = cfg->fusb302_i2c_addr;
@@ -404,12 +377,9 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->connector_usb3_capable = cfg->connector_usb3_capable;
 }
 
-// Runs after every piece of PPM activity (tick, IRQ pump, UCSI write):
-// refreshes the OPM-facing register file image, delivers the pending UCSI
-// alert, publishes state/contract changes and re-arms the deadline timer.
+// After every tick (docs/integration.md §3).
 static void usb_pd_worker_epilogue(UsbPd* instance) {
-    // Refresh the PPM-owned fields only — CONTROL and MESSAGE_OUT belong to
-    // the OPM and would be clobbered mid-write otherwise.
+    // PPM-owned fields only: CONTROL and MESSAGE_OUT may be mid-write.
     UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
     ucsi_ppm_register_read(instance->ppm, 0, USB_PD_UCSI_OFFSET_CONTROL, instance->ucsi_regfile);
     ucsi_ppm_register_read(
@@ -419,8 +389,7 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
         &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_MESSAGE_IN]);
     usb_pd_ucsi_unlock(instance, lock);
 
-    // Alert strictly after the image refresh, so the OPM glue can serve a
-    // coherent CCI read from within the callback.
+    // After the refresh, so the callback can serve a CCI read.
     if(instance->alert_pending) {
         instance->alert_pending = false;
         if(instance->config.ucsi_alert) {
@@ -461,16 +430,12 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
         furi_pubsub_publish(instance->pubsub, (void*)&event);
     }
 
-    // Sleep exactly until the core's next deadline. Any activity above may
-    // have armed, re-armed or cancelled a state-machine timer, so this is
-    // recomputed on every pass.
     const uint32_t next_ms = ucsi_ppm_next_timeout_ms(instance->ppm);
     if(next_ms == UCSI_PPM_NO_TIMEOUT) {
         furi_event_loop_timer_stop(instance->sm_timer);
     } else if(next_ms == 0u) {
-        // Work is already due (the core left INT_N for the next pass, or a
-        // notify flag is unconsumed): a tick on the next loop iteration, not
-        // a timer that rounds up to the tick after this one.
+        // Work is already due: an event runs it on the next loop iteration,
+        // a zero timer would fire only after it.
         furi_event_loop_timer_stop(instance->sm_timer);
         furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventTick);
     } else {
@@ -478,7 +443,6 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
     }
 }
 
-// One pass of the core, timed, then the epilogue and the lines it logged.
 static void usb_pd_worker_run_tick(UsbPd* instance) {
     instance->in_tick = true;
     const uint32_t tick_start_us = time_us_32();
@@ -512,8 +476,7 @@ static void usb_pd_worker_sm_timer_callback(void* context) {
 
 static void usb_pd_worker_phy_poll_callback(void* context) {
     UsbPd* instance = context;
-    // Lost-IRQ safety net: force an interrupt register pump. The PHY layer
-    // only emits events on real changes, so a quiet chip stays quiet.
+    // Pump as if INT_N had fired; a quiet chip yields no events.
     ucsi_ppm_notify_fusb302_irq(instance->ppm);
     usb_pd_worker_run_tick(instance);
 }
@@ -527,9 +490,8 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     }
 
     if(events & UsbPdLoopEventPhyIrq) {
-        // The partner's tReceive is 1.1 ms; anything we lose before the
-        // first register read comes straight out of it. Logged after the
-        // fact so the line itself costs the GoodCRC nothing.
+        // The wake-up comes out of the partner's tReceive, 1.1 ms at most,
+        // for the GoodCRC the core sends (docs/protocol.md §4).
         if(instance->irq_pending) {
             const uint32_t late_us = time_us_32() - instance->irq_at_us;
             if(late_us > USB_PD_IRQ_LATE_US) {
@@ -553,10 +515,8 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     usb_pd_worker_run_tick(instance);
 }
 
-// UCSI doorbell: the OPM has finished writing CONTROL. Push the staged image
-// into the core — MESSAGE_OUT first so command parameters are in place when
-// the CONTROL write triggers dispatch. The copy is taken under the image
-// lock, the one the writer holds (docs/integration.md §5).
+// The doorbell (docs/integration.md §5): MESSAGE_OUT first, so the
+// parameters are in place when the CONTROL write dispatches the command.
 static void usb_pd_worker_ucsi_control(UsbPd* instance) {
     uint8_t control[USB_PD_UCSI_SIZE_CONTROL];
 
@@ -608,9 +568,9 @@ static int32_t usb_pd_worker(void* context) {
         furi_event_loop_timer_start(instance->phy_poll_timer, instance->config.phy_poll_period_ms);
     }
 
-    // Populate the register file image and snapshots and arm the first deadline before
-    // anyone can observe us. What the bring-up put in the ring (a bus failure,
-    // say) is written out here, the first tick being up to a poll period away.
+    // Fill the image and snapshots and arm the first deadline before anyone
+    // can see us. The bring-up's log lines go out now, the first tick may be
+    // a poll period away.
     usb_pd_worker_epilogue(instance);
     usb_pd_log_flush(instance);
 
@@ -626,9 +586,7 @@ static int32_t usb_pd_worker(void* context) {
 
     furi_event_loop_run(instance->event_loop);
 
-    // Teardown. Drop the interrupt first so nothing can post to the event
-    // loop from here on (a last-moment event on the stopped loop would be
-    // harmless anyway, but the loop is freed below).
+    // The interrupt goes first: the loop it posts to is freed below.
     if(instance->config.irq_gpio) {
         furi_hal_gpio_remove_int_callback(instance->config.irq_gpio);
     }
@@ -655,7 +613,6 @@ void usb_pd_config_init_default(UsbPdConfig* config) {
     memset(config, 0, sizeof(*config));
 
     config->fusb302_i2c_addr = USB_PD_DEFAULT_FUSB302_ADDR;
-    // irq_gpio is board wiring — the caller has to supply it.
     config->phy_poll_period_ms = USB_PD_DEFAULT_PHY_POLL_MS;
     config->thread_stack_size = USB_PD_DEFAULT_STACK_SIZE;
 
@@ -693,9 +650,8 @@ UsbPd* usb_pd_alloc(const UsbPdConfig* config) {
     instance->init_flag = furi_event_flag_alloc();
 
     instance->thread = furi_thread_alloc_ex("UsbPd", instance->config.thread_stack_size, usb_pd_worker, instance);
-    // PD runs on millisecond deadlines (tReceive 1.1 ms for the GoodCRC the
-    // chip leaves to us); at Normal the worker waits out the time slices of
-    // whichever services are busy.
+    // PD runs on millisecond deadlines (tReceive 1.1 ms for our GoodCRC); at
+    // Normal the worker waits out the time slices of busy services.
     furi_thread_set_priority(instance->thread, FuriThreadPriorityHigh);
     furi_thread_start(instance->thread);
 
@@ -761,10 +717,7 @@ const volatile uint8_t* usb_pd_ucsi_image(const UsbPd* instance) {
     return instance->ucsi_regfile;
 }
 
-// UCSI makes only CONTROL and MESSAGE_OUT writable by the OPM; VERSION, CCI
-// and MESSAGE_IN belong to the PPM. A write must fall entirely inside one of
-// the two writable fields — they are not adjacent, so nothing legal spans
-// them.
+// CONTROL and MESSAGE_OUT are not adjacent, so a legal write is inside one.
 static bool usb_pd_ucsi_is_opm_writable(uint32_t offset, uint32_t length) {
     const uint32_t end = offset + length;
     if(offset >= USB_PD_UCSI_OFFSET_CONTROL && end <= USB_PD_UCSI_OFFSET_CONTROL + USB_PD_UCSI_SIZE_CONTROL) {
@@ -786,9 +739,8 @@ bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const 
     memcpy(&instance->ucsi_regfile[offset], data, length);
     usb_pd_ucsi_unlock(instance, lock);
 
-    // UCSI doorbell: dispatch is gated on the LAST byte of CONTROL, so
-    // byte-at-a-time hosts don't trigger a half-written command when the
-    // opcode byte (CONTROL[0]) lands first.
+    // Doorbell on the last byte of CONTROL: a host writing byte by byte puts
+    // the opcode, CONTROL[0], first.
     const uint32_t control_end = USB_PD_UCSI_OFFSET_CONTROL + USB_PD_UCSI_SIZE_CONTROL;
     if(offset < control_end && (uint32_t)offset + length >= control_end) {
         furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventUcsiControl);

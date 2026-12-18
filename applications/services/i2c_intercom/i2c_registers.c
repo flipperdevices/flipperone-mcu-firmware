@@ -109,11 +109,9 @@ typedef struct {
     uint16_t read_latch_address;
     uint8_t read_latch_value;
     bool read_latch_valid;
-    // I2C ISR only: the region the read transaction under way is in, copied
-    // at its first byte and served until the transaction ends (see
-    // i2c_register_read_start), NULL between transactions. The buffer is
-    // sized at registration to the longest readable region, in RAM for the
-    // ISR, for the life of the firmware.
+    // I2C ISR only: the region of the read transaction under way, copied at
+    // its first byte (i2c_register_read_start), NULL between transactions.
+    // The buffer is sized at registration to the longest readable region.
     const I2CRegion* read_snapshot_region;
     uint8_t* read_snapshot;
     uint16_t read_snapshot_size;
@@ -247,9 +245,8 @@ void i2c_register_add_region(uint16_t base, uint16_t length, const volatile uint
     furi_check(i2c.region_count < I2C_REGISTERS_MAX_REGIONS);
     // The I2C ISR reads it while flash may be busy: it must not be in flash
     furi_check(!read_buffer || ((uintptr_t)read_buffer >= SRAM_BASE && (uintptr_t)read_buffer + length <= SRAM_END));
-    // ...and copies it into the read snapshot, which grows to the longest
-    // readable region. The slave is not started, so nothing reads the old
-    // buffer while it is replaced.
+    // The slave is not started yet, so nothing reads the old snapshot buffer
+    // while it is replaced.
     if(read_buffer && length > i2c.read_snapshot_size) {
         uint8_t* snapshot = malloc(length);
         free(i2c.read_snapshot);
@@ -315,13 +312,10 @@ I2C_ISR_FUNC(bool, i2c_register_read_start)(uint16_t address, uint8_t* value) {
     if(region) {
         if(!region->read_buffer) return false;
         if(i2c.read_snapshot_region != region) {
-            // The first byte of the transaction in this region: the region
-            // is copied from here to its end, the only part the address can
-            // still reach, and the transaction reads the copy. The owner
-            // refreshes the buffer with this ISR masked, so the copy is of
-            // one image; the bytes served after it are of that same image
-            // whatever the owner does meanwhile. Byte by byte through the
-            // volatile pointer: memcpy lives in flash, which may be busy.
+            // First byte of the transaction here: copy to the region's end,
+            // all the address can still reach, so the whole transaction
+            // reads one image. Byte by byte: memcpy lives in flash, which may
+            // be busy.
             const uint16_t from = address - region->base;
             for(uint16_t i = from; i < region->length; ++i) {
                 i2c.read_snapshot[i] = region->read_buffer[i];

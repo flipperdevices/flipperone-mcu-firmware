@@ -7,34 +7,34 @@
 
 #define TAG "UcsiCmd"
 
-// MESSAGE_IN response sizes per command (docs/ucsi-commands.md §7).
+// MESSAGE_IN response sizes per command (UCSI 3.0 data tables of §6.5).
 #define DATA_LEN_GET_CAPABILITY           16u
 #define DATA_LEN_GET_CONNECTOR_CAPABILITY 4u
 #define DATA_LEN_GET_CONNECTOR_STATUS     19u
 #define DATA_LEN_GET_CABLE_PROPERTY       5u
 #define DATA_LEN_GET_ERROR_STATUS         16u
 
-// docs/policy-engine.md §9: a single PDO is 32 bits = 4 bytes; SPR allows up to 7 PDOs.
+// A Data Message carries at most seven Data Objects (PD R3.2 §6.4).
 #define PDO_BYTES         4u
 #define SPR_MAX_PDO_COUNT 7u
 
-// GET_ERROR_STATUS layout (docs/ucsi-commands.md §7).
-#define ERROR_STATUS_OFFSET_INFO           0u // 2 bytes
+// GET_ERROR_STATUS Data (UCSI 3.0 Table 6-48).
+#define ERROR_STATUS_OFFSET_INFO           0u
 #define ERROR_STATUS_OFFSET_VENDOR         2u
 #define ERROR_STATUS_VENDOR_RESERVED_BYTES 14u
 
-// GET_CAPABILITY response field offsets (docs/ucsi-commands.md §7).
-#define GET_CAP_OFF_BM_ATTRIBUTES   0u // 4 bytes
-#define GET_CAP_OFF_NUM_CONNECTORS  4u // 7 bits + 1 reserved
-#define GET_CAP_OFF_BM_OPTIONAL     5u // 3 bytes (24 bits)
-#define GET_CAP_OFF_NUM_ALT_MODES   8u // 1 byte
-#define GET_CAP_OFF_RESERVED        9u // 1 byte
-#define GET_CAP_OFF_BCD_BC          10u // 2 bytes
-#define GET_CAP_OFF_BCD_PD          12u // 2 bytes
-#define GET_CAP_OFF_BCD_TYPEC       14u // 2 bytes
-#define GET_CAP_NUM_CONNECTORS_MASK 0x7Fu // 7-bit field
+// GET_CAPABILITY Data byte offsets (UCSI 3.0 Table 6-13).
+#define GET_CAP_OFF_BM_ATTRIBUTES   0u
+#define GET_CAP_OFF_NUM_CONNECTORS  4u
+#define GET_CAP_OFF_BM_OPTIONAL     5u
+#define GET_CAP_OFF_NUM_ALT_MODES   8u
+#define GET_CAP_OFF_RESERVED        9u
+#define GET_CAP_OFF_BCD_BC          10u
+#define GET_CAP_OFF_BCD_PD          12u
+#define GET_CAP_OFF_BCD_TYPEC       14u
+#define GET_CAP_NUM_CONNECTORS_MASK 0x7Fu
 
-// GET_CONNECTOR_CAPABILITY response bit positions (docs/ucsi-commands.md §7).
+// GET_CONNECTOR_CAPABILITY Data (UCSI 3.0 Table 6-17).
 #define CONN_CAP_OP_MODE_RP_ONLY (1u << 0)
 #define CONN_CAP_OP_MODE_RD_ONLY (1u << 1)
 #define CONN_CAP_OP_MODE_DRP     (1u << 2)
@@ -48,33 +48,30 @@
 #define CONN_CAP_SWAP_TO_SRC     (1u << 12)
 #define CONN_CAP_SWAP_TO_SNK     (1u << 13)
 
-// SET_CCOM CC Operation Mode bits (docs/ucsi-commands.md §7).
+// SET_CCOM CC Operation Mode bits (UCSI 3.0 Table 6-18).
 #define SET_CCOM_RP_ONLY  (1u << 0)
 #define SET_CCOM_RD_ONLY  (1u << 1)
 #define SET_CCOM_DRP      (1u << 2)
 #define SET_CCOM_DISABLED (1u << 3)
 
-// SET_UOR / SET_PDR role bits (docs/ucsi-commands.md §7) — same layout,
-// reused. Bits 0/1 are "initiate swap" and are mutually exclusive in SET_UOR.
-#define ROLE_INITIATE_PRIMARY   (1u << 0) // swap to DFP (SET_UOR) / Source (SET_PDR)
-#define ROLE_INITIATE_SECONDARY (1u << 1) // swap to UFP / Sink
+// SET_UOR and SET_PDR share one role field layout (UCSI 3.0 Tables 6-20, 6-22).
+#define ROLE_INITIATE_PRIMARY   (1u << 0) // DFP for SET_UOR, Source for SET_PDR
+#define ROLE_INITIATE_SECONDARY (1u << 1) // UFP / Sink
 #define ROLE_ACCEPT_SWAPS       (1u << 2)
 #define ROLE_INITIATE_MASK      (ROLE_INITIATE_PRIMARY | ROLE_INITIATE_SECONDARY)
 
-// CONTROL parameter bit offsets within the 64-bit CONTROL register
-// (docs/ucsi-commands.md §7).
+// Command parameters: bit offsets within the 64-bit CONTROL register.
 #define BIT_SET_CCOM_CC_MODE   23u
 #define WIDTH_SET_CCOM_CC_MODE 4u
 
-// Connector Number, shared by every connector-scoped command; each checks
-// it, and SET_PDOS alone also accepts 0 (docs/ucsi-commands.md §2).
+// SET_PDOS alone also accepts Connector Number 0 (docs/ucsi-commands.md §2).
 #define BIT_CONNECTOR_NUMBER   16u
 #define WIDTH_CONNECTOR_NUMBER 7u
 
-// CONNECTOR_RESET parameters (docs/ucsi-commands.md §7).
+// CONNECTOR_RESET (UCSI 3.0 Table 6-5).
 #define BIT_CONNECTOR_RESET_TYPE 23u
 
-#define BIT_ROLE   23u // shared by SET_UOR / SET_PDR
+#define BIT_ROLE   23u
 #define WIDTH_ROLE 3u
 
 #define BIT_NOTIFICATION_MASK   16u
@@ -89,7 +86,7 @@
 #define BIT_GET_PDOS_SOURCE          34u
 #define WIDTH_GET_PDOS_SOURCE        1u
 
-// SET_POWER_LEVEL parameters (docs/ucsi-commands.md §7).
+// SET_POWER_LEVEL (UCSI 3.0 Table 6-49).
 #define BIT_SET_POWER_LEVEL_SRC_OR_SINK     23u
 #define BIT_SET_POWER_LEVEL_MAX_POWER       24u
 #define WIDTH_SET_POWER_LEVEL_MAX_POWER     8u
@@ -99,10 +96,10 @@
 #define BIT_SET_POWER_LEVEL_OP_CURRENT      36u
 #define WIDTH_SET_POWER_LEVEL_OP_CURRENT   7u
 
-// SET_SINK_PATH (docs/ucsi-commands.md §7).
+// SET_SINK_PATH (UCSI 3.0 Table 6-70).
 #define BIT_SET_SINK_PATH_ENABLE 23u
 
-// SET_PDOS (docs/ucsi-commands.md §7).
+// SET_PDOS (UCSI 3.0 Table 6-75).
 #define BIT_SET_PDOS_SOURCE                26u
 #define BIT_SET_PDOS_NUM_PDOS              27u
 #define WIDTH_SET_PDOS_NUM_PDOS            4u
@@ -111,13 +108,11 @@
 #define BIT_SET_PDOS_END_OF_MESSAGE        38u
 #define SET_POWER_LEVEL_OP_CURRENT_STEP_MA 50u
 
-// Writes a little-endian uint16_t into dst[0..1].
 static void write_le16(uint8_t* dst, uint16_t v) {
     dst[0] = (uint8_t)(v & 0xFFu);
     dst[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
-// Writes a little-endian uint32_t into dst[0..3].
 static void write_le32(uint8_t* dst, uint32_t v) {
     dst[0] = (uint8_t)(v & 0xFFu);
     dst[1] = (uint8_t)((v >> 8) & 0xFFu);
@@ -125,15 +120,11 @@ static void write_le32(uint8_t* dst, uint32_t v) {
     dst[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-// Reads a little-endian uint32_t from src[0..3].
 static uint32_t read_le32(const uint8_t* src) {
     return ((uint32_t)src[0]) | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
 }
 
-// Extracts a `width`-bit field from CONTROL starting at bit `bit_offset`.
-// UCSI command parameters (docs/ucsi-commands.md §7) are specified by their bit
-// offset within the 64-bit CONTROL register; fields routinely straddle byte
-// boundaries. The helper isolates that detail.
+// Command parameters straddle byte boundaries of CONTROL.
 static uint32_t control_get_field(const UcsiPpm* ppm, uint8_t bit_offset, uint8_t width) {
     const uint8_t* ctrl = &ppm->regfile[UCSI_PPM_OFFSET_CONTROL];
     uint32_t v = 0;
@@ -156,8 +147,7 @@ static uint32_t cci_with_data_length(uint32_t flags, uint8_t data_length) {
     return flags | ((uint32_t)data_length << UCSI_PPM_CCI_DATA_LENGTH_SHIFT);
 }
 
-// bmAttributes / bmOptionalFeatures packing
-// UCSI 3.0 Table 6-14, Table 6-88.
+// UCSI 3.0 Table 6-14 (bmAttributes), Table 6-88 (bmOptionalFeatures).
 
 #define BMATTR_DISABLED_STATE   (1u << 0)
 #define BMATTR_BATTERY_CHARGING (1u << 1)
@@ -168,7 +158,7 @@ static uint32_t cci_with_data_length(uint32_t flags, uint8_t data_length) {
 #define BMATTR_POWER_VBUS       (1u << 14)
 
 #define BMOPT_SET_CCOM              (1u << 0)
-#define BMOPT_SET_POWER_LEVEL       (1u << 1) // always 1 per spec
+#define BMOPT_SET_POWER_LEVEL       (1u << 1) // the spec requires it set
 #define BMOPT_ALT_MODE_DETAILS      (1u << 2)
 #define BMOPT_ALT_MODE_OVERRIDE     (1u << 3)
 #define BMOPT_PDO_DETAILS           (1u << 4)
@@ -196,7 +186,7 @@ static uint32_t pack_bm_attributes(const UcsiPpmConfig* c) {
 }
 
 static uint32_t pack_bm_optional_features(const UcsiPpmConfig* c) {
-    uint32_t v = BMOPT_SET_POWER_LEVEL; // always set
+    uint32_t v = BMOPT_SET_POWER_LEVEL;
     if(c->supports_set_ccom) v |= BMOPT_SET_CCOM;
     if(c->supports_alt_mode_details) v |= BMOPT_ALT_MODE_DETAILS;
     if(c->supports_alt_mode_override) v |= BMOPT_ALT_MODE_OVERRIDE;
@@ -214,20 +204,16 @@ static uint32_t pack_bm_optional_features(const UcsiPpmConfig* c) {
     return v;
 }
 
-// handlers
-// Each handler reads CONTROL bytes from regfile, writes any payload to
-// MESSAGE_IN, and returns the CCI bits the dispatcher should write back.
+// Each handler returns the CCI the dispatcher writes back.
 
 static uint32_t fail_with_error(UcsiPpm* ppm, uint16_t error_bits);
 
 static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §2: PPM_RESET is always valid; CCI shows Reset Completed,
-    // and all other CCI bits MUST be 0. The bit clears on
-    // the next command (not via ACK_CC_CI).
+    // docs/ucsi-commands.md §7 PPM_RESET: Reset Completed alone, cleared by
+    // the next command, not by ACK_CC_CI.
     const UcsiPpmCcOperationMode mode_before = ppm->current_cc_operation_mode;
     ucsi_ppm_cmd_reset_state(ppm);
-    // The configured mode goes on CC at once while nobody is attached, as a
-    // SET_CCOM would put it; an attached partner keeps it until the detach.
+    // Applied as SET_CCOM would: at once while unattached, else after the detach.
     if(ppm->current_cc_operation_mode != mode_before) {
         ucsi_ppm_tc_cc_mode_changed(ppm);
     }
@@ -237,14 +223,13 @@ static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
 }
 
 static uint32_t handle_get_capability(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7 — 16 bytes of layout.
     const UcsiPpmConfig* c = &ppm->config;
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
 
     write_le32(&msg[GET_CAP_OFF_BM_ATTRIBUTES], pack_bm_attributes(c));
     msg[GET_CAP_OFF_NUM_CONNECTORS] = (uint8_t)(UCSI_PPM_NUM_CONNECTORS & GET_CAP_NUM_CONNECTORS_MASK);
 
-    // bmOptionalFeatures is a 24-bit field; write 16 bits + 1 byte.
+    // bmOptionalFeatures is 24 bits wide.
     const uint32_t bm_opt = pack_bm_optional_features(c);
     write_le16(&msg[GET_CAP_OFF_BM_OPTIONAL], (uint16_t)(bm_opt & 0xFFFFu));
     msg[GET_CAP_OFF_BM_OPTIONAL + 2u] = (uint8_t)((bm_opt >> 16) & 0xFFu);
@@ -263,11 +248,10 @@ static uint32_t handle_get_connector_capability(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // docs/ucsi-commands.md §7 — 4 bytes (32 bits) of layout.
+    // From the configured CC mode, not the one SET_CCOM set (docs/ucsi-commands.md §7).
     const UcsiPpmConfig* c = &ppm->config;
     uint32_t cap = 0;
 
-    // Operation Mode (bits 0..7).
     switch(c->initial_cc_operation_mode) {
     case UcsiPpmCcModeRpOnly:
         cap |= CONN_CAP_OP_MODE_RP_ONLY;
@@ -279,12 +263,11 @@ static uint32_t handle_get_connector_capability(UcsiPpm* ppm) {
         cap |= CONN_CAP_OP_MODE_DRP;
         break;
     case UcsiPpmCcModeDisabled:
-        break; // no Rp/Rd/DRP bit
+        break;
     }
     if(c->connector_usb2_capable) cap |= CONN_CAP_OP_MODE_USB2;
     if(c->connector_usb3_capable) cap |= CONN_CAP_OP_MODE_USB3;
 
-    // Provider/Consumer + swap flags (bits 8..13).
     const bool drp = (c->initial_cc_operation_mode == UcsiPpmCcModeDrp);
     const bool rp = drp || (c->initial_cc_operation_mode == UcsiPpmCcModeRpOnly);
     const bool rd = drp || (c->initial_cc_operation_mode == UcsiPpmCcModeRdOnly);
@@ -292,11 +275,9 @@ static uint32_t handle_get_connector_capability(UcsiPpm* ppm) {
     if(rd) cap |= CONN_CAP_CONSUMER;
     if(drp) cap |= CONN_CAP_SWAP_TO_DFP | CONN_CAP_SWAP_TO_UFP | CONN_CAP_SWAP_TO_SRC | CONN_CAP_SWAP_TO_SNK;
 
-    // Partner PD Revision (bits 27..28): the revision the contract runs at,
-    // coded as in the PD header (1 = 2.0, 2 = 3.0), 0 without a contract.
-    // The Linux driver re-reads this command after a connector change for
-    // this field alone. Extended Operation Mode (14..21), Misc (22..25),
-    // RCP (26) and Reserved (29..31) are zero: no USB4, no EPR.
+    // Partner PD Revision: the contract's revision coded as in the PD header,
+    // 0 without a contract. The Linux ucsi driver re-reads this command after
+    // a connector change for this field alone.
     if(ucsi_ppm_pe_has_contract(ppm)) {
         cap |= ((uint32_t)ppm->prl_our_spec_rev & 0x3u) << CONN_CAP_PARTNER_PD_REV_SHIFT;
     }
@@ -306,23 +287,17 @@ static uint32_t handle_get_connector_capability(UcsiPpm* ppm) {
 }
 
 static uint32_t handle_set_notification_enable(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7: 17-bit Notification Enable bitmap at CONTROL bit 16.
     ppm->notification_mask = control_get_field(ppm, BIT_NOTIFICATION_MASK, WIDTH_NOTIFICATION_MASK);
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
 static uint32_t handle_ack_cc_ci(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7: ACK_CC_CI clears the acknowledged indicators in CCI.
-    // We honour both Command Completed Ack (bit 1) and Connector Change Ack
-    // (bit 0). Anything else stays as-is.
     const uint8_t ack = ppm->regfile[UCSI_PPM_OFFSET_CONTROL + UCSI_PPM_ACK_CC_CI_BYTE];
     uint32_t cci = cci_load(ppm);
 
     if(ack & UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK) {
-        // Error Information survives this ACK on purpose: the Linux ucsi
-        // driver acknowledges a failed command first (ucsi_run_command) and
-        // sends GET_ERROR_STATUS after, so clearing here would leave it
-        // reading 0 every time. GET_ERROR_STATUS clears it instead.
+        // Error Information survives: the Linux ucsi driver acknowledges a
+        // failed command before it sends GET_ERROR_STATUS (docs/ucsi-commands.md §3).
         cci &=
             ~(UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_DATA_LENGTH_MASK | UCSI_PPM_CCI_NOT_SUPPORTED | UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_CANCEL_COMPLETED |
               UCSI_PPM_CCI_BUSY);
@@ -334,28 +309,18 @@ static uint32_t handle_ack_cc_ci(UcsiPpm* ppm) {
 }
 
 static uint32_t handle_cancel(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7. Every handler here completes synchronously, so the
-    // Busy Indicator never shows and a CANCEL only ever arrives after the
-    // command it meant to stop has finished: there is nothing to cancel. The
-    // OPM still waits for the completion of the CANCEL itself — the Linux
-    // ucsi driver blocks on Command Completed after sending one — so answer
-    // it as a completed command with Cancel Completed set, rather than drop
-    // it and leave the OPM hanging.
+    // Nothing runs long enough to cancel, but the Linux ucsi driver blocks on
+    // the completion of the CANCEL itself (docs/ucsi-commands.md §7).
     (void)ppm;
     return UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_CANCEL_COMPLETED;
 }
 
 static uint32_t handle_not_supported(UcsiPpm* ppm) {
     (void)ppm;
-    // Per Table 4-3 / docs/ucsi-commands.md §2: Not Supported is its own indicator,
-    // distinct from Error. Both Command Completed and Not Supported are set.
     return UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_NOT_SUPPORTED;
 }
 
-// Records an error and returns the CCI that should be reported. Error
-// Information describes the most recent failure, so a new one replaces
-// what an OPM never came to read; GET_ERROR_STATUS hands it over and clears
-// it (docs/ucsi-commands.md §3).
+// Replaces Error Information an OPM never read (docs/ucsi-commands.md §3).
 static uint32_t fail_with_error(UcsiPpm* ppm, uint16_t error_bits) {
     ppm->error_info = error_bits;
     return UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_ERROR;
@@ -368,56 +333,44 @@ static uint32_t handle_connector_reset(UcsiPpm* ppm) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
 
-    // Data Reset exits Alternate Modes and resets the USB data path with VBUS
-    // kept up; mandatory for USB4 ports only, and we are not one. The spec's
-    // answer for that case is the Not Supported indicator, connector untouched.
+    // Data Reset is mandatory for USB4 ports only; the spec answers Not
+    // Supported for the others.
     if(control_get_field(ppm, BIT_CONNECTOR_RESET_TYPE, 1u) == UCSI_PPM_CONNECTOR_RESET_DATA) {
         return handle_not_supported(ppm);
     }
 
-    // Hard Reset: "the connector shall go through a disconnect-connect
-    // sequence" — Type-C ErrorRecovery, not a PD Hard Reset. The partner sees
-    // CC open and detaches on its own.
+    // Hard Reset means "a disconnect-connect sequence": Type-C ErrorRecovery,
+    // not a PD Hard Reset.
     const bool attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc ||
                           ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
     if(!attached) {
-        // Nothing to disconnect; the connector is already between partners.
-        // Success rather than an error: the OPM asked for a state we are in.
+        // Success: the OPM asked for a state we are already in.
         UCSI_LOG_I(ppm, "connector reset with nothing attached, no-op");
         return UCSI_PPM_CCI_COMMAND_COMPLETED;
     }
 
-    // Dead battery (§6.5.3): as a sink the partner's VBUS may be all that
-    // powers us, and opening CC makes it take that away. Only the product
-    // knows whether a battery or another input would carry us through.
+    // Dead Battery (UCSI 3.0 §6.5.3): opening CC takes away the partner's
+    // VBUS, which may be all that powers us.
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk && !ppm->config.has_alt_power(ppm->config.hal_ctx)) {
         UCSI_LOG_W(ppm, "connector reset refused: sink on partner VBUS with no other power");
         return fail_with_error(ppm, UCSI_PPM_ERR_DEAD_BATTERY);
     }
 
     ucsi_ppm_tc_connector_reset(ppm);
-    // Completed means started (§6.5.3). The OPM follows the rest through the
-    // Connect Change notifications: one for the detach the teardown just
-    // raised, one for the re-attach when the partner comes back.
+    // Completed means started (UCSI 3.0 §6.5.3): the detach notification is
+    // already raised, the re-attach raises a second Connect Change.
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
-// GET_CURRENT_CAM Data: one byte per active Alternate Mode, 0xFF meaning the
-// connector is in none (docs/ucsi-commands.md §7).
+// GET_CURRENT_CAM Data (UCSI 3.0 Table 6-32): 0xFF means in no Alternate Mode.
 #define GET_CURRENT_CAM_NONE     0xFFu
 #define DATA_LEN_GET_CURRENT_CAM 1u
 
 static uint32_t handle_get_current_cam(UcsiPpm* ppm) {
-    // Optional for a port without Alternate Modes, and Not Supported would be
-    // a correct answer; the Linux ucsi driver sends it once it has registered
-    // partner alternate modes and logs an error when refused. "Not in any
-    // Alternate Mode" is just as true and costs nothing.
-    //
-    // TODO(v2): a real answer, one index per active mode out of the list
-    // GET_ALTERNATE_MODES reports, once Alternate Modes exist in this library
-    // (VDM Discover Identity/SVIDs/Modes, Enter_Mode — docs/policy-engine.md §9).
-    // Until then there is no mode to be in, so this is not a stub but the
-    // whole truth.
+    // Answered rather than Not Supported: the Linux ucsi driver logs an error
+    // on refusal (docs/ucsi-commands.md §7).
+    // TODO(v2): the active mode indices once Alternate Modes exist
+    // (docs/policy-engine.md §9).
     const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
     if(connector != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
@@ -430,14 +383,13 @@ static uint32_t handle_set_ccom(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // docs/ucsi-commands.md §7.
     const uint8_t cc_mode_bits = (uint8_t)control_get_field(ppm, BIT_SET_CCOM_CC_MODE, WIDTH_SET_CCOM_CC_MODE);
 
     if(cc_mode_bits == 0) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
 
-    // OPM provides a "subset of acceptable modes"; PPM picks the most capable.
+    // The OPM offers a set of acceptable modes; the most capable wins.
     UcsiPpmCcOperationMode chosen;
     if(cc_mode_bits & SET_CCOM_DRP) {
         chosen = UcsiPpmCcModeDrp;
@@ -445,7 +397,7 @@ static uint32_t handle_set_ccom(UcsiPpm* ppm) {
         chosen = UcsiPpmCcModeRpOnly;
     } else if(cc_mode_bits & SET_CCOM_RD_ONLY) {
         chosen = UcsiPpmCcModeRdOnly;
-    } else { // SET_CCOM_DISABLED
+    } else {
         if(!ppm->config.supports_disabled_state) {
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
@@ -453,8 +405,7 @@ static uint32_t handle_set_ccom(UcsiPpm* ppm) {
     }
     const bool changed = chosen != ppm->current_cc_operation_mode;
     ppm->current_cc_operation_mode = chosen;
-    // With nobody attached the new mode goes on CC now; with a partner it
-    // waits for the detach (docs/ucsi-commands.md §7).
+    // On CC now while unattached, after the detach otherwise (docs/ucsi-commands.md §7).
     if(changed) ucsi_ppm_tc_cc_mode_changed(ppm);
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
@@ -463,20 +414,15 @@ static uint32_t handle_set_uor(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // docs/ucsi-commands.md §7.
     const uint8_t role = (uint8_t)control_get_field(ppm, BIT_ROLE, WIDTH_ROLE);
 
-    // Initiate-DFP and Initiate-UFP are mutually exclusive (spec).
     if((role & ROLE_INITIATE_MASK) == ROLE_INITIATE_MASK) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
 
-    // accept-swap policy flag is always stored regardless of contract state.
     ppm->accept_dr_swap = (role & ROLE_ACCEPT_SWAPS) != 0u;
 
     if((role & ROLE_INITIATE_MASK) != 0u) {
-        // Initiate a DR_Swap toward the requested role. Requires an active
-        // PD contract — otherwise there's nothing to swap.
         const bool to_dfp = (role & ROLE_INITIATE_PRIMARY) != 0u;
         const UcsiPpmStatus s = ucsi_ppm_pe_request_dr_swap(ppm, to_dfp);
         if(s == UcsiPpmStatusInvalidArg) {
@@ -494,33 +440,26 @@ static uint32_t handle_set_pdr(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // docs/ucsi-commands.md §7.
     const uint8_t role = (uint8_t)control_get_field(ppm, BIT_ROLE, WIDTH_ROLE);
 
     if(role == 0u) {
-        // Spec: "Все 0 — нелегально".
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
 
-    // Swap-to-Source and swap-to-Sink are mutually exclusive, as in SET_UOR.
     if((role & ROLE_INITIATE_MASK) == ROLE_INITIATE_MASK) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
 
     ppm->accept_pr_swap = (role & ROLE_ACCEPT_SWAPS) != 0u;
 
-    // Becoming the source takes the partner's VBUS away, and as a sink that
-    // may be all that powers us (docs/integration.md §6): the same refusal
-    // CONNECTOR_RESET makes, before the contract is even looked at.
+    // Becoming the source takes away the partner's VBUS, which may be all that
+    // powers us: refused as CONNECTOR_RESET refuses, before the contract is looked at.
     if((role & ROLE_INITIATE_PRIMARY) != 0u && ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk &&
        !ppm->config.has_alt_power(ppm->config.hal_ctx)) {
         UCSI_LOG_W(ppm, "set_pdr to source refused: sink on partner VBUS with no other power");
         return fail_with_error(ppm, UCSI_PPM_ERR_DEAD_BATTERY);
     }
 
-    // Initiate a PR_Swap toward the requested role. Either needs an explicit
-    // contract in the opposite role; PE refuses otherwise, and the spec wants
-    // the command failed when there is no active connection to swap.
     if((role & ROLE_INITIATE_MASK) != 0u) {
         const UcsiPpmStatus s = (role & ROLE_INITIATE_PRIMARY) != 0u ?
                                     ucsi_ppm_pe_request_pr_swap_to_source(ppm) :
@@ -540,19 +479,13 @@ static uint32_t handle_get_pdos(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // docs/ucsi-commands.md §7.
     const bool partner_pdo = control_get_field(ppm, BIT_GET_PDOS_PARTNER, WIDTH_GET_PDOS_PARTNER) != 0u;
     const uint8_t pdo_offset = (uint8_t)control_get_field(ppm, BIT_GET_PDOS_OFFSET, WIDTH_GET_PDOS_OFFSET);
-    const uint8_t num_pdos = (uint8_t)(control_get_field(ppm, BIT_GET_PDOS_NUM_MINUS_ONE,
-                                                         WIDTH_GET_PDOS_NUM_MINUS_ONE) + 1u); // value+1, range 1..4
+    const uint8_t num_pdos = (uint8_t)(control_get_field(ppm, BIT_GET_PDOS_NUM_MINUS_ONE, WIDTH_GET_PDOS_NUM_MINUS_ONE) + 1u);
     const bool want_source = control_get_field(ppm, BIT_GET_PDOS_SOURCE, WIDTH_GET_PDOS_SOURCE) != 0u;
-    // Source Capabilities Type (bits 35..36) and Range (bits 37..38) are
-    // ignored: the lists are what they are.
+    // Source Capabilities Type and Range are ignored.
 
-    // The partner's lists are what the policy engine asked it for after the
-    // contract, or evaluated as a sink (docs/policy-engine.md §5); until the
-    // answer is in, and for a partner without the list, they are empty. With
-    // no contract and no advertisement there is no PD partner to speak of.
+    // Where each partner list comes from, and when it is empty: docs/ucsi-commands.md §7.
     UcsiPpmPdoList partner_list = {0};
     const UcsiPpmPdoList* list;
     if(partner_pdo) {
@@ -581,9 +514,8 @@ static uint32_t handle_get_pdos(UcsiPpm* ppm) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
 
-    // The PDOs there are, no more: the OPM counts them by Data Length, and
-    // the Linux driver asks for the next four whenever four came back, so a
-    // zero-padded answer would register zero PDOs as capabilities.
+    // No zero padding: the OPM counts PDOs by Data Length, and the Linux ucsi
+    // driver would register zero PDOs as capabilities.
     const uint8_t available = pdo_offset < list->count ? (uint8_t)(list->count - pdo_offset) : 0u;
     const uint8_t returned = num_pdos < available ? num_pdos : available;
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
@@ -593,9 +525,7 @@ static uint32_t handle_get_pdos(UcsiPpm* ppm) {
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, (uint8_t)(returned * PDO_BYTES));
 }
 
-// Writes a `width`-bit field at bit offset `bit_offset` into `buf`, LSB first.
-// Symmetric counterpart to control_get_field; handles fields that straddle
-// byte boundaries (GET_CONNECTOR_STATUS layout has plenty of those).
+// LSB first; fields straddle byte boundaries, as in control_get_field.
 static void write_field(uint8_t* buf, uint32_t bit_offset, uint32_t width, uint64_t value) {
     for(uint32_t i = 0; i < width; ++i) {
         const uint32_t bit = bit_offset + i;
@@ -615,8 +545,7 @@ static void write_field(uint8_t* buf, uint32_t bit_offset, uint32_t width, uint6
 #define CONNSTAT_POM_TYPE_C_1A5  4u
 #define CONNSTAT_POM_TYPE_C_3A   5u
 
-// PD with a contract, else the Type-C Current the port runs at: the partner's
-// Rp as a sink, ours as a source (docs/ucsi-commands.md §7).
+// Without a contract: the partner's Rp as a sink, ours as a source.
 static uint8_t connstat_power_op_mode(const UcsiPpm* ppm) {
     if(ucsi_ppm_pe_has_contract(ppm)) {
         return CONNSTAT_POM_PD;
@@ -631,7 +560,7 @@ static uint8_t connstat_power_op_mode(const UcsiPpm* ppm) {
     }
 }
 
-// Bit offsets within the GET_CONNECTOR_STATUS payload (docs/ucsi-commands.md §7).
+// GET_CONNECTOR_STATUS Data bit offsets (UCSI 3.0 Table 6-43).
 #define CONNSTAT_OFF_CHANGE_BITMAP    0u
 #define CONNSTAT_OFF_POWER_OP_MODE    16u
 #define CONNSTAT_OFF_CONNECT_STATUS   19u
@@ -647,10 +576,8 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // docs/ucsi-commands.md §7. As a Sink the Operating Current is what we Request;
-    // as a Source USB PD Max Power and Operating Current cap what we
-    // advertise. USB Type-C Current is read but not applied: with a PD
-    // contract in place Rp carries the SinkTx signal, not a current limit.
+    // As a sink Operating Current is what we request; as a source Max Power
+    // and Operating Current cap what we advertise (docs/ucsi-commands.md §7).
     // Output Voltage is for AVS/PPS, which we do not offer.
     const bool is_source = control_get_field(ppm, BIT_SET_POWER_LEVEL_SRC_OR_SINK, 1u) != 0u;
     const uint8_t op_units = (uint8_t)control_get_field(ppm, BIT_SET_POWER_LEVEL_OP_CURRENT, WIDTH_SET_POWER_LEVEL_OP_CURRENT);
@@ -661,6 +588,7 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
         const bool lsb_1w = control_get_field(ppm, BIT_SET_POWER_LEVEL_LSB_CONTROL, 1u) != 0u;
         const uint32_t max_power_mw = power_units * (lsb_1w ? 1000u : 500u);
         const uint32_t typec_current = control_get_field(ppm, BIT_SET_POWER_LEVEL_TYPEC_CURRENT, WIDTH_SET_POWER_LEVEL_TYPEC_CURRENT);
+        // Not applied: with a contract Rp carries SinkTxOk/SinkTxNG, not a current limit.
         if(typec_current != 0u) {
             UCSI_LOG_I(ppm, "set_power_level: type-c current %lu not applied, rp is the sink tx signal", (unsigned long)typec_current);
         }
@@ -677,13 +605,12 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
         }
     }
     if(!ucsi_ppm_pe_has_contract(ppm) || ppm->tc_role_is_src || ppm->pe_contract_pdo_index == 0u) {
-        // No sink contract to renegotiate.
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
     uint16_t request_ma = op_current_ma;
     if(op_current_ma == 0u) {
-        // 0 = "PPM-decides" per spec — re-request the contract PDO's max.
-        // Fixed-Supply PDO bits 9:0 = Maximum Current in 10 mA units.
+        // Our choice, the spec leaves 0 undefined: the contract PDO's maximum,
+        // Fixed Supply bits 9:0 in 10 mA units (PD R3.2 Table 6.8).
         const uint32_t pdo = ppm->pe_received_pdos[ppm->pe_contract_pdo_index - 1u];
         request_ma = (uint16_t)((pdo & 0x3FFu) * 10u);
     }
@@ -697,12 +624,8 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     }
 }
 
-// SET_SINK_PATH (docs/ucsi-commands.md §7). Whether the command exists at all is
-// the product's call: without config.sink_path_set there is no switch to
-// throw and the answer is Not Supported. With it, the path can only be
-// switched while we are the one drawing, and only off when something else
-// keeps us alive; anything else is Set Sink Path Rejected. The OPM asked
-// for the change, so no Sink Path Status Change notification follows it.
+// docs/ucsi-commands.md §7 SET_SINK_PATH. No Sink Path Status Change follows:
+// the OPM asked for the change.
 static uint32_t handle_set_sink_path(UcsiPpm* ppm) {
     const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
     if(connector != UCSI_PPM_NUM_CONNECTORS) {
@@ -741,16 +664,10 @@ void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm) {
     }
 }
 
-// SET_PDOS (docs/ucsi-commands.md §7) replaces our own source or sink PDO list. The
-// OPM may split the list over several commands: Data Index 0 opens a series,
-// each chunk appends what MESSAGE_OUT holds, End of Message closes it, and
-// only then is anything checked or applied. A chunk out of order fails and
-// drops the series. The shape we insist on is what the rest of the stack
-// assumes (docs/policy-engine.md §9): Fixed PDOs only, vSafe5V first, at most seven.
-// Beyond that the product decides through config.pdos_accept.
+// Series of chunks, checked and applied only at End of Message
+// (docs/ucsi-commands.md §7 SET_PDOS).
 static uint32_t handle_set_pdos(UcsiPpm* ppm) {
-    // Connector 0 is the broadcast form the command defines; with one
-    // connector it names the same port.
+    // Connector 0 is the broadcast form; with one connector it names the same port.
     const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
     if(connector > UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
@@ -762,8 +679,7 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
     const uint8_t data_length = ppm->regfile[UCSI_PPM_OFFSET_CONTROL + 1u];
 
     if(index == 0u) {
-        // A new series, whatever an unfinished one had collected is gone.
-        // Number of PDOs is only required here (later chunks may repeat it).
+        // Drops an unfinished series. Number of PDOs is required only here.
         ppm->set_pdos_stage.count = 0u;
         ppm->set_pdos_stage_total = total;
         ppm->set_pdos_stage_source = source;
@@ -772,8 +688,7 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
     } else if(index + 1u == ppm->set_pdos_next_index && source == ppm->set_pdos_stage_source) {
-        // The last chunk again, as the spec allows for a retry: it replaces
-        // what it added the first time.
+        // A retry of the last chunk, which the spec allows, replaces it.
         UCSI_LOG_I(ppm, "set_pdos chunk %u repeated, replaced", (unsigned)index);
         ppm->set_pdos_stage.count = (uint8_t)(ppm->set_pdos_stage.count - ppm->set_pdos_last_chunk);
     } else if(index != ppm->set_pdos_next_index || source != ppm->set_pdos_stage_source) {
@@ -826,21 +741,19 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
         status = ucsi_ppm_pe_snk_caps_changed(ppm);
     }
     if(status != UcsiPpmStatusOk) {
-        // The list is in place and serves the next negotiation; what failed
-        // is telling the partner now.
+        // The list stays in place for the next negotiation; only telling the
+        // partner now failed.
         return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
     }
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
 
-// GET_CABLE_PROPERTY answers (docs/ucsi-commands.md §7). We never talk to the cable
-// plug (no SOP'), so what we report is the floor Type-C R2.0 guarantees for
-// any cable without an e-marker: passive, VBUS carried, 3 A (§4.6.1), USB 2.0
-// signalling (480 Mb/s), a Type-C plug at the far end. A cable that is more
-// than that exists only through the e-marker we do not read.
+// GET_CABLE_PROPERTY Data (UCSI 3.0 Table 6-40). Without SOP' we report the
+// floor of a cable without an e-marker: passive, VBUS carried, 3 A (Type-C
+// R2.5 §2.4), USB 2.0, a Type-C plug at the far end.
 #define CABLE_SPEED_EXPONENT_MBPS 2u // bits 1:0 of bmSpeedSupported
 #define CABLE_SPEED_MANTISSA      480u // bits 15:2
-#define CABLE_CURRENT_50MA_UNITS  60u // 3 A
+#define CABLE_CURRENT_50MA_UNITS  60u
 #define CABLE_VBUS_IN_CABLE       (1u << 0)
 #define CABLE_PLUG_END_TYPE_C     (2u << 3)
 
@@ -849,7 +762,6 @@ static uint32_t handle_get_cable_property(UcsiPpm* ppm) {
     if(connector != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // No partner, no cable to describe.
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc && ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
@@ -857,10 +769,8 @@ static uint32_t handle_get_cable_property(UcsiPpm* ppm) {
     memset(msg, 0, DATA_LEN_GET_CABLE_PROPERTY);
     write_le16(&msg[0], (uint16_t)(CABLE_SPEED_EXPONENT_MBPS | (CABLE_SPEED_MANTISSA << 2)));
     msg[2] = CABLE_CURRENT_50MA_UNITS;
-    // Byte 3: VBUSInCable, CableType (0 = passive), Directionality (0 =
-    // fixed), Plug End Type, Mode Support (0), Cable PD Revision (0).
+    // CableType 0 is passive; Latency in byte 4 stays 0, unknown.
     msg[3] = (uint8_t)(CABLE_VBUS_IN_CABLE | CABLE_PLUG_END_TYPE_C);
-    // Byte 4: Latency 0 (unknown), the rest reserved.
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, DATA_LEN_GET_CABLE_PROPERTY);
 }
 
@@ -868,12 +778,10 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     if(control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER) != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
     }
-    // 19 bytes (152 bits) of packed layout per docs/ucsi-commands.md §7.
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
     memset(msg, 0, DATA_LEN_GET_CONNECTOR_STATUS);
 
-    // Connector Status Change bitmap — return current value and reset
-    // (spec: "Сбрасывается при чтении GET_CONNECTOR_STATUS").
+    // Cleared by this read (docs/ucsi-commands.md §4).
     write_field(msg, CONNSTAT_OFF_CHANGE_BITMAP, 16u, ppm->connector_status_change);
     ppm->connector_status_change = 0u;
 
@@ -886,20 +794,15 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
         write_field(msg, CONNSTAT_OFF_CONNECT_STATUS, 1u, 1u);
         write_field(msg, CONNSTAT_OFF_POWER_DIRECTION, 1u, ppm->tc_role_is_src ? 1u : 0u);
 
-        // Partner Type (Table 6-43): 1 = DFP attached, 2 = UFP attached.
-        // We're DFP when pe_data_role_is_dfp (modified independently by
-        // DR_Swap from the power role) — partner is the opposite.
+        // Partner Type is the partner's data role, 1 = DFP, 2 = UFP; it follows DR_Swap.
         const uint8_t partner_type = ppm->pe_data_role_is_dfp ? 2u : 1u;
         write_field(msg, CONNSTAT_OFF_PARTNER_TYPE, 3u, partner_type);
-        // Partner Flags bit 0 = USB capability; we assume true once attached.
+        // Partner Flags: USB, assumed once attached.
         write_field(msg, CONNSTAT_OFF_PARTNER_FLAGS, 1u, 1u);
 
-        // Orientation: 0 = direct (CC1), 1 = flipped (CC2).
         if(ppm->tc_orientation == (int)UcsiPpmPhyCc2) {
             write_field(msg, CONNSTAT_OFF_ORIENTATION, 1u, 1u);
         }
-        // Sink Path Status — 1 when consuming (sink-side attached) and the
-        // OPM has not switched the path off with SET_SINK_PATH.
         if(!ppm->tc_role_is_src && ppm->sink_path_enabled) {
             write_field(msg, CONNSTAT_OFF_SINK_PATH_STATUS, 1u, 1u);
         }
@@ -907,8 +810,8 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
 
     if(is_pd) {
         write_field(msg, CONNSTAT_OFF_RDO, 32u, ppm->pe_contract_rdo);
-        // The revision the contract runs at (protocol.md §7), as BCD: the
-        // 2-bit Specification Revision code is one below the major number.
+        // The contract's revision (docs/protocol.md §7) as BCD; the header's
+        // Specification Revision code is one below the major number.
         write_field(msg, CONNSTAT_OFF_BCD_PD, 16u, (uint16_t)(((uint32_t)ppm->prl_our_spec_rev + 1u) << 8));
     }
 
@@ -916,22 +819,18 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_notify_connector_change(UcsiPpm* ppm, uint16_t change_bits) {
-    // Accumulate — bitmap is part of port state and persists across the
-    // notification mask filter (docs/ucsi-commands.md §4).
+    // The bitmap accumulates whatever the mask says (docs/ucsi-commands.md §4).
     ppm->connector_status_change |= change_bits;
 
-    // The OPM hears of the change only if at least one of the raised bits is
-    // enabled in the notification mask: UCSI Notification Enable (UCSI 3.0
-    // Table 6-25) bits 1..15 map 1:1 to the Connector Status Change bitmap
-    // bits (Table 6-44); bit 0 is Command Completed and unrelated to this
-    // path. Unheard, the change leaves CCI alone too: an OPM that has just
-    // sent PPM_RESET expects a CCI with nothing but its Reset Completed.
+    // The mask (UCSI 3.0 Table 6-9) and the bitmap (Table 6-44) share bit
+    // positions for every bit raised today (docs/ucsi-commands.md §4). A
+    // masked change leaves CCI alone too: an OPM that has just sent
+    // PPM_RESET expects a CCI with nothing but Reset Completed.
     const uint32_t alert_gate = (uint32_t)change_bits & ppm->notification_mask;
     if(alert_gate == 0u) {
         return;
     }
-    // Stamp our connector number (1) into CCI.Connector Change Indicator,
-    // preserving all other CCI bits (e.g., Command Completed in flight).
+    // Other CCI bits stay, a Command Completed not yet acknowledged included.
     uint32_t cci = cci_load(ppm);
     cci = (cci & ~UCSI_PPM_CCI_CONNECTOR_CHANGE_MASK) | (((uint32_t)UCSI_PPM_NUM_CONNECTORS & 0x7Fu) << UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT);
     cci_store(ppm, cci);
@@ -941,13 +840,10 @@ void ucsi_ppm_notify_connector_change(UcsiPpm* ppm, uint16_t change_bits) {
 }
 
 static uint32_t handle_get_error_status(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7. 16 bytes total: 2 bytes Error Information + 14 bytes
-    // vendor-defined (0 in v1).
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
     write_le16(&msg[ERROR_STATUS_OFFSET_INFO], ppm->error_info);
     memset(&msg[ERROR_STATUS_OFFSET_VENDOR], 0, ERROR_STATUS_VENDOR_RESERVED_BYTES);
-    // Read once: the OPM now has the reason, and the next failure must not
-    // be reported mixed with this one.
+    // Read once, so the next failure is not reported mixed with this one.
     ppm->error_info = 0u;
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, DATA_LEN_GET_ERROR_STATUS);
 }
@@ -956,9 +852,7 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm) {
     ppm->cmd_state = UcsiPpmCmdStateIdle;
     ppm->notification_mask = 0u;
     ppm->current_cc_operation_mode = ppm->config.initial_cc_operation_mode;
-    // Defaults documented in docs/ucsi-commands.md §7 PPM_RESET: accept swaps,
-    // the sink path on (through the product hook if the OPM had it off),
-    // the product's own PDO lists, no SET_PDOS series open.
+    // docs/ucsi-commands.md §7 PPM_RESET.
     ppm->accept_dr_swap = true;
     ppm->accept_pr_swap = true;
     ucsi_ppm_cmd_sink_path_restore(ppm);
@@ -977,37 +871,27 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
     // very mask that gates the alert at the bottom of this function.
     const uint32_t notification_mask_before = ppm->notification_mask;
 
-    // ACK_CC_CI is special: it consumes CCI bits rather than producing them,
-    // and is allowed in *any* state. The Connector Change Acknowledge in
-    // particular arrives without a preceding UCSI command (it acks an async
-    // event raised by L3 via ucsi_ppm_notify_connector_change).
+    // ACK_CC_CI clears CCI bits instead of producing them and is valid in any
+    // state: a Connector Change Acknowledge follows no command.
     if(opcode == UCSI_PPM_OPCODE_ACK_CC_CI) {
-        // Table 4-3 bit 29: the PPM reports completion of ACK_CC_CI itself
-        // through the Acknowledge Command Indicator, which stays set until
-        // the next command clears CCI. An OPM that waits on a notification
-        // rather than polling blocks here until it sees the bit — Linux
-        // ucsi_sync_control_common does exactly that for every ACK.
+        // Acknowledge Command (UCSI 3.0 Table 4-3 bit 29) stays until the next
+        // command; the Linux ucsi driver blocks on it after every ACK.
         const uint32_t new_cci = handle_ack_cc_ci(ppm) | UCSI_PPM_CCI_ACK_COMMAND;
         cci_store(ppm, new_cci);
-        // Drop back to Idle once every *acknowledged* indicator is gone and
-        // we were waiting on a command response (otherwise we were already
-        // Idle). The indicator raised just above does not keep us waiting.
+        // The Acknowledge Command bit just raised does not keep us waiting.
         if(ppm->cmd_state == UcsiPpmCmdStateWaitForAck && (new_cci & ~UCSI_PPM_CCI_ACK_COMMAND) == 0u) {
             ppm->cmd_state = UcsiPpmCmdStateIdle;
         }
-        // Deliberately ungated: Table 6-25 bit 0 enables *Command Completed*
-        // notifications (CCI bit 31), and this is a different indicator. It
-        // must also survive an OPM turning notifications off, since the ACK
-        // that confirms the disabling command is itself sent this way.
+        // Ungated: the mask's Command Completed bit (UCSI 3.0 Table 6-9) is
+        // not this indicator, and the ACK that confirms a SET_NOTIFICATION_ENABLE
+        // turning notifications off is itself waited for.
         if(ppm->config.alert) {
             ppm->config.alert(ppm->config.hal_ctx);
         }
         return;
     }
 
-    // For every other command, clear CCI before running the handler (the spec
-    // says PPM clears stale indicators on next command — see docs/ucsi-commands.md §2
-    // note about Reset Completed Indicator).
+    // An unacknowledged Connector Change Indicator is cleared too (docs/ucsi-commands.md §2).
     cci_store(ppm, 0u);
 
     uint32_t result_cci;
@@ -1015,8 +899,7 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
     switch(opcode) {
     case UCSI_PPM_OPCODE_PPM_RESET:
         result_cci = handle_ppm_reset(ppm);
-        // PPM_RESET completes back to Idle; OPM sees Reset Completed and
-        // clears it implicitly by sending the next command.
+        // Reset Completed is never acknowledged; the next command clears it.
         stays_idle = true;
         break;
     case UCSI_PPM_OPCODE_CANCEL:
@@ -1072,15 +955,12 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         break;
     }
 
-    // A handler may raise a connector change on its way — CONNECTOR_RESET
-    // tears the session down synchronously — and the indicator it set in CCI
-    // must not be lost under the command's own result.
+    // Keeps a connector change the handler raised: CONNECTOR_RESET tears the
+    // session down synchronously.
     cci_store(ppm, result_cci | (cci_load(ppm) & UCSI_PPM_CCI_CONNECTOR_CHANGE_MASK));
     ppm->cmd_state = stays_idle ? UcsiPpmCmdStateIdle : UcsiPpmCmdStateWaitForAck;
 
-    // One line per command is the only trace of the OPM on this side. Rare
-    // enough to keep at info: the host sends a handful at init and then only
-    // reacts to notifications.
+    // The only trace of the OPM on this side, and rare enough for info.
     UCSI_LOG_I(
         ppm,
         "cmd 0x%02X -> cci %08lX%s%s%s",
@@ -1090,15 +970,9 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
         (result_cci & UCSI_PPM_CCI_NOT_SUPPORTED) ? " not-supported" : "",
         (result_cci & UCSI_PPM_CCI_RESET_COMPLETED) ? " reset-completed" : "");
 
-    // OPM alert: gated by SET_NOTIFICATION_ENABLE bit 0 (Command Completed
-    // Notification Enable, UCSI 3.0 Table 6-25). Reset Completed is
-    // exempt — PPM_RESET clears notification_mask back to 0, so without
-    // this carve-out OPM would never see the reset acknowledged.
-    //
-    // The mask is taken from both before and after the handler ran, because
-    // SET_NOTIFICATION_ENABLE changes it: a command must never be able to
-    // silence its own completion, or an OPM that waits for the notification
-    // hangs on the very command that flipped the mask.
+    // Gated by Command Completed Notification Enable (UCSI 3.0 Table 6-9)
+    // as it was before or after the command, so a command cannot silence its
+    // own completion. Reset Completed is exempt: PPM_RESET clears the mask.
     if(result_cci != 0u && ppm->config.alert) {
         const bool reset_completed = (result_cci & UCSI_PPM_CCI_RESET_COMPLETED) != 0u;
         const uint32_t mask = notification_mask_before | ppm->notification_mask;

@@ -39,20 +39,14 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm);
 
 UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm);
 
-/** No state-machine deadline is currently armed; see ucsi_ppm_next_timeout_ms. */
+/** Returned by ucsi_ppm_next_timeout_ms when no timer is armed. */
 #define UCSI_PPM_NO_TIMEOUT UINT32_MAX
 
-/** The delay in milliseconds until the next state-machine deadline (Type-C
- * debounce, PE protocol timers), or UCSI_PPM_NO_TIMEOUT when no timer is
- * armed. 0 means a deadline is already due: call ucsi_ppm_tick.
- *
- * This is the event-driven alternative to periodic polling: call it after
- * init and after every ucsi_ppm_tick / notify_* / register_write, and arm a
- * one-shot host timer for the returned delay. External changes (CC events,
- * PD messages, VBUS) arrive through the FUSB302 IRQ and must trigger
- * notify_fusb302_irq + tick as usual; the deadline only covers time-based
- * transitions. The returned value may shrink after any activity, so always
- * re-arm with the latest value. */
+/** Milliseconds until the next Type-C, policy engine or protocol layer
+ * deadline; 0 when one is already due, UCSI_PPM_NO_TIMEOUT when none is
+ * armed. Any call into the core may bring it closer, so ask again after each.
+ * Chip events do not show here: they come through
+ * ucsi_ppm_notify_fusb302_irq. */
 uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm);
 
 UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm);

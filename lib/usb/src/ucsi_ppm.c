@@ -11,9 +11,8 @@
 
 #define TAG "UcsiPpm"
 
-// Bound on the level-drain loop in ucsi_ppm_tick. Only a pin wedged low can
-// reach it — real back-to-back traffic settles in two or three passes — so it
-// exists to keep a hardware fault from hanging the worker, not to ration work.
+// Real traffic settles in two or three pumps; the bound keeps a pin wedged
+// low from hanging the worker.
 #define UCSI_PPM_PHY_IRQ_DRAIN_LIMIT 8u
 
 void ucsi_ppm_log(const UcsiPpm* ppm, UcsiPpmLogLevel level, const char* module, const char* fmt, ...) {
@@ -24,15 +23,12 @@ void ucsi_ppm_log(const UcsiPpm* ppm, UcsiPpmLogLevel level, const char* module,
     va_end(args);
 }
 
-// Two byte ranges [a_begin, a_end) and [b_begin, b_end) overlap
-// iff a_begin < b_end && b_begin < a_end.
 static bool ranges_overlap(uint16_t a_begin, uint16_t a_end, uint16_t b_begin, uint16_t b_end) {
     return a_begin < b_end && b_begin < a_end;
 }
 
-// Check whether a write range touches an OPM-read-only region (docs/integration.md §5):
-// VERSION, CCI, MESSAGE_IN. RESERVED is not read-only — writes to it are
-// silently dropped, not rejected.
+// The fields the PPM owns. A write to a reserved byte is dropped, not
+// refused (docs/ucsi-commands.md §1).
 static bool range_touches_readonly(uint16_t offset, uint16_t length) {
     const uint16_t end = (uint16_t)(offset + length);
 
@@ -48,8 +44,7 @@ static bool range_touches_readonly(uint16_t offset, uint16_t length) {
     return false;
 }
 
-// Fixed Supply PDO at vSafe5V: bits 31:30 == 00b, voltage field == 100
-// (5000 mV / 50 mV unit). See docs/policy-engine.md §9, Table 6-9 / Table 6-14 (PD R3.0).
+// Fixed Supply PDO at 5 V, voltage in 50 mV units (PD R3.2 Tables 6.8, 6.9).
 #define PDO_TYPE_MASK             0xC0000000u
 #define PDO_TYPE_FIXED            0x00000000u
 #define PDO_FIXED_VOLTAGE_FIELD   0x000FFC00u
@@ -62,7 +57,7 @@ static bool pdo_is_fixed_5v(UcsiPpmPdo pdo) {
 }
 
 static bool config_is_valid(const UcsiPpmConfig* c) {
-    // Required callbacks must be non-NULL (docs/integration.md §2).
+    // What init refuses: docs/integration.md §2.
     if(!c->time_ms) return false;
     if(!c->alert) return false;
     if(!c->i2c_read) return false;
@@ -71,10 +66,9 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     if(!c->power_supply_set) return false;
     if(!c->has_alt_power) return false;
 
-    // FUSB302 I2C address (the datasheet: 0x22..0x25).
+    // The four FUSB302 address variants (datasheet Table 15).
     if(c->fusb302_i2c_addr < 0x22 || c->fusb302_i2c_addr > 0x25) return false;
 
-    // PDO lists: at least one entry, no more than max, first is Fixed 5V.
     if(c->source_caps.count == 0 || c->source_caps.count > UCSI_PPM_MAX_PDOS) return false;
     if(c->sink_caps.count == 0 || c->sink_caps.count > UCSI_PPM_MAX_PDOS) return false;
     if(!pdo_is_fixed_5v(c->source_caps.pdos[0])) return false;
@@ -85,13 +79,11 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
         return false;
     }
 
-    // Disabled CC mode requires the device to advertise Disabled State Support.
     if(c->initial_cc_operation_mode == UcsiPpmCcModeDisabled && !c->supports_disabled_state) {
         return false;
     }
 
-    // bmPowerSource: at least one of AC / Other / VBUS must be set
-    // (docs/ucsi-commands.md §7 GET_CAPABILITY bmAttributes).
+    // GET_CAPABILITY's bmPowerSource needs at least one bit.
     if(!c->power_source_ac && !c->power_source_other && !c->power_source_vbus) {
         return false;
     }
@@ -99,9 +91,7 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     return true;
 }
 
-// Fill regfile with initial values (docs/integration.md §2):
-// VERSION = UCSI_PPM_VERSION_UCSI (BCD, little-endian 24 bits),
-// everything else zero.
+// VERSION is BCD, little-endian.
 static void regfile_reset(UcsiPpm* ppm) {
     memset(ppm->regfile, 0, sizeof(ppm->regfile));
     ppm->regfile[UCSI_PPM_OFFSET_VERSION + 0] = (uint8_t)(UCSI_PPM_VERSION_UCSI & 0xFFu);
@@ -120,7 +110,6 @@ UcsiPpm* ucsi_ppm_alloc(void) {
 void ucsi_ppm_free(UcsiPpm* ppm) {
     if(!ppm) return;
     if(ppm->lifecycle == UcsiPpmLifecycleInitialized) {
-        // docs/integration.md §2: free auto-deinits if still initialized.
         (void)ucsi_ppm_deinit(ppm);
     }
     free(ppm);
@@ -141,15 +130,12 @@ UcsiPpmStatus ucsi_ppm_init(UcsiPpm* ppm, const UcsiPpmConfig* config) {
     ucsi_ppm_cmd_reset_state(ppm);
     ppm->pending_flags = 0u;
 
-    // docs/integration.md §2: bring up L4 (FUSB302). Any I²C error stops init.
     UcsiPpmStatus s = ucsi_ppm_phy_init(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
-    // Step 5: kick L3 Type-C SM into initial Unattached.* (or Disabled).
     s = ucsi_ppm_tc_init(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
-    // PRL state (MessageID counters etc) starts clean.
     (void)ucsi_ppm_prl_init(ppm);
     (void)ucsi_ppm_pe_init(ppm);
 
@@ -161,8 +147,8 @@ UcsiPpmStatus ucsi_ppm_deinit(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
 
-    // Tear down in reverse order: stop toggling first so SWITCHES0/1
-    // resets in phy_deinit aren't fighting the toggle state machine.
+    // Type-C first: it stops the toggle, which would otherwise fight the
+    // termination writes of phy_deinit.
     (void)ucsi_ppm_tc_deinit(ppm);
     (void)ucsi_ppm_phy_deinit(ppm);
 
@@ -180,13 +166,11 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
     ucsi_ppm_cmd_reset_state(ppm);
 
     // Type-C tears the session down as a detach would and re-inits the chip
-    // on the way (docs/integration.md §5, docs/ucsi-commands.md §7 PPM_RESET).
+    // on the way (docs/integration.md §5).
     const UcsiPpmStatus s = ucsi_ppm_tc_reset(ppm);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
     (void)ucsi_ppm_prl_reset(ppm);
-    // The partner, if any, is gone with the session: the next one is met at
-    // R3.0 (docs/protocol.md §7).
     ucsi_ppm_prl_reset_spec_rev(ppm);
     (void)ucsi_ppm_pe_reset(ppm);
 
@@ -216,8 +200,6 @@ UcsiPpmStatus ucsi_ppm_register_write(UcsiPpm* ppm, uint16_t offset, uint16_t le
     if(length == 0) return UcsiPpmStatusOk;
     if(range_touches_readonly(offset, length)) return UcsiPpmStatusInvalidArg;
 
-    // Apply byte-by-byte to skip the RESERVED zones silently
-    // (docs/ucsi-commands.md §1).
     const uint16_t end = (uint16_t)(offset + length);
     for(uint16_t i = offset; i < end; ++i) {
         const bool in_reserved1 = (i == UCSI_PPM_OFFSET_RESERVED1);
@@ -227,23 +209,16 @@ UcsiPpmStatus ucsi_ppm_register_write(UcsiPpm* ppm, uint16_t offset, uint16_t le
         ppm->regfile[i] = buf[i - offset];
     }
 
-    // A non-zero write to CONTROL[0] (Command opcode byte) triggers L2
-    // command dispatch (docs/ucsi-commands.md §2).
     if(offset == UCSI_PPM_OFFSET_CONTROL_COMMAND && ppm->regfile[UCSI_PPM_OFFSET_CONTROL_COMMAND] != 0) {
         ucsi_ppm_cmd_dispatch(ppm);
-        // A command that asked PE to talk to the partner — SET_PDR, SET_UOR,
-        // SET_POWER_LEVEL — queued a message. Nothing is being received here,
-        // so the half-duplex reason to wait does not apply: send it now rather
-        // than leave it for whenever the next tick happens.
+        // Nothing is being received here, so a message the command queued
+        // goes out now rather than at the next tick.
         ucsi_ppm_prl_flush_tx(ppm);
     }
 
     return UcsiPpmStatusOk;
 }
 
-// L4 → L3 event sink. Each event kind is meaningful to exactly one of the
-// L3 layers in v1, but we fan out to all of them and let each filter what
-// it cares about. Cheap (most handlers exit immediately on default branch).
 static void phy_event_sink_to_l3(void* ctx, const UcsiPpmPhyEvent* event) {
     UcsiPpm* ppm = (UcsiPpm*)ctx;
     ucsi_ppm_tc_handle_phy_event(ppm, event);
@@ -255,57 +230,36 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
 
-    // Drain FUSB302 IRQ if the ISR-context caller flagged one.
-    //
-    // INT_N is a level, not a pulse: the chip holds it low until every
-    // interrupt register reads back clear. A flag that gets set while we are
-    // mid-pump therefore never produces a second falling edge, and an
-    // edge-triggered caller goes deaf until its next fallback poll — long
-    // enough for a chatty partner's Soft_Reset to time out and escalate to
-    // Hard Reset. So keep pumping while the pin says there is more.
-    //
-    // Taken with an atomic read-modify-write: the notifications may run from
-    // an interrupt, between this load and the store that would otherwise
-    // follow it (docs/integration.md §2).
+    // INT_N is a level: pump while it stays low, with a send point after each
+    // pump (docs/protocol.md §3). The flags are taken atomically, as the
+    // notifications may run from an interrupt (docs/integration.md §2).
     uint32_t flags = __atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
     if(flags & UCSI_PPM_PENDING_PHY_IRQ) {
         bool drained = false;
         for(uint32_t i = 0u; i < UCSI_PPM_PHY_IRQ_DRAIN_LIMIT && !drained; i++) {
             (void)ucsi_ppm_phy_pump(ppm, phy_event_sink_to_l3, ppm);
-            // The receive FIFO is empty as of this pass, so the half-duplex PHY
-            // is free: now is when an answer PE queued while we were reading may
-            // go out. Between passes rather than after the loop, so a partner
-            // that keeps talking cannot hold our reply past SenderResponse.
-            // The flush itself looks at the pin and defers to the next pass
-            // while the chip has more to tell.
             ucsi_ppm_prl_flush_tx(ppm);
-            // Nothing left to service, or no pin to read: the caller polls,
-            // one pump is all we can do.
+            // Without an INT_N pin this reads false: one pump per tick.
             drained = !ucsi_ppm_phy_int_asserted(ppm);
         }
         if(!drained) UCSI_LOG_W(ppm, "int still asserted after %u pumps", (unsigned)UCSI_PPM_PHY_IRQ_DRAIN_LIMIT);
     }
-    // Power-supply settled signal from caller — drives PE source-side
-    // PS_RDY emission.
     flags = __atomic_fetch_and(&ppm->pending_flags, ~UCSI_PPM_PENDING_POWER_SUPPLY_RDY, __ATOMIC_SEQ_CST);
     if(flags & UCSI_PPM_PENDING_POWER_SUPPLY_RDY) {
         ucsi_ppm_pe_on_power_supply_ready(ppm);
     }
 
-    // Advance time-dependent TC state (AttachWait debounce expiry today).
     ucsi_ppm_tc_tick(ppm);
     ucsi_ppm_pe_tick(ppm);
 
-    // After both state machines have settled, so a contract that just came up
-    // is reported instead of the Rp advertisement it replaces.
+    // After both state machines, so a contract that just came up is reported
+    // instead of the Rp advertisement it replaces; our own Rp likewise
+    // follows what PE just decided.
     ucsi_ppm_tc_update_sink_current_limit(ppm);
-    // Same reason, mirrored: our own Rp follows what PE just decided. Cheap
-    // when nothing moved — the write is change-gated.
     ucsi_ppm_tc_update_source_rp(ppm);
 
-    // Anything the tick itself queued — a source-capability retransmission, or a
-    // message an OPM command asked for just before this tick — leaves here. The
-    // drain loop above only flushes what PE answered while reading.
+    // What the tick itself queued; the loop above only sent what PE answered
+    // while reading.
     ucsi_ppm_prl_flush_tx(ppm);
 
     return UcsiPpmStatusOk;
@@ -328,8 +282,7 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
 UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
-    // Safe from any context, the tick's own read-modify-write included
-    // (docs/integration.md §2).
+    // Safe from any context (docs/integration.md §2).
     (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
     return UcsiPpmStatusOk;
 }

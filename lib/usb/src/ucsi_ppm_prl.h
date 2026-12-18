@@ -1,15 +1,6 @@
 #pragma once
 
-// L3 PRL (Protocol Layer) — thin layer between PE and FUSB302.
-// Behaviour: docs/protocol.md. FUSB302 handles most of PRL in hardware
-// (auto-GoodCRC, auto-retry, CRC32), so the software responsibilities
-// reduce to:
-//   - MessageID stamping on TX (PD R3.0 §6.2.1.1.4 / §6.8.1).
-//   - Duplicate detection on RX (per-SOP MessageIDCounter tracking).
-//   - State reset on Hard Reset / Soft Reset / detach.
-//   - Routing PD messages between PE and the PHY FIFOs.
-//
-// v1 only handles SOP. SOP'/SOP'' are reserved for future cable comms.
+// PD protocol layer between PE and the FUSB302, SOP only: docs/protocol.md.
 
 #include "ucsi_ppm.h"
 #include "ucsi_ppm_i.h"
@@ -19,54 +10,47 @@
 extern "C" {
 #endif
 
-// Resets PRL state to "session start". prl_init runs from ucsi_ppm_init;
-// prl_reset on every Hard Reset, detach and PPM reset, where the chip's FIFOs
-// are emptied too; prl_soft_reset before our Soft_Reset, which leaves the
-// chip alone (docs/protocol.md §7).
+// prl_init runs from ucsi_ppm_init; prl_reset on every Hard Reset, detach and
+// PPM reset, and also restarts the revision; prl_soft_reset before our
+// Soft_Reset, keeping the revision. None touches the chip (docs/protocol.md §7).
 UcsiPpmStatus ucsi_ppm_prl_init(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm);
 
-/** Puts the queued outgoing message, if any, on the wire. Called once the RX
- * FIFO is drained — see ucsi_ppm_prl_send_message for why answers wait.
- * A frame waiting to be retried after a collision goes out here too, after
- * anything PE queued and only once nothing else is awaiting the chip's
- * verdict. */
+// The send point (docs/protocol.md §5): puts the next queued frame, or else a
+// parked retry, on the wire, unless INT_N is low or the chip's one transmit
+// FIFO is busy. With nothing to send it stages the GoodCRC for the partner's
+// next frame.
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm);
 
-/** Milliseconds until a frame PRL holds back may go out — a queued answer
- * or a retry waiting for the chip's verdict on the frame in flight, or for a
- * software GoodCRC to clear the wire. UCSI_PPM_NO_TIMEOUT when nothing waits.
- * The verdict normally arrives as an interrupt; this is the fallback tick. */
+// Milliseconds until a held-back frame may go out: the wait for the verdict
+// on the frame in flight, for a software GoodCRC to clear the wire, or for the
+// next try of a refused write. UCSI_PPM_NO_TIMEOUT when nothing is queued or
+// parked. The fallback for a verdict interrupt that never comes.
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm);
 
-/** Drops a frame parked for retry after a collision. For PE to call when the
- * message that just arrived made that frame obsolete — a Source that
- * re-advertised its capabilities will get a fresh Request, not the one that
- * collided with the advertisement. Nothing to do when no retry is parked. */
+// Drops a parked retry the message that just arrived made obsolete: a Source
+// that re-advertised gets a fresh Request, not the one that collided. No-op
+// with no retry parked.
 void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm);
 
-/** The chip's retry count for the partner's revision: nRetryCount, 2 for
- * R3.0 and 3 for R2.0 (docs/protocol.md §1). TC writes it at attach and at
- * the rebuild after a Hard Reset; PRL rewrites it when the revision steps
- * down. */
+// nRetryCount for the partner's revision (docs/protocol.md §1). TC writes it
+// to the chip at attach and at the rebuild after a Hard Reset; PRL rewrites it
+// when the revision steps down.
 uint8_t ucsi_ppm_prl_retry_count(const UcsiPpm* ppm);
 
-/** Restores the advertised PD revision to R3.0. Belongs to detach only: the
- * revision describes the partner, so it outlives Soft_Reset and Hard Reset and
- * dies with the connection. */
+// Restores the advertised PD revision to R3.0, for a new partner or after a
+// Hard Reset (docs/protocol.md §7). A Soft_Reset keeps the revision.
 void ucsi_ppm_prl_reset_spec_rev(UcsiPpm* ppm);
 
-// Stamps the current MessageID into `msg->header` (overwriting bits 11:9)
-// and forwards to ucsi_ppm_phy_send_message. On success the next-MessageID
-// counter advances (mod 8). The caller's `msg` is mutated in place.
+// Queues a copy of `msg`; the MessageID is stamped when a send point hands it
+// to the chip. UcsiPpmStatusBusy when the queue is full, the frame dropped.
 UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg);
 
-// Routes a PHY event to PRL: MessageRx drains the FIFO and dedups; Hard
-// Reset events reset PRL counters; TxSuccess / TxRetryFail retire the frame
-// in flight; Collision parks it for a retry (or, past PRL_COLLISION_RETRY_MAX,
-// hands PE a TxRetryFail). Other event kinds are ignored — they belong to TC
-// or other layers.
+// MessageRx drains the receive FIFO; Hard Reset events reset PRL; TxSuccess
+// and TxRetryFail retire the frame in flight; Collision parks it for a retry,
+// or past PRL_COLLISION_RETRY_MAX gives PE a TxRetryFail. Other events are
+// not PRL's.
 void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
 
 #ifdef __cplusplus

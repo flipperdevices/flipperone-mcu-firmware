@@ -7,11 +7,8 @@
 extern "C" {
 #endif
 
-/** USB identity of the device: the USB-IF Vendor ID and our Product ID.
- * The device descriptor and the PD identity (Source_Capabilities_Extended,
- * later the Product VDO) describe the same product, so they read it from
- * here. The bootloader is a different device with its own PID in
- * furi_hal_otp.c. */
+/** VID and PID of the USB device descriptor and the PD identity. The
+ * bootloader has its own PID in furi_hal_otp.c. */
 #define FURI_HAL_USB_VID 0x37C1
 #define FURI_HAL_USB_PID 0xF101
 

@@ -9,8 +9,7 @@
 #define BQ25798_DEVICE_PART_NUMBER        0b011 //BQ25798
 #define BQ2579X_MAX_INPUT_DEFAULT_CURRENT 500 // mA
 
-
-// VINDPM register range (datasheet §9.5.1.4): 8 bits, 100 mV per LSB.
+// VINDPM register range (BQ25798 datasheet §7.5.1.4, REG05): 8 bits, 100 mV per LSB.
 #define BQ2579X_VINDPM_MIN_MV 3600
 #define BQ2579X_VINDPM_MAX_MV 22000
 
@@ -190,9 +189,9 @@ Bq2579xStatus bq2579x_load_default_config(Bq2579x* instance) {
             break;
         }
 
-        // Disable Dp/Dm detection. D+/D- are unconnected on this hardware, so
-        // BC1.2 would read floating pins — and its verdict lands straight in
-        // the input current limit, overriding what Type-C and PD told us.
+        // Disable Dp/Dm detection. D+/D- are unconnected on this hardware, and
+        // a BC1.2 verdict on floating pins would override the input current
+        // limit Type-C and PD set.
         Bq2579xChargerControl2RegBits charger_control_2 = {0};
         res = bq2579x_write_reg8(instance, Bq2579xRegChargerControl2, *(uint8_t*)&charger_control_2);
         if(res != Bq2579xStatusOk) {
@@ -222,12 +221,9 @@ Bq2579xStatus bq2579x_load_default_config(Bq2579x* instance) {
         if(res != Bq2579xStatusOk) {
             break;
         }
-        // ICO probes upward past the configured input current limit to find
-        // what the source can really deliver. That is the right thing only
-        // for a source that never tells us — with a PD contract or a Type-C
-        // Rp advertisement the limit is known, and overshooting it browns the
-        // source out. Off by default; whoever knows the port's state turns it
-        // on via bq2579x_ico_enable().
+        // ICO off: its overdraw Hard Resets a partner that is still
+        // negotiating PD. Whoever knows the port's state turns it on via
+        // bq2579x_ico_enable().
         charger_control_0.en_ico = 0;
         res = bq2579x_write_reg8(instance, Bq2579xRegChargerControl0, *(uint8_t*)&charger_control_0);
         if(res != Bq2579xStatusOk) {
@@ -441,9 +437,8 @@ Bq2579xStatus bq2579x_set_input_voltage_limit_mv(Bq2579x* instance, uint16_t inp
     furi_check(instance);
     if(input_voltage_limit < BQ2579X_VINDPM_MIN_MV) input_voltage_limit = BQ2579X_VINDPM_MIN_MV;
     if(input_voltage_limit > BQ2579X_VINDPM_MAX_MV) input_voltage_limit = BQ2579X_VINDPM_MAX_MV;
-    // 100 mV per LSB, no offset. Truncating rather than rounding keeps the
-    // threshold at or below what the caller asked for, so a rounding step can
-    // never make us give up on a source we were told to tolerate.
+    // 100 mV per LSB, no offset. Truncating keeps the threshold at or below
+    // what the caller asked for.
     const uint8_t raw = (uint8_t)(input_voltage_limit / 100u);
     Bq2579xStatus res = bq2579x_write_reg8(instance, Bq2579xRegInputVoltageLimit, raw);
     if(res != Bq2579xStatusOk) {

@@ -86,11 +86,9 @@ typedef bool (*I2CRegionWriteFn)(void* context, uint16_t offset, const uint8_t* 
  *
  * Reads are served by the I2C ISR from read_buffer, so it must be in RAM
  * (checked here). The owner updates it under with_i2c_register so that the
- * host never reads a half-updated buffer; the ISR copies the region at the
- * first byte of a read transaction and serves the rest of it from the copy,
- * so a multi-byte field read in one transaction is one value even when the
- * owner refreshes the buffer between its bytes. The copy's buffer is sized
- * here to the longest readable region, before the slave starts.
+ * host never reads a half-updated buffer; the ISR serves a read transaction
+ * from a copy taken at its first byte, so one transaction reads one image.
+ * The copy is allocated here, so register before the slave starts.
  *
  * @param base Region start address, must be even.
  * @param length Region size in bytes.

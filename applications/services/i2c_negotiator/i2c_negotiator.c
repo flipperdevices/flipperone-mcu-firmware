@@ -312,30 +312,23 @@ static void i2c_negotiator_setup_backlight(I2CNegotiator* instance) {
     furi_state_subscribe(led_get_backlight_time_state(instance->led), i2c_negotiator_backlight_timeout_callback, NULL);
 }
 
-// The intercom map and the PD stack must agree on the size of the window the
-// region maps between them.
 static_assert(I2C_UCSI_REG_UCSI_LENGTH == USB_PD_UCSI_REGFILE_SIZE, "UCSI window size mismatch");
 
-// UCSI transport. Host reads are served by the I2C slave ISR straight from
-// the stack's register file image, which the stack updates under the
-// register lock (pd.c). Host writes land in CONTROL or MESSAGE_OUT; the
-// stack dispatches the command on the last byte of CONTROL.
+// The UCSI window: lib/usb/docs/integration.md §5.
 static bool i2c_negotiator_ucsi_write(void* context, uint16_t offset, const uint8_t* data, size_t length) {
     UsbPd* usb_pd = context;
     return usb_pd_ucsi_write(usb_pd, offset, length, data);
 }
 
-// The PPM has news for the host (CCI updated). Runs on the PD worker thread
-// after the register file image is refreshed, so the host is free to read CCI
-// the moment the line drops.
+// PD worker thread, after the image is refreshed: the host may read CCI as
+// soon as the line drops.
 static void i2c_negotiator_ucsi_alert(void* context) {
     UNUSED(context);
     with_i2c_register({ i2c_register_set_interrupt(I2C_UCSI_INTERRUPT_REG_ADDRESS, 1 << I2C_UCSI_INTERRUPT_REG_BIT_UCSI); });
 }
 
-// Skipped entirely if the PD stack failed to come up: with no region mapped
-// the host reads VERSION as 0, which is how a UCSI driver detects the absence
-// of a PPM.
+// With no window mapped the host reads VERSION as 0, which tells the UCSI
+// driver there is no PPM.
 static void i2c_negotiator_setup_ucsi(I2CNegotiator* instance) {
     UsbPd* usb_pd = pd_get_usb_pd(instance->pd);
     if(!usb_pd) {

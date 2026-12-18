@@ -1,14 +1,6 @@
-// USB-C Power Delivery service.
-//
-// Owns the PD/UCSI stack (lib/usb_v2) and everything product-specific about
-// it: the power path (bq25792 OTG through the power service) and the Type-C
-// policy below. The stack runs on its own thread, so this service's event
-// loop exists for the request API — callers post a message and, when they
-// need the result, wait on an api_lock.
-//
-// Exposing UCSI to an external OPM is NOT done here: this service only hands
-// out the UsbPd handle via pd_get_usb_pd(), and the transport (i2c_negotiator)
-// maps it into the intercom register space.
+// USB-C PD service: the product hooks and policy of the lib/usb_v2 runtime
+// (lib/usb/docs/integration.md §6, §7). UCSI is exposed to the OPM by
+// i2c_negotiator, not here.
 
 #include "pd.h"
 
@@ -24,26 +16,23 @@
 
 #define PD_MAX_MESSAGES (8)
 
-// Floor applied when the port grants nothing (detached, or sourcing). Low
-// enough to be safe on any USB port, high enough to keep charging alive.
+// Input limit when the port grants nothing: safe on any USB port, enough for
+// the MCU alone.
 #define PD_SINK_MIN_INPUT_MA (100u)
 
-// The most a PDO installed over UCSI SET_PDOS may promise: the ceilings the
-// lists in pd_config_fill are built to. Sourcing is bounded by the product's
-// 20 W source rating, sinking by the charger's input stage, both by the 3 A
-// the connector is rated for, and no host gets to advertise past that.
+// Ceilings for a PDO installed over UCSI SET_PDOS, the ones the
+// pd_config_fill lists are built to: the 20 W source rating, the charger's
+// input stage and the connector's 3 A.
 #define PD_SOURCE_MAX_MV (9000u)
 #define PD_SINK_MAX_MV   (20000u)
 #define PD_PDO_MAX_MA    (3000u)
 
-// VINDPM as a fraction of the contract voltage. The threshold has to sit low
-// enough that the source's own ±5% tolerance plus the drop across cable and
-// contacts never reaches it — tripping it needlessly throttles a healthy
-// charger — and high enough that a source actually collapsing is caught long
-// before it browns out. 85% clears both at every voltage we request.
+// VINDPM as a fraction of the contract voltage: below the source's ±5%
+// tolerance plus the cable drop, so a healthy source is not throttled, and
+// high enough to catch a collapsing source before it browns out.
 #define PD_SINK_VINDPM_PERCENT (85u)
-// Floor for the 5 V case, where 85% would land under the charger's own
-// operating point. Matches what the hardware picks for itself at vSafe5V.
+// Floor for 5 V, where the percentage would land under the charger's own
+// operating point; the hardware picks the same at vSafe5V.
 #define PD_SINK_VINDPM_MIN_MV  (4400u)
 
 struct Pd {
@@ -51,25 +40,22 @@ struct Pd {
     FuriMessageQueue* message_queue;
 
     Power* power;
-    // NULL if the FUSB302 failed to come up. The service and its record
-    // exist either way, so callers get an honest answer instead of blocking
-    // forever on furi_record_open.
+    // NULL if the FUSB302 failed to come up. The record exists either way,
+    // so callers get an answer instead of blocking on furi_record_open.
     UsbPd* usb_pd;
 
     FuriCallback ucsi_alert_callback;
     void* ucsi_alert_context;
 
     // Whether the battery could carry the device through losing VBUS.
-    // Refreshed from the fuel gauge on this service's thread; read by the PD
-    // stack from its worker, where a trip to the I2C bus is not welcome.
+    // Refreshed on this service's thread, read on the UsbPd worker.
     FuriEventLoopTimer* alt_power_timer;
     volatile bool alt_power_ok;
 
-    // The charger's input limits as the stack last decided them, applied by
-    // this service's thread. Written on the UsbPd worker, read here, under
-    // the critical section; one apply message is in the queue at a time, so
-    // a value that changes twice before the thread gets to it is applied
-    // once, at its latest, and never dropped.
+    // The charger's input limits as the stack last decided them. Written on
+    // the UsbPd worker, read on this service's thread, under the critical
+    // section. One apply message is queued at a time, so a value that
+    // changes twice before it runs is applied once, at its latest.
     uint16_t input_limit_ma;
     bool input_limit_probe_allowed;
     uint16_t input_voltage_limit_mv;
@@ -91,10 +77,8 @@ typedef struct {
 #define PD_INPUT_LIMIT_CURRENT (1u << 0)
 #define PD_INPUT_LIMIT_VOLTAGE (1u << 1)
 
-// UsbPd callbacks (UsbPd worker thread)
-//
-// Logged through usb_pd_log: on the worker thread a line waits for the end
-// of the tick instead of holding the PD engine on the UART.
+// The hooks run on the UsbPd worker and log through usb_pd_log, which holds
+// a line until the end of the tick instead of holding PD on the UART.
 
 static void pd_vbus_source_set(void* context, bool enable) {
     Pd* instance = context;
@@ -102,7 +86,7 @@ static void pd_vbus_source_set(void* context, bool enable) {
     // VBUS fights it, and nothing else in the trace would show who asked.
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus source %s", enable ? "on" : "off");
     if(enable) {
-        // Start at vSafe5V; the partner's Request retunes us via pd_power_supply_set.
+        // The partner's Request retunes it via pd_power_supply_set.
         if(!power_bq2579x_set_otg_params(instance->power, 5000, 1500)) {
             usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/1.5A failed");
         }
@@ -114,29 +98,19 @@ static void pd_vbus_source_set(void* context, bool enable) {
     }
 }
 
-// Below this the battery is treated as unable to carry the device on its own.
-// A connector reset itself is short (tErrorRecovery plus the partner's
-// re-attach, well under a second), so this is a margin against the fuel
-// gauge's accuracy near empty rather than a capacity budget.
+// A loss of VBUS is short (tErrorRecovery plus the partner's re-attach), so
+// this is a margin against the fuel gauge's accuracy near empty, not a
+// capacity budget.
 #define PD_ALT_POWER_MIN_SOC_PERCENT (5u)
 
-// How often the cached answer is refreshed. State of charge moves by a
-// percent every few minutes at most, so this is generous; it exists so the
-// value a reset is decided on is never older than one period.
+// State of charge moves a percent in minutes at most.
 #define PD_ALT_POWER_REFRESH_MS (10000u)
 
-// Whether losing VBUS would leave the device powered. The PD stack asks this
-// before a host-requested CONNECTOR_RESET while we sink from the partner
-// (UCSI 3.0 §6.5.3, dead battery): the reset opens CC and the charger cuts
-// VBUS, so the answer has to be a battery that is present and holds a
-// usable charge. Presence is read off the fuel gauge having come up — the
-// gauge sits inside the pack — and charge off its relative state of charge
-// and its own Fully Discharged flag.
-//
-// Runs on this service's thread, on a timer: the reads block on the power
-// service and the I2C bus, which must not happen on the PD worker, where the
-// stack asks the question. Any read failure counts as no battery — refusing
-// a reset is the safe way to be wrong.
+// The answer has_alt_power gives (integration.md §6), refreshed on this
+// service's thread because the reads block on the power service and the I2C
+// bus. Battery presence is the fuel gauge having come up: the gauge sits
+// inside the pack. Any read failure counts as no battery: refusing is the
+// safe way to be wrong.
 static void pd_alt_power_refresh(void* context) {
     Pd* instance = context;
 
@@ -166,15 +140,12 @@ static void pd_alt_power_refresh(void* context) {
     instance->alt_power_ok = ok;
 }
 
-// UsbPd worker thread, from inside a UCSI command. Only the cached flag: no
-// bus, no blocking, nothing a PD timer could miss.
+// Only the cached flag: no bus on the worker.
 static bool pd_has_alt_power(void* context) {
     Pd* instance = context;
     return instance->alt_power_ok;
 }
 
-// UsbPd worker thread, from inside a UCSI command. Pure arithmetic on the
-// list the OPM proposes, nothing touches the hardware here.
 static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdos) {
     Pd* instance = context;
     const uint16_t max_mv = source ? PD_SOURCE_MAX_MV : PD_SINK_MAX_MV;
@@ -199,13 +170,10 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
     return true;
 }
 
-// UsbPd worker thread, same as pd_vbus_source_set and with the same blocking
-// trip to the power service. Only ever called between OTG going off and VBUS
-// reaching vSafe0V, in a source→sink PR_Swap, when the partner is waiting on
-// our PS_RDY, or in a Hard Reset as source, when the partner is reset and
-// nothing on the bus needs servicing. The bq25792
-// pull-down is 6 kΩ — ~0.8 mA at 5 V — so this helps a partner without a
-// bleed of its own but is no substitute for one on large bulk capacitance.
+// Blocks on the power service; called only while VBUS drains to vSafe0V,
+// when no frame is due (integration.md §6). The BQ2579x pull-down is 6 kΩ:
+// it helps a partner without a bleed of its own, but is no substitute for
+// one on large bulk capacitance.
 static void pd_vbus_discharge_set(void* context, bool enable) {
     Pd* instance = context;
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus discharge %s", enable ? "on" : "off");
@@ -224,11 +192,9 @@ static bool pd_power_supply_set(void* context, uint16_t voltage_mv, uint16_t cur
     return true;
 }
 
-// Asks the service thread to apply the input limits in the slots. One
-// message at a time: while one is queued the slots are read when it runs,
-// so a newer value only has to be in them. A queue full of reset requests,
-// which never happens in practice, leaves the slots dirty for the next
-// message of any kind to apply.
+// One message at a time: a queued one reads the slots when it runs. A queue
+// full of reset requests leaves the slots dirty for the next message of any
+// kind to apply.
 static void pd_queue_apply_input_limits(Pd* instance) {
     FURI_CRITICAL_ENTER();
     const bool queue = !instance->input_limits_queued;
@@ -245,34 +211,19 @@ static void pd_queue_apply_input_limits(Pd* instance) {
     }
 }
 
-// Applies what the port allows us to draw to the charger's input limit.
-//
-// This closes the failure that dominated bring-up: bq25792 boots configured
-// for its own maximum and starts optimizing input current the moment VBUS
-// appears, roughly 190 ms in. PD negotiation lands in the same window, so
-// whichever won the race decided the outcome — when the charger won it
-// pulled the source below its Type-C advertisement, the BMC frames on CC
-// arrived corrupted, and the source Hard Reset the connection.
+// Input Current Optimization draws past the limit until the source sags: a
+// partner that is still negotiating sees corrupted BMC on CC and Hard Resets.
+// So ICO only for a Type-C-only partner.
 static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPpmSinkLimitSource source) {
     Pd* instance = context;
 
-    // Input Current Optimization deliberately draws past the configured limit
-    // until the source sags, to find what it can really deliver. That is only
-    // acceptable once nobody is negotiating any more: a partner still in the
-    // middle of PD sees the overdraw as a fault and Hard Resets the link, and
-    // ICO starts the moment VBUS appears — long before a contract exists.
     const bool probe_allowed = source == UcsiPpmSinkLimitTypeCOnly;
     static const char* const source_names[] = {"none", "type-c Rp", "type-c only", "pd contract"};
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "input limit: %u mA (%s, ico %s)", current_ma, source_names[source], probe_allowed ? "on" : "off");
 
-    // Runs on the PD worker thread, in the middle of PD event handling.
-    // power_bq2579x_set_input_current_limit_ma() blocks on the power service
-    // thread and then talks I2C on the same bus the FUSB302 is on, so calling
-    // it from here stalls PD exactly when frames need servicing. Hand it to
-    // our own thread instead and return immediately.
+    // The charger is set on the service thread: the power service call
+    // blocks and uses the FUSB302's I2C bus while frames may need servicing.
     FURI_CRITICAL_ENTER();
-    // Never leave the charger above what the port grants;
-    // PD_SINK_MIN_INPUT_MA keeps it alive when nothing is granted at all.
     instance->input_limit_ma = current_ma > 0u ? current_ma : PD_SINK_MIN_INPUT_MA;
     instance->input_limit_probe_allowed = probe_allowed;
     instance->input_limits_dirty |= PD_INPUT_LIMIT_CURRENT;
@@ -280,9 +231,8 @@ static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPp
     pd_queue_apply_input_limits(instance);
 }
 
-// The host reads the UCSI register file straight out of the stack's image
-// from the I2C slave ISR, which runs above FURI_CRITICAL: the image is
-// updated under the register lock so the host never sees half a field.
+// The host reads the image from the I2C slave ISR, which FURI_CRITICAL does
+// not mask: the register lock keeps it from seeing half a field.
 static uint32_t pd_ucsi_lock(void* context) {
     UNUSED(context);
     return i2c_registers_lock();
@@ -296,8 +246,8 @@ static void pd_ucsi_unlock(void* context, uint32_t state) {
 static void pd_ucsi_alert(void* context) {
     Pd* instance = context;
 
-    // Snapshot the pair so a concurrent pd_set_ucsi_alert_callback cannot
-    // pair a new callback with a stale context.
+    // A concurrent pd_set_ucsi_alert_callback must not pair a new callback
+    // with a stale context.
     FURI_CRITICAL_ENTER();
     const FuriCallback callback = instance->ucsi_alert_callback;
     void* callback_context = instance->ucsi_alert_context;
@@ -326,19 +276,12 @@ static const char* pd_connector_state_str(UcsiPpmConnectorState state) {
     return "?";
 }
 
-// Runs on the UsbPd worker thread. The PD stack itself is silent, so this is
-// the only place the connector's behaviour shows up in the log — keep it,
-// bring-up on the host side is unreadable without it.
-// Keeps VINDPM in step with the voltage we actually negotiated. The charger
-// derives its own threshold from the VBUS present when the adapter appears,
-// which is always vSafe5V, and never revisits it — so after a 15 V contract it
-// would sit near 4.4 V and hold full input current while the source collapsed
-// all the way down, instead of backing off. Equally important in the other
-// direction: a threshold left at 12.75 V when the contract drops back to 5 V
-// would trip immediately and cut input current to nothing.
+// The charger derives VINDPM from VBUS when the adapter appears, always
+// vSafe5V, and never revisits it (integration.md §6). Left there under a
+// higher contract it would not back off a collapsing source; left at a high
+// contract's value after a drop to 5 V it would cut input current to nothing.
 static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
-    // Only meaningful while we consume. Sourcing runs through OTG, where this
-    // register does not participate.
+    // VINDPM does not apply to OTG.
     if(event->contract.contract_in_place && event->contract.is_source) return;
 
     uint32_t vindpm_mv = PD_SINK_VINDPM_MIN_MV;
@@ -347,8 +290,7 @@ static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
         if(vindpm_mv < PD_SINK_VINDPM_MIN_MV) vindpm_mv = PD_SINK_VINDPM_MIN_MV;
     }
 
-    // Same reasoning as the input current limit: we are on the UsbPd worker
-    // thread and the power service call blocks on I2C.
+    // Set on the service thread, as the input current limit.
     FURI_CRITICAL_ENTER();
     instance->input_voltage_limit_mv = (uint16_t)vindpm_mv;
     instance->input_limits_dirty |= PD_INPUT_LIMIT_VOLTAGE;
@@ -389,7 +331,6 @@ static bool pd_handle_reset_config(Pd* instance) {
     return true;
 }
 
-// Service thread. Takes the dirty slots and applies them to the charger.
 static void pd_apply_input_limits(Pd* instance) {
     FURI_CRITICAL_ENTER();
     const uint8_t dirty = instance->input_limits_dirty;
@@ -401,8 +342,8 @@ static void pd_apply_input_limits(Pd* instance) {
     FURI_CRITICAL_EXIT();
 
     if(dirty & PD_INPUT_LIMIT_CURRENT) {
-        // Order matters on the way up: stop the optimizer before raising the
-        // ceiling, so it cannot be mid-probe with the new number.
+        // ICO off before the limit changes, so it cannot be mid-probe with
+        // the new number.
         if(!probe_allowed && !power_bq2579x_ico_enable(instance->power, false)) {
             FURI_LOG_W(TAG, "ico disable failed");
         }
@@ -412,19 +353,14 @@ static void pd_apply_input_limits(Pd* instance) {
         if(probe_allowed && !power_bq2579x_ico_enable(instance->power, true)) {
             FURI_LOG_W(TAG, "ico enable failed");
         }
-        // No read-back here on purpose. Verifying what the charger ended up
-        // with costs two more I2C transactions on the bus the FUSB302 shares,
-        // issued from a blocking cross-thread call, and this path runs on every
-        // contract change. That delay lands squarely inside PD negotiation: the
-        // partner's request goes unserviced, its SenderResponseTimer expires and
-        // it Soft_Resets, which drops the contract and brings us straight back
-        // here. Diagnostics do not belong on a bus the protocol depends on.
+        // No read-back: two more transactions on the FUSB302's bus on every
+        // contract change delay PD until the partner's SenderResponseTimer
+        // expires and it Soft_Resets, dropping the contract.
     }
     if(dirty & PD_INPUT_LIMIT_VOLTAGE) {
         if(!power_bq2579x_set_input_voltage_limit_mv(instance->power, vindpm_mv)) {
             FURI_LOG_W(TAG, "vindpm %u mV failed", vindpm_mv);
         }
-        // Same reasoning as above: no verification read on the shared bus.
     }
 }
 
@@ -467,11 +403,7 @@ static void pd_send_message(Pd* instance, const PdMessage* message) {
     }
 }
 
-// Everything the PD stack cannot know about the product: what we are willing
-// to source, what we are willing to sink, and how the connector behaves.
-// Policy is spelled out here in full even where it matches the library
-// default — this is the one place that decides how the port behaves, and it
-// should not silently change if a default in lib/usb_v2 ever does.
+// Policy is set even where it matches the default (integration.md §7).
 static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     usb_pd_config_init_default(config);
 
@@ -488,32 +420,25 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->ucsi_lock = pd_ucsi_lock;
     config->ucsi_unlock = pd_ucsi_unlock;
 
-    // FUSB302 INT_N is wired both into the main expander and straight to this
-    // pin. We take the direct line: no I2C round trip through the expander to
-    // find out who interrupted, and no dependency on the expander's own
-    // interrupt configuration. The pin is named after the headset interrupt
-    // it was originally meant for and is otherwise unused.
+    // INT_N also reaches the main expander; the direct line saves an I2C
+    // round trip to learn who interrupted. The pin is named after a headset
+    // interrupt and is otherwise unused.
     config->irq_gpio = &gpio_cpu_audio_hp_int;
 
     config->cc_operation_mode = UcsiPpmCcModeDrp;
-    // 15 W guaranteed to any sink (the VIF's PD_Power_As_Source_Guaranteed):
-    // 5 V at 3 A, so Rp says 3 A.
+    // The VIF's PD_Power_As_Source_Guaranteed, 15 W at 5 V.
     config->source_rp_current = UcsiPpmRpCurrent3A;
 
-    // Source, the VIF's list less PPS: 20 W PDP, vSafe5V mandatory at
-    // position 1, 9 V at the 2.22 A the PDP allows (the Power Rules, PD R3.2
-    // §10.2). Unconstrained Power (4th arg) is deliberately false — it claims
-    // mains behind us (PD R3.0 Table 6-9), and we run off one cell. The
-    // flags belong to the first PDO alone; in the others they are reserved
-    // (PD R3.2 Table 6.10). The PPS APDO of the VIF is not offered yet.
+    // The VIF's list less PPS, 20 W PDP: 9 V at the current the Power Rules
+    // allow (PD R3.2 §3.2.4, Table 3.1). Unconstrained Power (4th arg) is
+    // false: we run off one cell (PD R3.2 Table 6.8). The flags are reserved
+    // past the first PDO (PD R3.2 Table 6.10).
     config->source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
     config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2220, false, false, false, false);
     config->source_caps.count = 2;
 
-    // Sink, the VIF's list less PPS: 25 W at most (PD_Power_As_Sink), the
-    // current at each voltage the one that power allows. 12 V is the
-    // charger's best operating point and is taken whenever a source offers
-    // it at our full 1.8 A, 21.6 W; otherwise the most power wins.
+    // The VIF's list less PPS, 25 W at most (PD_Power_As_Sink). 12 V is the
+    // charger's best operating point (policy-engine.md §3).
     config->sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
     config->sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 2220, false, false, false, false, false);
     config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 1800, false, false, false, false, false);
@@ -522,11 +447,9 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->sink_caps.count = 5;
     config->sink_preferred_mv = 12000;
 
-    // The PD identity names the same product as the USB device descriptor.
-    // XID stays 0: it is USB-IF assigned with a certification we do not
-    // have. The versions are vendor defined 8-bit fields: the board revision
-    // from OTP (0 when the OTP is blank), and a firmware number we have not
-    // started counting yet.
+    // XID is USB-IF assigned with a certification we do not have. The
+    // firmware version is not counted yet; the hardware version is 0 when the
+    // OTP is blank.
     config->identity.vid = FURI_HAL_USB_VID;
     config->identity.pid = FURI_HAL_USB_PID;
     config->identity.xid = 0;
@@ -557,8 +480,8 @@ static Pd* pd_alloc(void) {
 
     instance->power = furi_record_open(RECORD_POWER);
 
-    // First answer before the stack exists, so a reset request can never find
-    // the flag unset; from then on the timer keeps it current.
+    // First answer before the stack exists, so the stack never asks before
+    // the flag is set.
     instance->alt_power_ok = false;
     pd_alt_power_refresh(instance);
     instance->input_limits_dirty = 0u;
@@ -571,7 +494,7 @@ static Pd* pd_alloc(void) {
 
     instance->usb_pd = usb_pd_alloc(&config);
     if(instance->usb_pd) {
-        // Never unsubscribed — the service lives for the lifetime of the system.
+        // Never unsubscribed: the service lives as long as the system.
         furi_pubsub_subscribe(usb_pd_get_pubsub(instance->usb_pd), pd_usb_pd_event, instance);
     } else {
         FURI_LOG_E(TAG, "Failed to initialize PD stack");

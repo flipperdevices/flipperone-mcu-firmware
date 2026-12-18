@@ -24,12 +24,9 @@
 #define BQ2579X_OTG_WATCHDOG_TIME      Bq2579xWatchdogTime0_5s
 #define BQ2579X_OTG_WATCHDOG_PERIOD_MS 350 // pet watchdog faster than 500 ms timeout
 
-// Startup input limit only. What the port actually allows is decided by the
-// Type-C Rp advertisement and then by the PD contract, and the pd service
-// applies both through power_bq2579x_set_input_current_limit_ma(). Booting at
-// the hardware maximum instead would let the charger ramp past what the
-// source permits during the ~190 ms it takes PD to negotiate, browning out
-// the source and getting the connection Hard Reset.
+// Until the pd service applies what the port grants. At the hardware maximum
+// the charger would overdraw the source while PD negotiates and get the
+// connection Hard Reset.
 #define BQ2579X_BAT_STARTUP_INPUT_CURRENT 500
 
 typedef enum {

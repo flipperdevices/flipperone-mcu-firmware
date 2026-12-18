@@ -86,19 +86,13 @@ bool power_bq2579x_usb_is_connected(Power* instance, bool* usb_connected);
 
 /** VINDPM read-back, see bq2579x_get_input_voltage_limit_mv(). */
 bool power_bq2579x_get_input_voltage_limit_mv(Power* instance, uint16_t* input_voltage_limit);
-/** VINDPM, see bq2579x_set_input_voltage_limit_mv() — must follow the PD
- * contract voltage, the hardware default only ever matches vSafe5V. */
+/** VINDPM, see bq2579x_set_input_voltage_limit_mv(). */
 bool power_bq2579x_set_input_voltage_limit_mv(Power* instance, uint16_t input_voltage_limit);
 
-/** Input Current Optimization, see bq2579x_ico_enable(). Enable it only for a
- * source whose real capability we cannot know — with a PD contract or a
- * Type-C Rp advertisement the limit is already exact and probing past it
- * browns the source out. */
+/** Input Current Optimization, see bq2579x_ico_enable(). */
 bool power_bq2579x_ico_enable(Power* instance, bool enable);
 
-/** VBUS 6 kΩ pull-down, see bq2579x_vbus_pulldown_enable(). Used by the PD
- * stack to bleed VBUS to vSafe0V after OTG goes off in a PR_Swap; off at all
- * other times. */
+/** VBUS pull-down, see bq2579x_vbus_pulldown_enable(). */
 bool power_bq2579x_vbus_pulldown_enable(Power* instance, bool enable);
 
 /** OTG overcurrent (IINDPM/IOTG) callback. Runs in the BQ2579X IRQ worker thread — keep it short. */
