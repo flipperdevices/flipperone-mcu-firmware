@@ -86,8 +86,8 @@ static void pd_vbus_source_set(void* context, bool enable) {
     // VBUS fights it, and nothing else in the trace would show who asked.
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus source %s", enable ? "on" : "off");
     if(enable) {
-        // The partner's Request retunes it via pd_power_supply_set.
-        // 3 A, what our Rp advertises to a partner that never Requests.
+        // 3 A, what our Rp advertises; a partner's Request retunes it via
+        // pd_power_supply_set.
         if(!power_bq2579x_set_otg_params(instance->power, 5000, 3000)) {
             usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/3A failed");
         }
@@ -108,10 +108,8 @@ static void pd_vbus_source_set(void* context, bool enable) {
 #define PD_ALT_POWER_REFRESH_MS (10000u)
 
 // The answer has_alt_power gives (integration.md §6), refreshed on this
-// service's thread because the reads block on the power service and the I2C
-// bus. Battery presence is the fuel gauge having come up: the gauge sits
-// inside the pack. Any read failure counts as no battery: refusing is the
-// safe way to be wrong.
+// service's thread because the reads block on the power service. The gauge
+// sits inside the pack, so its presence is the battery's.
 static void pd_alt_power_refresh(void* context) {
     Pd* instance = context;
 
@@ -172,9 +170,7 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
 }
 
 // Blocks on the power service; called only while VBUS drains to vSafe0V,
-// when no frame is due (integration.md §6). The BQ2579x pull-down is 6 kΩ:
-// it helps a partner without a bleed of its own, but is no substitute for
-// one on large bulk capacitance.
+// when no frame is due (integration.md §6).
 static void pd_vbus_discharge_set(void* context, bool enable) {
     Pd* instance = context;
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus discharge %s", enable ? "on" : "off");
@@ -277,10 +273,10 @@ static const char* pd_connector_state_str(UcsiPpmConnectorState state) {
     return "?";
 }
 
-// The charger derives VINDPM from VBUS when the adapter appears, always
-// vSafe5V, and never revisits it (integration.md §6). Left there under a
-// higher contract it would not back off a collapsing source; left at a high
-// contract's value after a drop to 5 V it would cut input current to nothing.
+// The charger sets VINDPM once, from vSafe5V at plug-in (integration.md §6).
+// Left there under a higher contract it would not back off a collapsing
+// source; left at a high contract's value after a drop to 5 V it would cut
+// input current to nothing.
 static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
     // VINDPM does not apply to OTG.
     if(event->contract.contract_in_place && event->contract.is_source) return;
@@ -291,7 +287,6 @@ static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
         if(vindpm_mv < PD_SINK_VINDPM_MIN_MV) vindpm_mv = PD_SINK_VINDPM_MIN_MV;
     }
 
-    // Set on the service thread, as the input current limit.
     FURI_CRITICAL_ENTER();
     instance->input_voltage_limit_mv = (uint16_t)vindpm_mv;
     instance->input_limits_dirty |= PD_INPUT_LIMIT_VOLTAGE;
@@ -439,7 +434,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->source_caps.count = 2;
 
     // The VIF's list less PPS, 25 W at most (PD_Power_As_Sink). 12 V is the
-    // charger's best operating point (policy-engine.md §3).
+    // charger's best operating point (policy-engine.md §2).
     config->sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
     config->sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 2220, false, false, false, false, false);
     config->sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 1800, false, false, false, false, false);

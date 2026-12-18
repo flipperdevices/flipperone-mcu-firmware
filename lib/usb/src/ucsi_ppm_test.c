@@ -36,16 +36,14 @@ static void counting_alert(void* ctx) {
 
 static void make_valid_config(UcsiPpmConfig* c);
 
-// FUSB302 on a mock I2C bus: logs every transaction over a 256-byte register
-// file. A read takes its register address from the write just before it, as
-// the chip's address write and repeated-start read do.
+// Mock FUSB302. A read takes its register address from the write before it.
 
 #define MOCK_I2C_MAX_TXNS 256
 
 typedef struct {
     bool is_write;
     uint8_t addr;
-    uint8_t data[64]; // PD message TX burst can be up to ~40 bytes
+    uint8_t data[64]; // fits the longest write, a FIFOS burst with a full PD message
     size_t len;
 } MockI2cTxn;
 
@@ -61,9 +59,7 @@ static uint32_t mock_time_ms(void* ctx) {
 
 static int g_mock_vbus_source_calls = 0;
 static bool g_mock_vbus_source_last = false;
-// VBUS as the comparator sees it with MEASURE.MEAS_VBUS set: 5 V from a
-// partner, 5 V once our source switch goes on, then the power_supply_set
-// voltage unless g_mock_psu_rail_lags, in which case the test moves it by hand.
+// VBUS as the comparator sees it with MEASURE.MEAS_VBUS set.
 static uint16_t g_mock_vbus_mv;
 static void mock_gpio_write_vbus_source(void* ctx, bool value) {
     (void)ctx;
@@ -104,8 +100,7 @@ static void mock_alert(void* ctx) {
     g_mock_alert_calls++;
 }
 
-// FIFOS is a port: every read byte dequeues one, with no auto-increment to the
-// next register, so it gets a queue of its own.
+// FIFOS does not auto-increment: every byte read dequeues one.
 #define MOCK_FIFO_MAX 128
 static uint8_t g_mock_fifo[MOCK_FIFO_MAX];
 static size_t g_mock_fifo_len;
@@ -122,17 +117,12 @@ static void mock_fifo_load(const uint8_t* bytes, size_t n) {
 // drop replies as retries.
 static uint8_t g_test_partner_msg_id = 0;
 
-// INT_N as the firmware reads it: true = deasserted. Tests pull it low to
-// stand for interrupt bits the pump has not read yet.
+// Tests pull INT_N low to stand for interrupt bits the pump has not read yet.
 static bool g_mock_int_n_low = false;
-// While non-zero, every write to FIFOS is NACKed (as the chip does for a while
-// after the power-role flip) and the count goes down by one.
+// FIFOS writes still to NACK: the chip does that for a while after the
+// power-role flip.
 static unsigned g_mock_fifos_nack_count = 0;
-// While non-zero, every register write fails (the bus is gone) and the count
-// goes down by one.
 static unsigned g_mock_write_fail_count = 0;
-// While the count is non-zero, a read that starts at this register fails and
-// the count goes down by one.
 static uint8_t g_mock_read_fail_reg = 0xFFu;
 static unsigned g_mock_read_fail_count = 0;
 
@@ -141,10 +131,9 @@ static bool mock_gpio_read_int_n(void* ctx) {
     return !g_mock_int_n_low;
 }
 
-// Clears only the transaction log. Once a PPM exists, use this and not
-// mock_i2c_reset(): that one rewinds g_mock_time_ms to 0, so an armed PE timer
-// reads `now - start` as a huge unsigned number and fires into a Hard Reset,
-// and it wipes the register file, VBUSOK included.
+// Once a PPM exists, use this and not mock_i2c_reset(): that one rewinds
+// g_mock_time_ms, so an armed PE timer fires into a Hard Reset, and wipes the
+// register file, VBUSOK included.
 static void mock_txns_reset(void) {
     g_mock_txn_count = 0;
 }
@@ -175,14 +164,12 @@ static void mock_i2c_reset(void) {
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
     (void)ctx;
     if(g_mock_txn_count >= MOCK_I2C_MAX_TXNS) return UcsiPpmStatusInternal;
-    // A one-byte write is the register address of a read that follows; the
-    // chip takes those while it refuses the frames.
+    // A one-byte write is the register address of a read: it never fails here.
     if(len >= 2u && g_mock_write_fail_count > 0u) {
         g_mock_write_fail_count--;
         return UcsiPpmStatusHalError;
     }
     if(len >= 2u && data[0] == Fusb302RegFifos && g_mock_fifos_nack_count > 0u) {
-        // Nothing reached the chip: the transaction is not recorded.
         g_mock_fifos_nack_count--;
         return UcsiPpmStatusHalError;
     }
@@ -221,8 +208,7 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
         for(size_t i = 0; i < len; ++i) {
             const uint8_t cur_reg = (uint8_t)((reg + (uint8_t)i) & 0xFFu);
             uint8_t value = g_mock_regs[cur_reg];
-            // STATUS1.RX_EMPTY (bit 5) follows the FIFO queue, so tests need
-            // not keep it in sync by hand.
+            // STATUS1.RX_EMPTY (bit 5) follows the FIFO queue.
             if(cur_reg == Fusb302RegStatus1) {
                 if(g_mock_fifo_pos >= g_mock_fifo_len) {
                     value |= (uint8_t)(1u << 5);
@@ -230,9 +216,8 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
                     value &= (uint8_t)~(1u << 5);
                 }
             }
-            // STATUS0.COMP (bit 5) with the comparator on VBUS: one MDAC step
-            // is 420 mV of VBUS (datasheet vMDACstepVBUS). On CC it stays
-            // whatever the test wrote.
+            // STATUS0.COMP (bit 5) with the comparator on VBUS: 420 mV per MDAC
+            // step (datasheet vMDACstepVBUS). On CC it stays what the test wrote.
             if(cur_reg == Fusb302RegStatus0 && (g_mock_regs[Fusb302RegMeasure] & (1u << 6))) {
                 const uint32_t threshold_mv = ((uint32_t)(g_mock_regs[Fusb302RegMeasure] & 0x3Fu) + 1u) * 420u;
                 if(g_mock_vbus_mv > threshold_mv) {
@@ -254,7 +239,6 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
     return UcsiPpmStatusOk;
 }
 
-// True if any register store wrote exactly `value` to `reg`.
 static bool mock_any_write_to(uint8_t reg, uint8_t value) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
@@ -265,8 +249,7 @@ static bool mock_any_write_to(uint8_t reg, uint8_t value) {
     return false;
 }
 
-// True if some register store to `reg` had every bit of `mask` set. For
-// self-clearing command bits, where the full value depends on what the
+// For self-clearing command bits, where the full value depends on what the
 // read-modify-write found in the register.
 static bool mock_any_write_with_bits(uint8_t reg, uint8_t mask) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
@@ -278,8 +261,6 @@ static bool mock_any_write_with_bits(uint8_t reg, uint8_t mask) {
     return false;
 }
 
-// Returns NULL on error. Resets the mocks first so leftovers from earlier tests
-// do not fill the transaction log.
 static UcsiPpm* mock_make_ppm(void) {
     mock_i2c_reset();
     UcsiPpm* ppm = ucsi_ppm_alloc();
@@ -297,8 +278,8 @@ static UcsiPpm* mock_make_ppm(void) {
         ucsi_ppm_free(ppm);
         return NULL;
     }
-    // Stands for the OPM enabling every notification, so connector changes
-    // raise alerts. The mask filter has tests of its own.
+    // As if the OPM enabled every notification. The mask filter has tests of
+    // its own.
     ppm->notification_mask = 0xFFFFu;
     return ppm;
 }
@@ -315,8 +296,7 @@ static void ack_command_completed(UcsiPpm* ppm);
 static UcsiPpmStatus stub_i2c_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
     (void)ctx;
     (void)addr;
-    // ucsi_ppm_init runs the phy init, whose read-modify-writes need defined
-    // bytes.
+    // The phy init's read-modify-writes need defined bytes.
     memset(data, 0, len);
     return UcsiPpmStatusOk;
 }
@@ -346,13 +326,11 @@ static bool stub_has_alt_power(void* ctx) {
     return true;
 }
 
-// For the dead-battery paths: nothing but the partner's VBUS to run on.
 static bool stub_no_alt_power(void* ctx) {
     (void)ctx;
     return false;
 }
 
-// The smallest config that passes config_is_valid().
 static void make_valid_config(UcsiPpmConfig* c) {
     memset(c, 0, sizeof(*c));
     c->time_ms = stub_time_ms;
@@ -397,7 +375,7 @@ static bool test_free_auto_deinit(void) {
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
     TEST_ASSERT(ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusOk);
-    ucsi_ppm_free(ppm); // must auto-deinit, no crash
+    ucsi_ppm_free(ppm);
     return true;
 }
 
@@ -606,7 +584,7 @@ static bool test_register_read_bounds(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
     uint8_t buf[4];
-    // The register file is UCSI_PPM_REGFILE_SIZE (528) bytes.
+    // The last byte is at UCSI_PPM_REGFILE_SIZE - 1.
     TEST_ASSERT(ucsi_ppm_register_read(ppm, 527, 2, buf) == UcsiPpmStatusInvalidArg);
     TEST_ASSERT(ucsi_ppm_register_read(ppm, 527, 1, buf) == UcsiPpmStatusOk);
     TEST_ASSERT(ucsi_ppm_register_read(ppm, 0, 0, buf) == UcsiPpmStatusOk);
@@ -852,7 +830,6 @@ static bool test_cmd_ppm_reset(void) {
 }
 
 static bool test_cmd_reset_clears_on_next_cmd(void) {
-    // docs/ucsi-commands.md §2: Reset Completed clears on the next command.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -878,15 +855,15 @@ static bool test_cmd_get_capability(void) {
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
     cfg.alert = counting_alert;
-    cfg.supports_disabled_state = true; // bmAttr bit 0
-    cfg.supports_usb_pd = true; // bmAttr bit 2
-    cfg.supports_typec_current = true; // bmAttr bit 6
-    cfg.power_source_other = true; // bmAttr bit 10 (already on by default)
-    cfg.supports_set_ccom = true; // bmOpt bit 0
-    cfg.supports_chunking = true; // bmOpt bit 14
+    cfg.supports_disabled_state = true;
+    cfg.supports_usb_pd = true;
+    cfg.supports_typec_current = true;
+    cfg.power_source_other = true;
+    cfg.supports_set_ccom = true;
+    cfg.supports_chunking = true;
     cfg.connector_usb2_capable = true;
     ucsi_ppm_init(ppm, &cfg);
-    // The Command Completed alert needs notification mask bit 0.
+    // Without it the Command Completed alert is masked.
     ppm->notification_mask = UCSI_PPM_NOTIF_CMD_COMPLETED;
     g_alert_count = 0;
 
@@ -1024,7 +1001,7 @@ static bool test_cmd_not_supported_unknown(void) {
     const uint32_t cci = read_cci(ppm);
     TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
     TEST_ASSERT(cci & UCSI_PPM_CCI_NOT_SUPPORTED);
-    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR)); // NS is its own indicator, distinct from Error
+    TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR)); // Not Supported is not an Error
 
     ucsi_ppm_free(ppm);
     return true;
@@ -1053,14 +1030,13 @@ static bool test_cmd_cancel_completes_with_nothing_to_cancel(void) {
 }
 
 static bool test_cmd_not_supported_in_scope(void) {
-    // Valid opcodes the PPM does not implement (GET_ALTERNATE_MODES,
-    // GET_CAM_SUPPORTED, SET_NEW_CAM, GET_PD_MESSAGE) answer Not Supported.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
-    // 0x0E GET_CURRENT_CAM is not here: it answers "none" instead, see
+    // GET_ALTERNATE_MODES, GET_CAM_SUPPORTED, SET_NEW_CAM, GET_PD_MESSAGE.
+    // GET_CURRENT_CAM (0x0E) answers "none" instead:
     // test_cmd_get_current_cam_reports_none.
     const uint8_t opcodes[] = {0x0Cu, 0x0Du, 0x0Fu, 0x15u};
     for(size_t i = 0; i < sizeof(opcodes) / sizeof(opcodes[0]); ++i) {
@@ -1106,7 +1082,6 @@ static bool test_cmd_ack_cc_ci_clears_cci(void) {
     TEST_ASSERT(ppm->cmd_state == UcsiPpmCmdStateIdle);
     TEST_ASSERT(g_alert_count == 1);
 
-    // The next command clears the indicator again.
     uint8_t getcap2 = UCSI_PPM_OPCODE_GET_CAPABILITY;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &getcap2);
     TEST_ASSERT((read_cci(ppm) & UCSI_PPM_CCI_ACK_COMMAND) == 0u);
@@ -1256,7 +1231,7 @@ static bool test_cmd_set_uor_stores_accept(void) {
     ucsi_ppm_init(ppm, &cfg);
     TEST_ASSERT(ppm->accept_dr_swap == true);
 
-    // bit 2 = 0 → reject DR swaps.
+    // Accept Swaps (bit 2) clear.
     uint8_t payload[7] = {0};
     pack_role3(&payload[1], &payload[2], 0x00u);
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
@@ -1277,7 +1252,7 @@ static bool test_cmd_set_uor_rejects_both_swap_bits(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
-    // Both Initiate bits together are Invalid Command Parameters.
+    // Both Initiate bits.
     uint8_t payload[7] = {0};
     pack_role3(&payload[1], &payload[2], 0x03u);
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
@@ -1341,11 +1316,10 @@ static bool test_cmd_get_pdos_own_source(void) {
     cfg.source_caps.count = 2;
     ucsi_ppm_init(ppm, &cfg);
 
-    // Own PDOs (bit 23 clear), offset 0, two of them, source.
     uint8_t payload[7] = {0};
     payload[1] = 1u; // connector 1
-    payload[2] = 0x00u; // ctrl[3] = offset 0
-    payload[3] = (uint8_t)((1u & 0x03u) | (1u << 2)); // ctrl[4] = num=1+1, source=1
+    payload[2] = 0x00u; // PDO offset
+    payload[3] = (uint8_t)((1u & 0x03u) | (1u << 2)); // the field is the count minus one: two PDOs, source
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
@@ -1371,10 +1345,9 @@ static bool test_cmd_get_pdos_own_sink(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
-    // Source or Sink bit = 0 -> Sink.
     uint8_t payload[7] = {0};
     payload[1] = 1u; // connector 1
-    payload[3] = 0x00u; // num=1, source=0
+    payload[3] = 0x00u; // one PDO, sink
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
@@ -1398,10 +1371,9 @@ static bool test_cmd_get_pdos_partner_no_partner(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
-    // Partner PDOs (bit 23) with nothing attached: CC Communication Error
-    // (docs/ucsi-commands.md §3).
+    // Partner PDOs with nothing attached (docs/ucsi-commands.md §3).
     uint8_t payload[7] = {0};
-    payload[1] = 0x81u; // connector 1, ctrl[2] bit 7 set
+    payload[1] = 0x81u; // connector 1, Partner PDO bit
     payload[3] = (uint8_t)(0u | (1u << 2)); // 1 PDO, Source
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
@@ -1447,7 +1419,6 @@ static bool test_cmd_get_pdos_hands_over_the_pdos_there_are(void) {
 }
 
 static bool test_cmd_connector_number_is_checked(void) {
-    // Every connector-scoped command: Non-existent Connector for 2 and for 0.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -1485,11 +1456,11 @@ static bool test_cmd_get_pdos_out_of_range(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
 
-    // Offset plus count past 7 is Invalid Command Parameters.
+    // Offset plus count past SPR_MAX_PDO_COUNT.
     uint8_t payload[7] = {0};
     payload[1] = 1u; // connector 1
-    payload[2] = 6u; // ctrl[3] = offset 6
-    payload[3] = (uint8_t)(3u | (1u << 2)); // num=3+1, source=1
+    payload[2] = 6u; // PDO offset
+    payload[3] = (uint8_t)(3u | (1u << 2)); // four PDOs, source
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_PDOS;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
@@ -1562,14 +1533,12 @@ static bool test_cmd_error_info_flows_through(void) {
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
 
-    // ACK the failed SET_PDR: the reason must survive it.
     uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
     uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
 
-    // GET_ERROR_STATUS reports it and clears it.
     uint8_t payload[7] = {0};
     payload[1] = 1u;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
@@ -1628,7 +1597,6 @@ static bool test_cmd_error_info_is_the_last_failure(void) {
     return true;
 }
 
-// Event collector for the pump tests.
 #define COLLECTED_MAX 16
 typedef struct {
     UcsiPpmPhyEvent events[COLLECTED_MAX];
@@ -1657,7 +1625,6 @@ static bool test_phy_init_sequence(void) {
     // The mask values themselves are not pinned.
     TEST_ASSERT(g_mock_regs[Fusb302RegMask] != 0u);
     TEST_ASSERT(g_mock_regs[Fusb302RegMaskA] != 0u);
-    // The global interrupt mask ends cleared.
     const uint8_t c0 = g_mock_regs[Fusb302RegControl0];
     const Fusb302Control0RegBits c0_bits = *((const Fusb302Control0RegBits*)&c0);
     TEST_ASSERT(c0_bits.int_mask == 0);
@@ -1732,9 +1699,9 @@ static bool test_phy_stop_toggle(void) {
 
     const uint8_t after = g_mock_regs[Fusb302RegControl2];
     const Fusb302Control2RegBits after_bits = *((const Fusb302Control2RegBits*)&after);
-    TEST_ASSERT(after_bits.toggle == 0); // cleared
-    TEST_ASSERT(after_bits.mode == 0b01u); // preserved
-    TEST_ASSERT(after_bits.tog_save_pwr == 0b01u); // preserved
+    TEST_ASSERT(after_bits.toggle == 0);
+    TEST_ASSERT(after_bits.mode == 0b01u);
+    TEST_ASSERT(after_bits.tog_save_pwr == 0b01u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -1767,19 +1734,17 @@ static bool test_phy_set_rp_current(void) {
         TEST_ASSERT(b.host_cur == 0b01u); // 80 µA, USB Default
     }
 
-    // The detach comparator moves with Rp: the CC voltage over Rd scales with
-    // the pull-up current, so each Rp gets its own threshold between the
-    // connect and disconnect limits of Type-C R2.5 Table 4-37. MDAC is
-    // 42 mV per step on CC (datasheet vMDACstepCC). MEAS_VBUS must stay 0 or
-    // the comparator watches VBUS instead of CC.
+    // The detach comparator moves with Rp: each Rp gets its own threshold inside
+    // the window of Type-C R2.5 Table 4-37 (docs/protocol.md §2). MEAS_VBUS must
+    // stay 0 or the comparator watches VBUS instead of CC.
     {
         const struct {
             UcsiPpmRpCurrent rp;
             uint8_t mdac;
         } cases[] = {
-            {UcsiPpmRpCurrent3A, 54u}, // 2.310 V, between 2.181 and 2.432
-            {UcsiPpmRpCurrent1A5, 32u}, // 1.386 V, between 1.320 and 1.441
-            {UcsiPpmRpCurrentUsbDefault, 31u}, // 1.344 V, just past 1.320
+            {UcsiPpmRpCurrent3A, 54u},
+            {UcsiPpmRpCurrent1A5, 32u},
+            {UcsiPpmRpCurrentUsbDefault, 31u},
         };
         for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
             TEST_ASSERT(ucsi_ppm_phy_set_rp_current(ppm, cases[i].rp) == UcsiPpmStatusOk);
@@ -1810,8 +1775,8 @@ static bool test_phy_lock_polarity_cc1(void) {
     const Fusb302Switches0RegBits sw0_bits = *((const Fusb302Switches0RegBits*)&sw0);
     TEST_ASSERT(sw0_bits.meas_cc1 == 1);
     TEST_ASSERT(sw0_bits.meas_cc2 == 0);
-    TEST_ASSERT(sw0_bits.pdwn1 == 1); // preserved
-    TEST_ASSERT(sw0_bits.pdwn2 == 1); // preserved
+    TEST_ASSERT(sw0_bits.pdwn1 == 1);
+    TEST_ASSERT(sw0_bits.pdwn2 == 1);
 
     const uint8_t sw1 = g_mock_regs[Fusb302RegSwitches1];
     const Fusb302Switches1RegBits sw1_bits = *((const Fusb302Switches1RegBits*)&sw1);
@@ -1859,7 +1824,7 @@ static bool test_phy_enable_pd(void) {
     const uint8_t c3 = g_mock_regs[Fusb302RegControl3];
     const Fusb302Control3RegBits c3_bits = *((const Fusb302Control3RegBits*)&c3);
     TEST_ASSERT(c3_bits.auto_retry == 1);
-    TEST_ASSERT(c3_bits.n_retries == 0b10u); // 2 retries
+    TEST_ASSERT(c3_bits.n_retries == 0b10u);
     TEST_ASSERT(c3_bits.auto_softreset == 0);
     TEST_ASSERT(c3_bits.auto_hardreset == 0);
 
@@ -1947,7 +1912,7 @@ static bool test_phy_pump_multiple_events(void) {
 
     const Fusb302InterruptRegBits intr = {.i_vbusok = 1, .i_bc_lvl = 1};
     g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
-    const Fusb302Status0RegBits s0 = {.vbusok = 1, .bc_lvl = 0b10}; // 1.5 A capability
+    const Fusb302Status0RegBits s0 = {.vbusok = 1, .bc_lvl = 0b10};
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
     const Fusb302InterruptARegBits inta = {.i_tx_sent = 1};
     g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
@@ -1983,7 +1948,6 @@ static bool test_phy_pump_idle_no_events(void) {
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
-    // All INT regs zero.
     Collected c = {0};
     TEST_ASSERT(ucsi_ppm_phy_pump(ppm, collect_event, &c) == UcsiPpmStatusOk);
     TEST_ASSERT(c.count == 0u);
@@ -2017,7 +1981,6 @@ static bool test_phy_measure_vbus_threshold_below(void) {
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
 
-    // VBUS at 4 V: below a 4.5 V threshold as the modelled comparator sees it.
     g_mock_vbus_mv = 4000u;
 
     bool above = true;
@@ -2029,9 +1992,8 @@ static bool test_phy_measure_vbus_threshold_below(void) {
 }
 
 static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
-    // The VBUS step is 420 mV and the code one-based: datasheet Table 20 maps
-    // 00_0000 to 420 mV. The code picked is the lowest threshold not below the
-    // voltage asked for.
+    // 420 mV per step, the code one-based: datasheet Table 20 maps 00_0000 to
+    // 420 mV. The lowest threshold not below the voltage asked for is picked.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -2101,7 +2063,6 @@ static bool test_phy_arm_vbus_compare(void) {
     const uint8_t measure = g_mock_regs[Fusb302RegMeasure];
     const Fusb302MeasureRegBits m_bits = *((const Fusb302MeasureRegBits*)&measure);
     TEST_ASSERT(m_bits.meas_vbus == 1);
-    // The same code as measure_vbus_threshold picks.
     TEST_ASSERT(m_bits.mdac == 10u);
 
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
@@ -2131,12 +2092,12 @@ static bool test_phy_read_bc_lvl(void) {
     const Fusb302Status0RegBits s0b = {.bc_lvl = 0b11};
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0b;
     ucsi_ppm_phy_read_bc_lvl(ppm, &lvl);
-    TEST_ASSERT(lvl == 0b11u); // 3 A capability
+    TEST_ASSERT(lvl == 0b11u);
 
     const Fusb302Status0RegBits s0c = {.bc_lvl = 0b00};
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0c;
     ucsi_ppm_phy_read_bc_lvl(ppm, &lvl);
-    TEST_ASSERT(lvl == 0b00u); // no Rd
+    TEST_ASSERT(lvl == 0b00u);
 
     TEST_ASSERT(ucsi_ppm_phy_read_bc_lvl(ppm, NULL) == UcsiPpmStatusInvalidArg);
 
@@ -2155,7 +2116,7 @@ static bool mock_txn_is_staged_frame(const MockI2cTxn* t) {
     return t->is_write && t->len > 7u && t->data[0] == Fusb302RegFifos && t->data[t->len - 1u] == FUSB302_TX_TOKEN_TXOFF;
 }
 
-// Index of the first FIFOS burst that sent a frame, or -1.
+// The first frame sent, or -1.
 static int mock_find_fifo_burst(void) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         if(mock_txn_is_tx_frame(&g_mock_txns[i])) {
@@ -2184,7 +2145,6 @@ static bool check_trailer(const uint8_t* fifo, size_t len) {
 }
 
 static bool test_phy_send_message_control(void) {
-    // Accept: a header and no data objects.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -2202,13 +2162,12 @@ static bool test_phy_send_message_control(void) {
 
     const uint8_t* fifo = &t->data[1]; // skip reg address byte
     const size_t fifo_len = t->len - 1u;
-    // SOP (4), PACKSYM, header (2), trailer (4).
+    // SOP tokens, PACKSYM, header, trailer.
     TEST_ASSERT(fifo_len == 11u);
 
     TEST_ASSERT(check_sop_tokens(fifo, UcsiPpmPhySopTypeSop));
     // PACKSYM carries the byte count: the header only.
     TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | 2u));
-    // Header LE; NumberOfDataObjects (bits 14:12) cleared since object_count==0.
     TEST_ASSERT(fifo[5] == 0x03u);
     TEST_ASSERT(fifo[6] == 0x03u);
     TEST_ASSERT(check_trailer(fifo, fifo_len));
@@ -2218,14 +2177,13 @@ static bool test_phy_send_message_control(void) {
 }
 
 static bool test_phy_send_message_one_object(void) {
-    // Request: one RDO.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
 
     const UcsiPpmPhyPdMsg msg = {
         .sop_type = UcsiPpmPhySopTypeSop,
-        .header = 0x0042u, // base header; NDO field will be overwritten
+        .header = 0x0042u, // the NDO field is overwritten
         .objects = {0x12345678u},
         .object_count = 1,
     };
@@ -2235,17 +2193,14 @@ static bool test_phy_send_message_one_object(void) {
     TEST_ASSERT(idx >= 0);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const size_t fifo_len = g_mock_txns[idx].len - 1u;
-    // SOP (4), PACKSYM, header (2), one object (4), trailer (4).
+    // SOP tokens, PACKSYM, header, one object, trailer.
     TEST_ASSERT(fifo_len == 15u);
 
     TEST_ASSERT(check_sop_tokens(fifo, UcsiPpmPhySopTypeSop));
-    // PACKSYM: header and object bytes.
     TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | 6u));
-    // Header: NDO field (bits 14:12) patched to 1, low byte preserved.
     const uint16_t expected_hdr = (uint16_t)(0x0042u | (1u << 12));
     TEST_ASSERT(fifo[5] == (uint8_t)(expected_hdr & 0xFFu));
     TEST_ASSERT(fifo[6] == (uint8_t)((expected_hdr >> 8) & 0xFFu));
-    // Object LE.
     TEST_ASSERT(fifo[7] == 0x78u);
     TEST_ASSERT(fifo[8] == 0x56u);
     TEST_ASSERT(fifo[9] == 0x34u);
@@ -2257,14 +2212,13 @@ static bool test_phy_send_message_one_object(void) {
 }
 
 static bool test_phy_send_message_three_objects(void) {
-    // Source_Capabilities with three PDOs.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
 
     const UcsiPpmPhyPdMsg msg = {
         .sop_type = UcsiPpmPhySopTypeSop,
-        .header = 0x0001u, // Source_Capabilities opcode
+        .header = 0x0001u, // Source_Capabilities
         .objects = {0xAABBCCDDu, 0x11223344u, 0xDEADBEEFu},
         .object_count = 3,
     };
@@ -2273,16 +2227,14 @@ static bool test_phy_send_message_three_objects(void) {
     const int idx = mock_find_fifo_burst();
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const size_t fifo_len = g_mock_txns[idx].len - 1u;
-    // SOP (4), PACKSYM, header (2), three objects (12), trailer (4).
+    // SOP tokens, PACKSYM, header, three objects, trailer.
     TEST_ASSERT(fifo_len == 23u);
     TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | 14u));
 
-    // Header with NDO=3 patched in.
     const uint16_t expected_hdr = (uint16_t)(0x0001u | (3u << 12));
     TEST_ASSERT(fifo[5] == (uint8_t)(expected_hdr & 0xFFu));
     TEST_ASSERT(fifo[6] == (uint8_t)((expected_hdr >> 8) & 0xFFu));
 
-    // Objects in order, each LE.
     const uint8_t expected[12] = {
         0xDDu,
         0xCCu,
@@ -2307,8 +2259,6 @@ static bool test_phy_send_message_three_objects(void) {
 }
 
 static bool test_phy_send_message_header_ndo_patched(void) {
-    // A stale Number of Data Objects in the header is rewritten from
-    // object_count.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -2325,8 +2275,8 @@ static bool test_phy_send_message_header_ndo_patched(void) {
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
 
     const uint16_t hdr = (uint16_t)(fifo[5] | (fifo[6] << 8));
-    TEST_ASSERT(((hdr >> 12) & 0x07u) == 2u); // NDO field == object_count
-    TEST_ASSERT((hdr & ~0x7000u) == 0x0042u); // other bits preserved
+    TEST_ASSERT(((hdr >> 12) & 0x07u) == 2u); // NDO
+    TEST_ASSERT((hdr & ~0x7000u) == 0x0042u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -2373,15 +2323,13 @@ static bool test_phy_send_message_validates(void) {
     TEST_ASSERT(ucsi_ppm_phy_send_message(ppm, &msg) == UcsiPpmStatusInvalidArg);
 
     msg.object_count = 0;
-    msg.sop_type = (UcsiPpmPhySopType)99; // invalid
+    msg.sop_type = (UcsiPpmPhySopType)99;
     TEST_ASSERT(ucsi_ppm_phy_send_message(ppm, &msg) == UcsiPpmStatusInvalidArg);
 
     ucsi_ppm_free(ppm);
     return true;
 }
 
-// Builds an RX FIFO byte stream for a given SOP-type message: SOP-token +
-// header LE + objects LE + 4-byte stub CRC. Returns total bytes written.
 static size_t build_rx_stream(uint8_t* dst, uint8_t sop_token, uint16_t header, const uint32_t* objects, uint8_t object_count) {
     size_t len = 0;
     dst[len++] = sop_token;
@@ -2438,7 +2386,7 @@ static bool test_phy_recv_sop_control(void) {
     TEST_ASSERT(msg.sop_type == UcsiPpmPhySopTypeSop);
     TEST_ASSERT(msg.header == header);
     TEST_ASSERT(msg.object_count == 0u);
-    // Token, header (2) and CRC (4) all consumed.
+    // Token, header and CRC all consumed.
     TEST_ASSERT(g_mock_fifo_pos == 7u);
 
     ucsi_ppm_free(ppm);
@@ -2451,7 +2399,6 @@ static bool test_phy_recv_sop_one_object(void) {
     mock_i2c_reset();
     g_mock_regs[Fusb302RegStatus1] = 0u;
 
-    // Header with NDO = 1.
     const uint16_t header = (uint16_t)(0x0042u | (1u << 12));
     const uint32_t obj = 0x12345678u;
     uint8_t stream[32];
@@ -2466,7 +2413,6 @@ static bool test_phy_recv_sop_one_object(void) {
     TEST_ASSERT(msg.header == header);
     TEST_ASSERT(msg.object_count == 1u);
     TEST_ASSERT(msg.objects[0] == 0x12345678u);
-    // Token, header (2), object (4), CRC (4).
     TEST_ASSERT(g_mock_fifo_pos == 11u);
 
     ucsi_ppm_free(ppm);
@@ -2493,7 +2439,6 @@ static bool test_phy_recv_sop_three_objects(void) {
     TEST_ASSERT(msg.objects[0] == 0xAABBCCDDu);
     TEST_ASSERT(msg.objects[1] == 0x11223344u);
     TEST_ASSERT(msg.objects[2] == 0xDEADBEEFu);
-    // Token, header (2), objects (12), CRC (4).
     TEST_ASSERT(g_mock_fifo_pos == 19u);
 
     ucsi_ppm_free(ppm);
@@ -2541,8 +2486,7 @@ static bool test_phy_recv_sop_double_prime(void) {
 }
 
 static bool test_phy_recv_token_low_bits_ignored(void) {
-    // Only the top 3 bits of the token byte name the SOP type; the low bits
-    // must not change the decode.
+    // Only the top 3 bits of the token byte name the SOP type.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -2595,8 +2539,7 @@ static bool test_phy_recv_validates(void) {
 }
 
 static bool test_phy_recv_drains_multiple(void) {
-    // Two back-to-back messages stack in the FIFO between I_GCRCSENT events;
-    // the second recv must pick up where the first left off.
+    // Two messages can stack in the FIFO between I_GCRCSENT events.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -2627,7 +2570,6 @@ static bool test_phy_recv_drains_multiple(void) {
 }
 
 static bool test_phy_tx_rx_roundtrip(void) {
-    // The header and objects the encoder writes decode back unchanged.
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -2674,7 +2616,6 @@ static bool test_phy_tx_rx_roundtrip(void) {
 }
 
 static bool test_wireup_init_calls_phy_init(void) {
-    // ucsi_ppm_init runs phy_init, so the chip starts from a software reset.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     mock_i2c_reset();
 
@@ -2822,8 +2763,6 @@ static UcsiPpm* mock_make_ppm_with_mode(UcsiPpmCcOperationMode mode, bool suppor
     return ppm;
 }
 
-// Raises a ToggleDone interrupt and ticks once. The other interrupt registers
-// are cleared so nothing else fires with it.
 static void simulate_toggle_done(UcsiPpm* ppm, uint8_t togss) {
     g_mock_regs[Fusb302RegInterrupt] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -2843,7 +2782,6 @@ static void simulate_toggle_done(UcsiPpm* ppm, uint8_t togss) {
     ucsi_ppm_tick(ppm);
 }
 
-// Raises I_VBUSOK with STATUS0.VBUSOK = `vbus_ok` and ticks once.
 static void simulate_vbus_changed(UcsiPpm* ppm, bool vbus_ok) {
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -2857,7 +2795,7 @@ static void simulate_vbus_changed(UcsiPpm* ppm, bool vbus_ok) {
     ucsi_ppm_tick(ppm);
 }
 
-// Raises I_BC_LVL with STATUS0 holding only `bc_lvl`, and ticks once.
+// STATUS0 is left holding only `bc_lvl`: VBUSOK and COMP are cleared.
 static void simulate_bc_lvl_changed(UcsiPpm* ppm, uint8_t bc_lvl) {
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -2869,9 +2807,7 @@ static void simulate_bc_lvl_changed(UcsiPpm* ppm, uint8_t bc_lvl) {
     ucsi_ppm_tick(ppm);
 }
 
-// Raises I_COMP_CHNG with STATUS0.COMP = `comp_above` and ticks once. The
-// comparator is the source's detach detector (I_COMP_CHNG,
-// handle_comp_changed).
+// The comparator is the source's detach detector (handle_comp_changed).
 static void simulate_comp_changed(UcsiPpm* ppm, bool comp_above) {
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -2886,8 +2822,7 @@ static void simulate_comp_changed(UcsiPpm* ppm, bool comp_above) {
     ucsi_ppm_tick(ppm);
 }
 
-// Raises I_GCRCSENT, the chip's word that it acknowledged a frame, and ticks
-// once. Load the frame with mock_fifo_load first.
+// Load the frame with mock_fifo_load first.
 static void simulate_message_rx_event(UcsiPpm* ppm) {
     g_mock_regs[Fusb302RegInterrupt] = 0;
     g_mock_regs[Fusb302RegInterruptA] = 0;
@@ -2902,7 +2837,6 @@ static uint16_t make_header_with_msg_id(uint16_t base, uint8_t msg_id) {
     return (uint16_t)((base & ~(0x07u << 9)) | ((uint16_t)(msg_id & 0x07u) << 9));
 }
 
-// Brings a DRP port to AttachedSrc or AttachedSnk.
 static UcsiPpm* mock_attach(bool as_src) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     g_mock_time_ms = 0;
@@ -2922,7 +2856,7 @@ static bool test_cmd_get_cable_property_reports_the_type_c_floor(void) {
     UcsiPpm* ppm = mock_attach(false);
 
     uint8_t payload[7] = {0};
-    payload[1] = 1u; // Connector Number = 1 (bits 16..22)
+    payload[1] = 1u; // connector 1
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
     uint8_t op = UCSI_PPM_OPCODE_GET_CABLE_PROPERTY;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
@@ -3042,7 +2976,7 @@ static bool test_tc_init_disabled_no_toggle(void) {
 
     const uint8_t c2 = g_mock_regs[Fusb302RegControl2];
     const Fusb302Control2RegBits c2_bits = *((const Fusb302Control2RegBits*)&c2);
-    TEST_ASSERT(c2_bits.toggle == 0); // no toggle started
+    TEST_ASSERT(c2_bits.toggle == 0);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateDisabled);
 
     ucsi_ppm_free(ppm);
@@ -3059,7 +2993,6 @@ static bool test_tc_toggle_done_src_cc1(void) {
     TEST_ASSERT(ppm->tc_orientation == (int)UcsiPpmPhyCc1);
     TEST_ASSERT(ppm->tc_role_is_src == true);
 
-    // Polarity locked to CC1.
     const uint8_t sw0 = g_mock_regs[Fusb302RegSwitches0];
     const Fusb302Switches0RegBits sw0_bits = *((const Fusb302Switches0RegBits*)&sw0);
     TEST_ASSERT(sw0_bits.meas_cc1 == 1);
@@ -3069,7 +3002,6 @@ static bool test_tc_toggle_done_src_cc1(void) {
     TEST_ASSERT(sw1_bits.tx_cc1 == 1);
     TEST_ASSERT(sw1_bits.tx_cc2 == 0);
 
-    // The source's Rp current is programmed.
     const uint8_t c0 = g_mock_regs[Fusb302RegControl0];
     const Fusb302Control0RegBits c0_bits = *((const Fusb302Control0RegBits*)&c0);
     TEST_ASSERT(c0_bits.host_cur == 0b11u); // make_valid_config sets 3A
@@ -3133,8 +3065,7 @@ static void send_set_ccom(UcsiPpm* ppm, uint8_t mode_bits) {
 
 static bool test_cmd_set_ccom_with_nobody_attached_takes_effect_now(void) {
     // docs/ucsi-commands.md §7 SET_CCOM: with no partner the new mode goes on
-    // CC at once; the toggle restarts in it, Disabled opens the terminations,
-    // and a mode out of Disabled starts the toggle again.
+    // CC at once.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, true);
     TEST_ASSERT(ppm);
 
@@ -3232,7 +3163,7 @@ static bool test_tc_toggle_done_snk_cc2(void) {
 }
 
 static bool test_tc_toggle_done_audio_rearms_toggle(void) {
-    // Audio Accessory is not supported: no AttachWait, the toggle is re-armed.
+    // Audio Accessory is not supported.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     mock_i2c_reset();
 
@@ -3275,8 +3206,6 @@ static bool test_tc_toggle_rearm_after_audio_is_retried_when_refused(void) {
 }
 
 static bool test_tc_toggle_done_outside_unattached_dropped(void) {
-    // A ToggleDone outside Unattached is dropped: no state change, no polarity
-    // re-lock.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     mock_i2c_reset();
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
@@ -3286,7 +3215,7 @@ static bool test_tc_toggle_done_outside_unattached_dropped(void) {
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC2);
 
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
-    TEST_ASSERT(ppm->tc_orientation == (int)UcsiPpmPhyCc1); // still CC1
+    TEST_ASSERT(ppm->tc_orientation == (int)UcsiPpmPhyCc1);
     TEST_ASSERT(g_mock_regs[Fusb302RegSwitches0] == sw0_before);
 
     ucsi_ppm_free(ppm);
@@ -3368,7 +3297,6 @@ static bool test_tc_attach_commits_snk_after_debounce(void) {
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC2);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
 
-    // Partner brings VBUS up almost immediately.
     g_mock_time_ms = 2;
     simulate_vbus_changed(ppm, true);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
@@ -3406,7 +3334,6 @@ static bool test_tc_attach_snk_commits_with_pre_existing_vbus(void) {
 }
 
 static bool test_tc_attach_no_vbus_stays_attach_wait(void) {
-    // A sink commits only once the partner's VBUS is there.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     mock_i2c_reset();
     g_mock_time_ms = 0;
@@ -3451,7 +3378,6 @@ static bool test_tc_vbus_changed_in_unattached_ignored(void) {
     mock_i2c_reset();
     simulate_vbus_changed(ppm, true);
 
-    // No ToggleDone, so no attach to confirm.
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
 
     ucsi_ppm_free(ppm);
@@ -3546,14 +3472,13 @@ static bool test_tc_snk_detach_when_vbus_never_returns(void) {
 
 static bool test_tc_snk_cc_busy_reading_ignored(void) {
     // BC_LVL is only defined while the CC line is idle (FUSB302 datasheet,
-    // STATUS0.BC_LVL). A mid-frame sample reads as "no Rp", and taking it at
-    // face value turned every Hard Reset into an immediate detach.
+    // STATUS0.BC_LVL). A mid-frame sample reads as "no Rp"; taken at face value,
+    // it makes every Hard Reset an immediate detach.
     UcsiPpm* ppm = mock_attach_snk_with_rp();
 
     g_mock_time_ms = 300;
     simulate_vbus_changed(ppm, false);
 
-    // "No Rp" with CC activity flagged.
     g_mock_time_ms = 350;
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -3589,14 +3514,13 @@ static bool test_tc_src_detach_on_bc_lvl_high(void) {
 
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
-    TEST_ASSERT(g_mock_vbus_source_last == false); // dropped
+    TEST_ASSERT(g_mock_vbus_source_last == false);
 
     ucsi_ppm_free(ppm);
     return true;
 }
 
 static bool test_tc_src_bc_lvl_rd_present_no_detach(void) {
-    // As a source, BC_LVL 0b10 is still an Rd: no detach.
     UcsiPpm* ppm = mock_attach(true);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
     mock_i2c_reset();
@@ -3609,7 +3533,7 @@ static bool test_tc_src_bc_lvl_rd_present_no_detach(void) {
 }
 
 static bool test_tc_snk_bc_lvl_changes_no_detach(void) {
-    // As a sink, BC_LVL follows the partner's Rp; a change is no detach.
+    // As a sink, BC_LVL follows the partner's Rp.
     UcsiPpm* ppm = mock_attach(false);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
     mock_i2c_reset();
@@ -3630,11 +3554,10 @@ static bool test_tc_attach_wait_timeout_restarts_toggle(void) {
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
 
-    // No VBUS, past UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS.
+    // Past UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS.
     g_mock_time_ms = 600;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
-    // Toggle re-armed.
     const uint8_t c2 = g_mock_regs[Fusb302RegControl2];
     const Fusb302Control2RegBits c2_bits = *((const Fusb302Control2RegBits*)&c2);
     TEST_ASSERT(c2_bits.toggle == 1);
@@ -3645,8 +3568,6 @@ static bool test_tc_attach_wait_timeout_restarts_toggle(void) {
 }
 
 static bool test_tc_detach_reattach_full_cycle(void) {
-    // End-to-end: attach as SNK, detach, then re-attach via another
-    // ToggleDone + VBUS sequence.
     UcsiPpm* ppm = mock_attach(false);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
 
@@ -3654,7 +3575,6 @@ static bool test_tc_detach_reattach_full_cycle(void) {
     simulate_vbus_changed(ppm, false);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
 
-    // Re-attach as SRC this time.
     g_mock_time_ms = 300;
     g_mock_vbus_mv = 0u;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC2);
@@ -3724,7 +3644,7 @@ static void let_goodcrc_clear(UcsiPpm* ppm) {
 // The Accept acknowledged and tSrcTransition passed: the product's supply is
 // told to move (docs/policy-engine.md §3).
 static void let_supply_move(UcsiPpm* ppm) {
-    simulate_tx_success(ppm); // Accept
+    simulate_tx_success(ppm);
     g_mock_time_ms += 30;
     ucsi_ppm_tick(ppm);
 }
@@ -3776,14 +3696,12 @@ static bool test_prl_send_increments_counter(void) {
 
 static bool test_prl_send_wraps_after_seven(void) {
     UcsiPpm* ppm = mock_make_ppm();
-    // First send → 0, then 1..7, then wraps back to 0.
     for(uint8_t i = 0; i < 8; ++i) {
         mock_i2c_reset();
         UcsiPpmPhyPdMsg msg = {.sop_type = UcsiPpmPhySopTypeSop, .header = 0x0003u};
         prl_send_and_flush(ppm, &msg);
         TEST_ASSERT(tx_msg_id_from_last_burst() == i);
     }
-    // 9th send wraps to 0.
     mock_i2c_reset();
     UcsiPpmPhyPdMsg msg = {.sop_type = UcsiPpmPhySopTypeSop, .header = 0x0003u};
     prl_send_and_flush(ppm, &msg);
@@ -3808,8 +3726,8 @@ static bool test_prl_send_preserves_other_header_bits(void) {
     const int idx = mock_find_fifo_burst();
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const uint16_t actual = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
-    TEST_ASSERT(((actual >> 9) & 0x07u) == 1u); // MsgID stamped
-    TEST_ASSERT((actual & ~(0x07u << 9)) == base); // other bits intact
+    TEST_ASSERT(((actual >> 9) & 0x07u) == 1u);
+    TEST_ASSERT((actual & ~(0x07u << 9)) == base);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -3915,8 +3833,8 @@ static bool test_prl_hard_reset_event_resets_counter(void) {
 
 #include "ucsi_ppm_pe.h"
 
-// A partner-sent PD header. Callers advance the MsgID so PRL dedup does not
-// drop a run of partner messages.
+// Callers advance msg_id so the PRL does not drop a run of partner messages as
+// retries.
 static uint16_t make_partner_header_rev(
     uint8_t msg_type,
     uint8_t num_objects,
@@ -4024,8 +3942,7 @@ static int find_fifo_burst_by_msg_type(uint8_t want_type) {
     return -1;
 }
 
-// The default mock config publishes 5 V only, so selection would have nothing
-// to choose between. Widens it to what the pd service configures.
+// The default mock config publishes 5 V only: nothing to choose between.
 static void mock_widen_sink_caps(UcsiPpm* ppm) {
     ppm->config.sink_caps.pdos[0] =
         ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
@@ -4036,7 +3953,6 @@ static void mock_widen_sink_caps(UcsiPpm* ppm) {
     ppm->config.sink_caps.count = 3;
 }
 
-// Object position and operating current out of the Request we transmitted.
 static uint32_t sent_request_rdo(void) {
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     if(idx < 0) return 0u;
@@ -4049,8 +3965,7 @@ static bool test_pe_snk_selects_highest_power_pdo(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_widen_sink_caps(ppm);
 
-    // A real power bank's list: the last position wins by a hair over the
-    // second, and position 1 would leave 8 W on the table.
+    // A real power bank's list: position 3 beats position 2 by a hair.
     const uint32_t pdos[3] = {
         ucsi_ppm_pdo_fixed_source(5000, 2400, true, false, true, true),
         ucsi_ppm_pdo_fixed_source(9000, 2220, true, false, true, true),
@@ -4061,15 +3976,13 @@ static bool test_pe_snk_selects_highest_power_pdo(void) {
     TEST_ASSERT(ppm->pe_requested_pdo_index == 3u);
     const uint32_t rdo = sent_request_rdo();
     TEST_ASSERT(((rdo >> 28) & 0x07u) == 3u);
-    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 167u); // 1670 mA
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 167u);
 
     ucsi_ppm_free(ppm);
     return true;
 }
 
-// config.sink_preferred_mv: the product's voltage wins when the source offers
-// it at the full current our sink_caps ask for at it, even against more power
-// elsewhere; offered short of that, the most power wins as usual.
+// docs/policy-engine.md §2.
 static bool test_pe_snk_prefers_the_configured_voltage(void) {
     UcsiPpm* ppm = mock_attach(false);
     ppm->config.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
@@ -4088,10 +4001,10 @@ static bool test_pe_snk_prefers_the_configured_voltage(void) {
     };
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 4);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 3u);
-    TEST_ASSERT(((sent_request_rdo() >> 10) & 0x3FFu) == 180u); // 1800 mA
+    TEST_ASSERT(((sent_request_rdo() >> 10) & 0x3FFu) == 180u);
     ucsi_ppm_free(ppm);
 
-    // 12 V at 1 A only: 12 W, not the point the preference is about.
+    // 12 V offered short of our 1.8 A: the most power wins.
     ppm = mock_attach(false);
     ppm->config.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
     ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, false, false, false, false, false);
@@ -4112,11 +4025,10 @@ static bool test_pe_snk_prefers_the_configured_voltage(void) {
 
 static bool test_pe_snk_ignores_voltage_absent_from_our_sink_caps(void) {
     UcsiPpm* ppm = mock_attach(false);
-    mock_widen_sink_caps(ppm); // 5 / 9 / 12 V only
+    mock_widen_sink_caps(ppm);
 
-    // 20 V is the most power on offer but absent from our Sink_Capabilities:
-    // asking for it would contradict them and feed the charger an input
-    // voltage nobody signed off on.
+    // Asking for a voltage our Sink_Capabilities do not list would contradict
+    // them and feed the charger an input nobody signed off on.
     const uint32_t pdos[2] = {
         ucsi_ppm_pdo_fixed_source(5000, 1000, true, false, true, true),
         ucsi_ppm_pdo_fixed_source(20000, 5000, true, false, true, true),
@@ -4138,8 +4050,7 @@ static bool test_pe_snk_clamps_request_to_our_sink_capability(void) {
         ucsi_ppm_pdo_fixed_sink(9000, 2000, true, false, false, true, true);
     ppm->config.sink_caps.count = 2;
 
-    // We promised at most 2 A at 9 V. That still beats 5 V at 3 A, so
-    // position 2 wins, at our current, not the source's.
+    // 9 V at our 2 A still beats 5 V at 3 A: position 2 wins, at our current.
     const uint32_t pdos[2] = {
         ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
         ucsi_ppm_pdo_fixed_source(9000, 5000, true, false, true, true),
@@ -4149,7 +4060,7 @@ static bool test_pe_snk_clamps_request_to_our_sink_capability(void) {
     TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
     const uint32_t rdo = sent_request_rdo();
     TEST_ASSERT(((rdo >> 28) & 0x07u) == 2u);
-    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 200u); // 2000 mA, not 5000
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 200u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -4159,8 +4070,8 @@ static bool test_pe_snk_skips_non_fixed_pdos(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_widen_sink_caps(ppm);
 
-    // Position 2 is a PPS APDO (bits 31:30 = 11b). A PPS contract needs a
-    // different RDO and a periodic re-Request we do not implement.
+    // Position 2 is a PPS APDO: it needs a different RDO and a periodic
+    // re-Request we do not implement.
     const uint32_t pdos[2] = {
         ucsi_ppm_pdo_fixed_source(5000, 2000, true, false, true, true),
         0xC0DC2128u, // a real power bank's APDO
@@ -4193,8 +4104,8 @@ static bool test_pe_extended_message_refused_not_misparsed(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
     mock_txns_reset();
 
-    // Extended type 0x01 is Source_Capabilities_Extended, Data type 0x01 is
-    // Source_Capabilities. Without the Extended bit check this payload would
+    // Extended 0x01 is Source_Capabilities_Extended, Data 0x01 is
+    // Source_Capabilities: without the Extended bit check this payload would
     // parse as a 5 V / 3 A PDO and get a Request.
     const uint32_t payload = 0x0001912Cu;
     simulate_pd_message_extended(ppm, PD_EXT_MSG_TYPE_SOURCE_CAPS, &payload, 1);
@@ -4208,7 +4119,7 @@ static bool test_pe_extended_message_refused_not_misparsed(void) {
     return true;
 }
 
-// Matches the Extended bit as well as the type: GoodCRC is Control 0x01,
+// Matches the Extended bit too: GoodCRC is Control 0x01,
 // Source_Capabilities_Extended is Extended 0x01, and one received frame
 // produces both.
 static int find_extended_fifo_burst(uint8_t ext_type) {
@@ -4222,8 +4133,8 @@ static int find_extended_fifo_burst(uint8_t ext_type) {
     return -1;
 }
 
-// Reassembles the byte stream of an extended message we transmitted: header at
-// data[6..7], then the objects little-endian from data[8].
+// The data block of the extended message we transmitted; false when it is not
+// a single unrequested chunk.
 static bool extended_tx_payload(uint8_t ext_type, uint8_t* out, size_t out_len, uint16_t* out_size) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
@@ -4238,7 +4149,7 @@ static bool extended_tx_payload(uint8_t ext_type, uint8_t* out, size_t out_len, 
         if(((ext_hdr >> 11) & 0x0Fu) != 0u) return false; // chunk 0
         *out_size = (uint16_t)(ext_hdr & 0x01FFu);
         if(*out_size > out_len) return false;
-        // Number of Data Objects must cover extended header + payload, padded.
+        // Number of Data Objects covers extended header + payload, padded.
         const uint8_t ndo = (uint8_t)((hdr >> 12) & 0x07u);
         if(ndo != (uint8_t)((2u + *out_size + 3u) / 4u)) return false;
         for(uint16_t j = 0; j < *out_size; ++j) {
@@ -4257,18 +4168,15 @@ static bool test_pe_get_source_cap_extended_answered(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP_EXT, NULL, 0);
     let_goodcrc_clear(ppm);
 
-    // A refusal here is what made partners re-ask forever.
+    // Refused, partners re-ask forever.
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED) < 0);
 
     uint8_t scedb[32] = {0};
     uint16_t size = 0;
     TEST_ASSERT(extended_tx_payload(PD_EXT_MSG_TYPE_SOURCE_CAPS, scedb, sizeof(scedb), &size));
-    // r3.0 block ends at byte 23; byte 24 belongs to r3.1 and must not appear
-    // while we negotiate 3.0.
+    // The r3.0 block ends at byte 23; byte 24 belongs to r3.1.
     TEST_ASSERT(size == 24u);
 
-    // Bytes 0..9: the configured identity, VID, PID, XID little-endian, then
-    // the firmware and hardware versions.
     TEST_ASSERT((uint16_t)(scedb[0] | (scedb[1] << 8)) == ppm->config.identity.vid);
     TEST_ASSERT((uint16_t)(scedb[2] | (scedb[3] << 8)) == ppm->config.identity.pid);
     const uint32_t xid = (uint32_t)scedb[4] | ((uint32_t)scedb[5] << 8) | ((uint32_t)scedb[6] << 16) | ((uint32_t)scedb[7] << 24);
@@ -4281,7 +4189,6 @@ static bool test_pe_get_source_cap_extended_answered(void) {
     TEST_ASSERT(scedb[22] == 0x01u);
     // Byte 23 SPR PDP follows source_caps: the mock's 5 V / 3 A.
     TEST_ASSERT(scedb[23] == 15u);
-    // Answering must not disturb the state machine.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
 
     ucsi_ppm_free(ppm);
@@ -4307,9 +4214,8 @@ static bool test_pe_scedb_pdp_is_rounded(void) {
     return true;
 }
 
-// Status is the short extended message: header and 6-byte block fill two
-// objects exactly. Its framing is SCEDB's, so a partner that takes one and
-// refuses the other objects to the length, not the framing.
+// Status has SCEDB's framing: a partner that takes one and refuses the other
+// objects to the length.
 static bool test_pe_get_status_answered(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
@@ -4321,7 +4227,7 @@ static bool test_pe_get_status_answered(void) {
     uint8_t sdb[16] = {0};
     uint16_t size = 0;
     TEST_ASSERT(extended_tx_payload(PD_EXT_MSG_TYPE_STATUS, sdb, sizeof(sdb), &size));
-    // r3.0 block ends at byte 5; byte 6 belongs to r3.1.
+    // The r3.0 block ends at byte 5; byte 6 belongs to r3.1.
     TEST_ASSERT(size == 6u);
 
     // No contract yet, so we are carried by the cell, not by partner VBUS.
@@ -4348,15 +4254,14 @@ static bool test_pe_extended_tx_pads_to_object_boundary(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP_EXT, NULL, 0);
     let_goodcrc_clear(ppm);
 
-    // Extended header and 24-byte block pad to 7 objects, the most the 3-bit
-    // Number of Data Objects can hold.
+    // The SCEDB pads to 7 objects, the most Number of Data Objects can hold.
     const int idx = find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS);
     TEST_ASSERT(idx >= 0);
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
     TEST_ASSERT(((hdr >> 12) & 0x07u) == 7u);
     TEST_ASSERT((hdr & (1u << 15)) != 0u); // Extended
-    // Both pad bytes after the 24-byte block are zero, not stack rubbish.
+    // The pad bytes are zero, not stack rubbish.
     TEST_ASSERT(t->data[10u + 24u] == 0x00u);
     TEST_ASSERT(t->data[10u + 25u] == 0x00u);
 
@@ -4373,8 +4278,8 @@ static bool test_pe_snk_accept_then_ps_rdy_completes_contract(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
 
-    // At PS_RDY the contract stands and the partner's capabilities are asked
-    // for (docs/policy-engine.md §5).
+    // The partner's capabilities are asked for before Ready
+    // (docs/policy-engine.md §5).
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_explicit_contract);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
@@ -4388,10 +4293,8 @@ static bool test_pe_snk_accept_then_ps_rdy_completes_contract(void) {
     return true;
 }
 
-// PD R3.2 §9.2.4.5: a Reject or Wait to the first Request, with no Explicit
-// Contract to fall back on, takes the Sink back to Wait_for_Capabilities. The
-// Hard Reset still comes, from the SinkWaitCapTimer, unless the Source
-// advertises again first.
+// PD R3.2 §9.2.4.5. The Hard Reset still comes, from the SinkWaitCapTimer,
+// unless the Source advertises again first.
 static bool test_pe_snk_reject_without_contract_waits_for_capabilities(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
@@ -4427,7 +4330,6 @@ static bool test_pe_snk_wait_without_contract_waits_for_capabilities(void) {
     TEST_ASSERT(!ppm->pe_snk_request_retry_pending);
     mock_txns_reset();
 
-    // A Source that advertises again gets a fresh Request, no Hard Reset.
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
@@ -4444,7 +4346,6 @@ static bool test_pe_snk_wait_cap_timeout_triggers_hard_reset(void) {
     g_mock_time_ms += 600;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
-    // PHY register reflects the SEND_HARD_RESET bit.
     const uint8_t c3 = g_mock_regs[Fusb302RegControl3];
     const Fusb302Control3RegBits c3_bits = *((const Fusb302Control3RegBits*)&c3);
     TEST_ASSERT(c3_bits.send_hard_reset == 1);
@@ -4467,8 +4368,7 @@ static bool test_pe_snk_sender_response_timeout_triggers_hard_reset(void) {
     return true;
 }
 
-// tSenderResponse (PD R3.2 §7.31.2) is 30 ms here: a source whose Accept
-// takes 40 ms is in Protocol Error, one that answers in 20 ms is not.
+// tSenderResponse (PD R3.2 §7.31.2) is 30 ms here.
 static bool test_pe_snk_accept_at_20ms_is_in_time(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
@@ -4499,22 +4399,19 @@ static bool test_pe_snk_accept_at_40ms_is_a_hard_reset(void) {
     return true;
 }
 
-// The timer runs from the partner's GoodCRC, not from the moment PE queued
-// the frame: PRL may hold the frame for a while (here: INT_N stays low), and
-// the partner cannot answer what it has not received.
+// PRL may hold a queued frame (here INT_N stays low), and the partner cannot
+// answer what it has not received.
 static bool test_pe_sender_response_runs_from_the_goodcrc(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
 
-    // The chip keeps INT_N low: the Request PE answers with stays queued.
     g_mock_int_n_low = true;
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
 
-    // 25 ms later the frame goes out and draws its GoodCRC.
     g_mock_time_ms += 25;
     g_mock_int_n_low = false;
     g_mock_regs[Fusb302RegInterrupt] = 0;
@@ -4525,7 +4422,7 @@ static bool test_pe_sender_response_runs_from_the_goodcrc(void) {
     simulate_tx_success(ppm);
     TEST_ASSERT(ppm->pe_timer_start_ms == g_mock_time_ms);
 
-    // 20 ms after the GoodCRC, 45 ms after the queueing: still waiting.
+    // Past tSenderResponse from the queueing, within it from the GoodCRC.
     g_mock_time_ms += 20;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
@@ -4554,9 +4451,8 @@ static bool test_pe_snk_ps_transition_timeout_triggers_hard_reset(void) {
 }
 
 static bool test_pe_snk_ready_late_accept_is_a_soft_reset(void) {
-    // PD R3.2 Table 7.1: an answer with nothing asked is a recognised
-    // message in the wrong state, a Protocol Error, and in Ready that is a
-    // Soft_Reset. The contract is not touched by it (§7.1.1).
+    // PD R3.2 Table 7.1: an answer with nothing asked is a Protocol Error,
+    // in Ready a Soft_Reset. The contract is not touched by it (§7.1.1).
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
@@ -4586,7 +4482,7 @@ static int count_fifo_bursts(void) {
     return n;
 }
 
-// A partner's Fixed/Variable RDO to us as source; obj_pos is 1-based.
+// A Fixed/Variable RDO; obj_pos is 1-based.
 static uint32_t make_request_rdo(uint8_t obj_pos, uint16_t op_current_ma) {
     uint32_t rdo = ((uint32_t)(obj_pos & 0x07u) << 28);
     rdo |= (((uint32_t)op_current_ma / 10u) & 0x3FFu) << 10;
@@ -4663,9 +4559,8 @@ static bool test_pe_src_psu_ready_sends_ps_rdy(void) {
     return true;
 }
 
-// The product refused the supply after the Accept went out: the partner
-// waits for a PS_RDY that cannot come, so the link is Hard Reset at once
-// rather than when PSTransition runs out.
+// The Accept is out and the partner waits for a PS_RDY that cannot come: Hard
+// Reset at once, not when PSTransition runs out.
 static bool test_pe_src_supply_refused_is_a_hard_reset(void) {
     UcsiPpm* ppm = mock_attach(true);
     g_mock_psu_refuses = true;
@@ -4689,11 +4584,9 @@ static void partner_answers_caps_query(UcsiPpm* ppm, bool dual_role_power);
 static void let_goodcrc_clear(UcsiPpm* ppm);
 static void simulate_tx_success(UcsiPpm* ppm);
 
-// The product's "ready" is a promise about the regulator; PS_RDY is a
-// statement about the wire. With the rail still at 5 V after a 9 V Request,
-// PS_RDY waits, polled through the chip's comparator, and goes out once VBUS
-// is there. The comparator is given back to the CC detach threshold after
-// every look.
+// The product's "ready" is a promise about the regulator, PS_RDY a statement
+// about the wire: VBUS is polled through the chip's comparator, which goes
+// back to the CC detach threshold after every look.
 static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
     UcsiPpm* ppm = mock_src_ready_two_pdos();
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
@@ -4713,7 +4606,6 @@ static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
     TEST_ASSERT((g_mock_regs[Fusb302RegMeasure] & (1u << 6)) == 0u); // back on CC
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
 
-    // Still 5 V ten ms later: still waiting.
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
@@ -4730,8 +4622,6 @@ static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
     return true;
 }
 
-// The RDO's operating current is what the sink will draw; more than the
-// PDO offers is Rejected, and the supply is left alone.
 static bool test_pe_src_request_over_the_pdo_current_is_rejected(void) {
     UcsiPpm* ppm = mock_attach(true);
     mock_txns_reset();
@@ -4759,9 +4649,8 @@ static bool test_pe_src_invalid_pdo_rejects(void) {
 
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
-    // One bad Request does not park the port: PE_SRC_Capability_Response
-    // leaves us where we were, and the Sink's SinkWaitCapTimer decides what
-    // happens next.
+    // PE_SRC_Capability_Response leaves us where we were; the Sink's
+    // SinkWaitCapTimer decides what happens next.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
 
@@ -4769,9 +4658,8 @@ static bool test_pe_src_invalid_pdo_rejects(void) {
     return true;
 }
 
-// PE_SRC_Wait_New_Capabilities (PD R3.2 §9.2.3.8, §9.2.3.13): a Reject with no
-// contract behind it stops the advertisement's SenderResponseTimer. No timer
-// of ours runs there; the sink's own, or a better Request, moves things on.
+// PE_SRC_Wait_New_Capabilities (PD R3.2 §9.2.3.8, §9.2.3.13): no timer of ours
+// runs there; the sink's own, or a better Request, moves things on.
 static bool test_pe_src_reject_without_contract_waits_for_new_capabilities(void) {
     UcsiPpm* ppm = mock_attach(true);
     simulate_tx_success(ppm); // the advertisement acknowledged: SenderResponse runs
@@ -4791,7 +4679,6 @@ static bool test_pe_src_reject_without_contract_waits_for_new_capabilities(void)
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
 
-    // The sink asks again, for something we have: served as before.
     const uint32_t good = make_request_rdo(1u, 1000u);
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &good, 1);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
@@ -4810,7 +4697,7 @@ static bool test_pe_src_new_capabilities_end_the_wait(void) {
     simulate_tx_success(ppm); // the Reject's GoodCRC
     mock_txns_reset();
 
-    // SET_PDOS: the new list goes out at once, with the usual clocks behind it.
+    // What SET_PDOS does.
     ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2220, true, false, true, true);
     ppm->config.source_caps.count = 2;
     TEST_ASSERT(ucsi_ppm_pe_src_caps_changed(ppm) == UcsiPpmStatusOk);
@@ -4827,9 +4714,7 @@ static bool test_pe_src_new_capabilities_end_the_wait(void) {
     return true;
 }
 
-// Source in Ready on a 5 V contract with 9 V also on offer, for a sink that
-// asks for more or less within the contract (PE_SRC_Negotiate_Capability
-// from PE_SRC_Ready).
+// Source in Ready on a 5 V contract with 9 V also on offer.
 static UcsiPpm* mock_src_ready_two_pdos(void) {
     UcsiPpm* ppm = mock_attach(true);
     ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true);
@@ -4884,7 +4769,6 @@ static bool test_pe_src_ready_bad_request_rejected_contract_stays(void) {
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
     TEST_ASSERT(g_mock_psu_calls == 0);
-    // PE_SRC_Capability_Response: back to Ready on the standing contract.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 1u);
@@ -4947,8 +4831,7 @@ static bool test_pe_src_detach_returns_to_idle(void) {
 static bool test_tc_src_commit_aborts_on_invalid_bc_lvl(void) {
     // Seen on hardware: the DRP toggle settles SRC while the steady CC reads
     // vRa or vNoRd (Rd on the other CC, or only Ra). Committing would cycle
-    // attach and detach once BC_LVL trips the detach about 20 ms later, so
-    // the PPM goes back to Unattached and the chip toggles again.
+    // attach and detach: BC_LVL trips the detach about 20 ms later.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     g_mock_time_ms = 0;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
@@ -5023,14 +4906,13 @@ static uint64_t read_packed_field(const uint8_t* buf, uint32_t bit_offset, uint3
     return value;
 }
 
-// CONTROL bytes 1..7 with Connector Number 1 and nothing else.
 static void write_control_connector_1(UcsiPpm* ppm) {
     uint8_t payload[7] = {0};
     payload[1] = 1u;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
 }
 
-// Reads the 19-byte response into out_payload and returns the CCI.
+// out_payload takes 19 bytes; returns the CCI.
 static uint32_t send_get_connector_status(UcsiPpm* ppm, uint8_t* out_payload) {
     write_control_connector_1(ppm);
     uint8_t op = UCSI_PPM_OPCODE_GET_CONNECTOR_STATUS;
@@ -5111,7 +4993,6 @@ static bool test_cs_pd_contract_sets_pom_pd_and_rdo(void) {
     uint8_t resp[19];
     send_get_connector_status(ppm, resp);
 
-    // The attach bits and the contract bits accumulate.
     const uint16_t bitmap = (uint16_t)read_packed_field(resp, 0u, 16u);
     TEST_ASSERT(bitmap & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
     TEST_ASSERT(bitmap & UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE);
@@ -5135,8 +5016,7 @@ static void ack_command_completed(UcsiPpm* ppm) {
 }
 
 // Outside a contract the Power Operation Mode is the Type-C Current (UCSI
-// Table 6-43): the partner's Rp as a sink, with a change notified once the
-// level has settled; ours as a source.
+// 3.0 Table 6-43): as a sink the partner's Rp, notified once it has settled.
 static bool test_cs_type_c_current_is_the_pom_without_a_contract(void) {
     UcsiPpm* ppm = mock_attach(false);
     uint8_t resp[19];
@@ -5144,7 +5024,7 @@ static bool test_cs_type_c_current_is_the_pom_without_a_contract(void) {
     TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 1u); // no Rp read yet: USB default
     ack_command_completed(ppm);
 
-    // The charger's Rp reads 3 A: Type-C 3 A once debounced, and the OPM is told.
+    // Rp 3 A, debounced: POM 5, Type-C 3 A.
     simulate_bc_lvl_changed(ppm, 0b11u);
     g_mock_time_ms += 20;
     ucsi_ppm_tick(ppm);
@@ -5154,7 +5034,7 @@ static bool test_cs_type_c_current_is_the_pom_without_a_contract(void) {
     TEST_ASSERT(read_packed_field(resp, 16u, 3u) == 5u);
     ack_command_completed(ppm);
 
-    // 1.5 A: the other Type-C level.
+    // Rp 1.5 A: POM 4.
     simulate_bc_lvl_changed(ppm, 0b10u);
     g_mock_time_ms += 20;
     ucsi_ppm_tick(ppm);
@@ -5269,11 +5149,11 @@ static bool test_cs_detach_sets_connect_change(void) {
 
     g_mock_alert_calls = 0;
     simulate_vbus_changed(ppm, false);
-    TEST_ASSERT(g_mock_alert_calls >= 1); // detach woke OPM
+    TEST_ASSERT(g_mock_alert_calls >= 1);
 
     send_get_connector_status(ppm, resp);
     TEST_ASSERT(read_packed_field(resp, 0u, 16u) & UCSI_PPM_CSC_CONNECT_CHANGE);
-    TEST_ASSERT(read_packed_field(resp, 19u, 1u) == 0u); // no longer connected
+    TEST_ASSERT(read_packed_field(resp, 19u, 1u) == 0u); // Connect Status
 
     ucsi_ppm_free(ppm);
     return true;
@@ -5312,14 +5192,12 @@ static bool test_cs_orientation_cc2_flipped(void) {
 }
 
 static bool test_cs_ack_clears_indicator_not_bitmap(void) {
-    // docs/ucsi-commands.md §3, §7 ACK_CC_CI: ACK_CC_CI with Connector Change Ack
-    // clears CCI.Connector Change Indicator, but the Connector Status Change
-    // bitmap inside GET_CONNECTOR_STATUS is only cleared on read.
+    // docs/ucsi-commands.md §2, §4: only reading GET_CONNECTOR_STATUS clears
+    // the Connector Status Change bitmap.
     UcsiPpm* ppm = mock_attach(false);
     uint32_t cci = read_cci(ppm);
     TEST_ASSERT(((cci >> UCSI_PPM_CCI_CONNECTOR_CHANGE_SHIFT) & 0x7Fu) != 0u);
 
-    // Acks the indicator only.
     uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
     uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
@@ -5360,10 +5238,8 @@ static void simulate_tx_retry_fail(UcsiPpm* ppm) {
     ucsi_ppm_tick(ppm);
 }
 
-// A Hard Reset the chip never reports as sent (I_HARDSENT lost between
-// failed I2C transactions, seen on the bench) must not leave PE in
-// PendingHardResetSent for good, a dead port until reboot: the wait is
-// bounded, and on expiry the port is rebuilt as the event would have.
+// I_HARDSENT can be lost between failed I2C transactions (seen on the bench):
+// unbounded, the wait in PendingHardResetSent is a dead port until reboot.
 static bool test_pe_hard_reset_without_hardsent_times_out(void) {
     UcsiPpm* ppm = mock_attach(false);
     simulate_bc_lvl_changed(ppm, 0b10u);
@@ -5375,14 +5251,12 @@ static bool test_pe_hard_reset_without_hardsent_times_out(void) {
     TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 20u);
 
-    // Still within the window: nothing happens without the chip's word.
     mock_txns_reset();
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
 
-    // Past it: the chip is rebuilt (SW_RESET) and PE restarts as after
-    // HardResetSent; the reset still counts against nHardResetCount.
+    // The reset still counts against nHardResetCount.
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
@@ -5400,11 +5274,9 @@ static bool test_pe_hard_reset_without_hardsent_times_out(void) {
 }
 
 static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
-    // PD R3.2 §9.2.4.2: after a Hard Reset the sink sits in PE_SNK_Discovery
-    // until VBUS is back, and only then does SinkWaitCapTimer start. A source
-    // needs up to tSrcRecover (1 s) to bring VBUS back, far longer than
-    // tTypeCSinkWaitCap, so a timer run from the reset would fire a second
-    // Hard Reset into a source doing its job.
+    // PD R3.2 §9.2.4.2: SinkWaitCapTimer starts when VBUS is back. A source
+    // may take tSrcRecover, longer than tTypeCSinkWaitCap, so a timer run from
+    // the reset would fire a second Hard Reset into a source doing its job.
     UcsiPpm* ppm = mock_attach(false);
     // The source's Rp has to be visible, or TC reads the VBUS drop below as
     // "vbus and Rp both gone" and detaches instead of waiting tSrcRecover.
@@ -5422,8 +5294,7 @@ static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
     simulate_vbus_changed(ppm, false);
     TEST_ASSERT(ppm->tc_vbus_lost);
 
-    // Well past tTypeCSinkWaitCap with VBUS still down: no second Hard Reset,
-    // and PE has no deadline of its own, TC's tSrcRecover is the one running.
+    // PE has no deadline of its own here: TC's tSrcRecover is the one running.
     g_mock_time_ms += 600;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
@@ -5431,13 +5302,11 @@ static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
     TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) != UCSI_PPM_NO_TIMEOUT);
 
-    // VBUS returns: the wait starts now.
     g_mock_time_ms += 200;
     simulate_vbus_changed(ppm, true);
     TEST_ASSERT(!ppm->tc_vbus_lost);
     TEST_ASSERT(ppm->pe_timer_start_ms == g_mock_time_ms);
 
-    // Inside the window still waiting, past it the next Hard Reset.
     g_mock_time_ms += 300;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
@@ -5452,9 +5321,6 @@ static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
 }
 
 static bool test_pe_snk_caps_after_vbus_recovery_negotiate(void) {
-    // The happy end of the same story: VBUS comes back, Source_Capabilities
-    // follow within tFirstSourceCap, and the contract proceeds with the Hard
-    // Reset budget intact.
     UcsiPpm* ppm = mock_attach(false);
     simulate_bc_lvl_changed(ppm, 0b10u); // Rp present, see the test above
     g_mock_time_ms += 20;
@@ -5496,9 +5362,8 @@ static bool test_pe_snk_hard_reset_sent_returns_to_wait_caps(void) {
     return true;
 }
 
-// Walks a source through its Hard Reset recovery (docs/policy-engine.md §7):
-// VBUS drains to vSafe0V, tSrcRecover passes, VBUS comes back and the first
-// SourceCapability tick advertises. Leaves the clock just past that tick.
+// A source's Hard Reset recovery (docs/policy-engine.md §7), up to its first
+// advertisement.
 static void simulate_src_recovery(UcsiPpm* ppm) {
     g_mock_time_ms += 30;
     ucsi_ppm_tick(ppm); // tPSHardReset over, VBUS off
@@ -5515,9 +5380,7 @@ static void simulate_src_recovery(UcsiPpm* ppm) {
 }
 
 static bool test_pe_src_hard_reset_cycles_vbus_before_advertising(void) {
-    // docs/policy-engine.md §7: as a source the Hard Reset cycles the supply,
-    // which is what resets the partner. VBUS goes off and is drained, after
-    // tSrcRecover it comes back, and only then does the advertising start.
+    // docs/policy-engine.md §7: cycling the supply is what resets the partner.
     UcsiPpm* ppm = mock_attach(true);
     const uint32_t rdo = make_request_rdo(1u, 3000u);
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
@@ -5613,8 +5476,8 @@ static bool test_pe_hard_reset_rx_restarts_without_counter_bump(void) {
 
     simulate_hard_reset_rx(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
-    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u); // not bumped on partner-HR
-    TEST_ASSERT(ppm->pe_current_rdo == 0u); // contract details wiped
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+    TEST_ASSERT(ppm->pe_current_rdo == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -5636,11 +5499,10 @@ static UcsiPpm* mock_snk_exhaust_hard_resets(void) {
 }
 
 static bool test_pe_snk_no_pd_partner_settles_on_typec(void) {
-    // A plain USB host never sends Source_Capabilities. Three Hard Resets are
-    // spent finding that out, then the sink settles for Type-C power (PD R3.2
-    // §9.2.4.8: the Source is non-responsive). Error would be wrong, a dumb
-    // hub is a good power source, and more Hard Resets only cost it VBUS
-    // cycles.
+    // A plain USB host never sends Source_Capabilities. With the Hard Resets
+    // spent the sink settles for Type-C power (PD R3.2 §9.2.4.8: the Source is
+    // non-responsive): a dumb hub is a good power source, and more Hard Resets
+    // only cost it VBUS cycles.
     UcsiPpm* ppm = mock_attach(false);
 
     for(int i = 0; i < 3; ++i) {
@@ -5658,7 +5520,6 @@ static bool test_pe_snk_no_pd_partner_settles_on_typec(void) {
     TEST_ASSERT(ppm->pe_typec_only);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
 
-    // Settled for good: no armed timer, no further attempts.
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
     g_mock_time_ms += 5000;
     ucsi_ppm_tick(ppm);
@@ -5670,8 +5531,6 @@ static bool test_pe_snk_no_pd_partner_settles_on_typec(void) {
 }
 
 static bool test_pe_snk_typec_only_recovers_when_pd_arrives(void) {
-    // Giving up on PD is not permanent: a partner that starts talking later
-    // must find us running the protocol again.
     UcsiPpm* ppm = mock_snk_exhaust_hard_resets();
     TEST_ASSERT(ppm->pe_typec_only);
 
@@ -5685,8 +5544,8 @@ static bool test_pe_snk_typec_only_recovers_when_pd_arrives(void) {
     return true;
 }
 
-// A message other than Source_Capabilities withdraws the conclusion too, and
-// the wait for capabilities starts afresh rather than expiring at once.
+// Any message withdraws the conclusion, and the wait for capabilities starts
+// afresh instead of expiring at once.
 static bool test_pe_snk_typec_only_withdrawn_restarts_the_wait(void) {
     UcsiPpm* ppm = mock_snk_exhaust_hard_resets();
     TEST_ASSERT(ppm->pe_typec_only);
@@ -5706,17 +5565,15 @@ static bool test_pe_snk_typec_only_withdrawn_restarts_the_wait(void) {
     return true;
 }
 
-// SET_POWER_LEVEL CONTROL bytes 1..7, as the OPM writes them before the
-// opcode: Source/Sink at bit 23, Operating Current in 50 mA units at 36..42.
+// SET_POWER_LEVEL CONTROL bytes 1..7: Source/Sink at bit 23, Operating Current
+// in 50 mA units at bits 36..42.
 static void build_set_power_level_payload(
     uint8_t* payload,
     bool is_source,
     uint16_t op_current_ma) {
     memset(payload, 0, 7);
     payload[1] = 1u; // connector 1
-    // Bit 23 is CONTROL byte 2 bit 7.
     if(is_source) payload[1] |= (uint8_t)(1u << 7);
-    // Bits 36..42 start at CONTROL byte 4 bit 4.
     const uint8_t op_units = (uint8_t)(op_current_ma / 50u);
     payload[3] |= (uint8_t)((op_units & 0x0Fu) << 4); // bits 36..39
     payload[4] |= (uint8_t)((op_units >> 4) & 0x07u); // bits 40..42
@@ -5749,8 +5606,8 @@ static bool test_set_power_level_renegotiates_sink_contract(void) {
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
                          ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
-    TEST_ASSERT(((rdo >> 28) & 0x07u) == 1u); // same PDO position
-    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u); // 1500 mA
+    TEST_ASSERT(((rdo >> 28) & 0x07u) == 1u);
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -5765,14 +5622,13 @@ static bool test_set_power_level_zero_uses_advertised_max(void) {
     partner_answers_caps_query(ppm, false);
     mock_i2c_reset();
 
-    // 0: the PDO's maximum.
     TEST_ASSERT(send_set_power_level(ppm, false, 0u) == UcsiPpmStatusOk);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
                          ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
-    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 250u); // 2500 mA
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 250u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -5787,20 +5643,18 @@ static bool test_set_power_level_clamps_to_advertised_max(void) {
     partner_answers_caps_query(ppm, false);
     mock_i2c_reset();
 
-    // More than the 1.5 A on offer.
     TEST_ASSERT(send_set_power_level(ppm, false, 5000u) == UcsiPpmStatusOk);
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
                          ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
-    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u); // clamped to 1500
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u);
 
     ucsi_ppm_free(ppm);
     return true;
 }
 
-// SET_POWER_LEVEL for the source direction: USB PD Max Power at bits 24..31
-// in 0.5 W units (LsbControl = 0), Operating Current at bits 36..42.
+// USB PD Max Power at bits 24..31 in 0.5 W units (LsbControl = 0).
 static UcsiPpmStatus send_set_power_level_src(UcsiPpm* ppm, uint16_t max_power_half_w, uint16_t op_ma) {
     uint8_t payload[7];
     build_set_power_level_payload(payload, true, op_ma);
@@ -5810,7 +5664,6 @@ static UcsiPpmStatus send_set_power_level_src(UcsiPpm* ppm, uint16_t max_power_h
     return ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
 }
 
-// Object count and the n-th PDO of the Source_Capabilities burst at txn idx.
 static uint8_t fifo_burst_object_count(int idx) {
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
@@ -5822,9 +5675,8 @@ static uint32_t fifo_burst_object(int idx, uint8_t n) {
     return (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
 }
 
-// SET_POWER_LEVEL as a source; the re-advertisement's txn index, or -1 on a
-// refusal. With an R3.0 partner the AMS parks for tSinkTx first, so it goes
-// out on the tick after.
+// The re-advertisement's txn index, or -1 on a refusal. With an R3.0 partner
+// the AMS parks for tSinkTx first, so it goes out on the tick after.
 static int src_power_level_readvertised(UcsiPpm* ppm, uint16_t max_power_half_w, uint16_t op_ma) {
     mock_txns_reset();
     if(send_set_power_level_src(ppm, max_power_half_w, op_ma) != UcsiPpmStatusOk) {
@@ -5854,12 +5706,11 @@ static bool test_set_power_level_source_trims_the_advertised_current(void) {
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise);
     TEST_ASSERT(fifo_burst_object_count(idx) == 2u);
-    TEST_ASSERT((fifo_burst_object(idx, 0) & 0x3FFu) == 150u); // 5 V at 1.5 A
-    TEST_ASSERT((fifo_burst_object(idx, 1) & 0x3FFu) == 150u); // 9 V at 1.5 A
+    TEST_ASSERT((fifo_burst_object(idx, 0) & 0x3FFu) == 150u);
+    TEST_ASSERT((fifo_burst_object(idx, 1) & 0x3FFu) == 150u);
     simulate_tx_success(ppm);
     mock_txns_reset();
 
-    // The sink picks 9 V at the new limit: the usual Accept → PS_RDY path.
     const uint32_t rdo = make_request_rdo(2u, 1500u);
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
@@ -5928,7 +5779,6 @@ static bool test_set_power_level_source_zero_restores_the_full_list(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
 
-    // 0 / 0: the configured list, 3 A again.
     idx = src_power_level_readvertised(ppm, 0u, 0u);
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_object_count(idx) == 2u);
@@ -5970,12 +5820,12 @@ static bool test_set_power_level_source_no_request_is_a_hard_reset(void) {
 
 static bool test_set_power_level_source_bad_request_keeps_the_contract(void) {
     UcsiPpm* ppm = mock_src_ready_two_pdos();
-    // 20 W: only the 5 V PDO is on offer now.
+    // 20 W cap: only the 5 V PDO is on offer.
     TEST_ASSERT(src_power_level_readvertised(ppm, 40u, 0u) >= 0);
     simulate_tx_success(ppm);
     mock_txns_reset();
 
-    // The sink asks for the 9 V PDO it no longer sees: Reject, old terms stand.
+    // The sink asks for the 9 V PDO the capped list dropped.
     const uint32_t rdo = make_request_rdo(2u, 3000u);
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
@@ -6012,8 +5862,6 @@ static bool test_set_power_level_source_needs_a_source_contract(void) {
     return true;
 }
 
-// One chunk of a SET_PDOS series: `count` PDOs into MESSAGE_OUT, the CONTROL
-// fields around them. A whole list goes as index 0 with end set.
 static void send_set_pdos_chunk(UcsiPpm* ppm, bool source, const uint32_t* pdos, uint8_t count, uint8_t total, uint8_t index, bool end) {
     uint8_t data[UCSI_PPM_MAX_PDOS * 4u];
     for(uint8_t i = 0; i < count; ++i) {
@@ -6058,14 +5906,12 @@ static bool test_cmd_set_pdos_source_readvertises(void) {
     TEST_ASSERT(ppm->config.source_caps.pdos[2] == pdos[2]);
     TEST_ASSERT(ppm->pe_src_max_power_mw == 0u);
 
-    // The partner hears the new list once tSinkTx has passed, and may pick
-    // the new entry.
     g_mock_time_ms += 25;
     ucsi_ppm_tick(ppm);
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA);
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_object_count(idx) == 3u);
-    // Voltage and current as installed; the flags of a later PDO are reserved on the wire.
+    // The flags of a later PDO are reserved on the wire.
     TEST_ASSERT((fifo_burst_object(idx, 2) & 0x3FFFFFu) == (pdos[2] & 0x3FFFFFu));
     simulate_tx_success(ppm);
     const uint32_t rdo = make_request_rdo(3u, 3000u);
@@ -6114,7 +5960,6 @@ static bool test_cmd_set_pdos_sink_requests_again(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
 
-    // The same list again changes nothing, so nothing goes on the wire.
     mock_i2c_reset();
     send_set_pdos(ppm, false, snk, 2u);
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
@@ -6140,7 +5985,6 @@ static bool test_cmd_set_pdos_in_chunks(void) {
     send_set_pdos_chunk(ppm, true, pdos, 2u, 3u, 0u, false);
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
     TEST_ASSERT(ppm->config.source_caps.count == 1u);
-    // The last one closes the series.
     send_set_pdos_chunk(ppm, true, &pdos[2], 1u, 3u, 1u, true);
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
     TEST_ASSERT(ppm->config.source_caps.count == 3u);
@@ -6189,7 +6033,7 @@ static bool test_cmd_set_pdos_last_chunk_again_replaces_it(void) {
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
 
-    // The series is gone with the error; the new one lands as sent.
+    // The error dropped the series.
     send_set_pdos_chunk(ppm, true, pdos, 1u, 3u, 0u, false);
     send_set_pdos_chunk(ppm, true, &pdos[1], 1u, 3u, 1u, false);
     send_set_pdos_chunk(ppm, true, again, 1u, 3u, 1u, false);
@@ -6329,7 +6173,7 @@ static bool test_set_power_level_without_contract_rejected(void) {
     return true;
 }
 
-// GET_PDOS for the partner's source or sink PDOs; returns the CCI.
+// Returns the CCI.
 static uint32_t send_get_pdos_partner_role(UcsiPpm* ppm, bool source, uint8_t pdo_offset, uint8_t num_pdos, uint8_t* out_payload, size_t out_len) {
     uint8_t payload[7] = {0};
     // Connector 1; bit 23 (CONTROL byte 2 bit 7) is Partner PDO.
@@ -6408,7 +6252,6 @@ static bool test_pe_hard_reset_counter_resets_on_ready(void) {
     return true;
 }
 
-// A sink contract on 5 V / 3 A, the engine back in SnkReady.
 static UcsiPpm* mock_snk_ready(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
@@ -6496,9 +6339,8 @@ static bool test_cmd_set_sink_path_switches_the_product_and_the_status(void) {
 }
 
 static bool test_cmd_ppm_reset_puts_the_sink_path_back_on(void) {
-    // docs/ucsi-commands.md §7 PPM_RESET: the sink path comes back on through
-    // the product hook when the OPM had it off, and the product is not asked
-    // when it is on already.
+    // docs/ucsi-commands.md §7 PPM_RESET; the product is not asked when the
+    // path is on already.
     UcsiPpm* ppm = mock_snk_ready();
     ppm->config.sink_path_set = stub_sink_path_set;
     g_stub_sink_path_calls = 0;
@@ -6523,7 +6365,7 @@ static bool test_cmd_ppm_reset_puts_the_sink_path_back_on(void) {
 }
 
 // docs/ucsi-commands.md §7 PPM_RESET: the configured mode goes on CC at once
-// while nobody is attached, as a SET_CCOM of it would put it.
+// while nobody is attached.
 static bool test_cmd_ppm_reset_puts_the_configured_mode_on_cc(void) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, true);
     TEST_ASSERT(ppm);
@@ -6609,10 +6451,8 @@ static bool test_cmd_set_sink_path_comes_back_on_at_detach(void) {
     return true;
 }
 
-// PD R3.2 §6.3.16: a message we do not implement owes the partner
-// Not_Supported. Silence runs out its SenderResponseTimer, and it escalates to
-// Soft_Reset and Hard Reset. An R2.0 partner gets Reject instead
-// (test_pe_unsupported_drawn_as_reject_on_pd2).
+// PD R3.2 §6.3.16, docs/policy-engine.md §4: a message we do not implement
+// owes the partner Not_Supported, Reject at R2.0.
 
 static bool test_pe_unsupported_control_gets_not_supported(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -6620,7 +6460,6 @@ static bool test_pe_unsupported_control_gets_not_supported(void) {
 
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_REVISION, NULL, 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED) >= 0);
-    // Answering must not disturb the contract.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
     ucsi_ppm_free(ppm);
@@ -6665,14 +6504,12 @@ static bool test_pe_responses_do_not_draw_not_supported(void) {
     return true;
 }
 
-// Header bits 7:6 of the message the mock captured at `idx`.
 static uint8_t fifo_burst_spec_rev(int idx) {
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
     return (uint8_t)((hdr >> 6) & 0x3u);
 }
 
-// Sink-side negotiation to SnkReady against a partner advertising `rev`.
 static UcsiPpm* mock_snk_ready_rev(uint8_t rev) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
@@ -6687,7 +6524,6 @@ static UcsiPpm* mock_snk_ready_rev(uint8_t rev) {
 // Get_Source_Cap_Extended (0x11), measured on a PD analyser; PRL sends that
 // GoodCRC itself (PRL_HW_GOODCRC_SKIPPED_MSG_TYPE).
 
-// Defined with the collision tests below.
 static void simulate_collision_with_message(UcsiPpm* ppm, uint8_t msg_type, const uint32_t* objects, uint8_t obj_count);
 static uint8_t fifo_burst_msg_id(int idx);
 static int find_control0_write_with(uint8_t bit);
@@ -6701,7 +6537,6 @@ static bool test_prl_software_goodcrc_for_type_the_chip_skips(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
 
-    // Get_Source_Cap_Extended, the type that went unacknowledged on the wire.
     g_test_partner_msg_id = 5;
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP_EXT, NULL, 0);
     let_goodcrc_clear(ppm);
@@ -6737,7 +6572,6 @@ static bool test_prl_no_software_goodcrc_when_chip_acks(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
 
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_GOODCRC) < 0);
-    // The real answer still goes out.
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
 
     // The chip acknowledges Get_Sink_Cap_Extended (0x16) too, measured, so no
@@ -6762,7 +6596,6 @@ static bool test_prl_answer_waits_for_the_goodcrc_to_clear(void) {
     TEST_ASSERT(goodcrc_went_out());
     TEST_ASSERT(find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS) < 0);
     TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
-    // The service is told when to come back for it.
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 2u);
 
     g_mock_time_ms += 1;
@@ -6778,10 +6611,9 @@ static bool test_prl_answer_waits_for_the_goodcrc_to_clear(void) {
     return true;
 }
 
-// A collision while the software GoodCRC is on the wire is the GoodCRC's: the
-// partner retransmits what it thinks went unacknowledged. Nothing of ours to
-// retry; the chip's FIFO is cleared so the next frame does not go out behind
-// the remains of the aborted one.
+// A collision while the software GoodCRC is on the wire is the GoodCRC's:
+// nothing of ours to retry. The chip's FIFO is cleared so the next frame does
+// not go out behind the remains of the aborted one.
 static bool test_prl_goodcrc_collision_is_not_a_retry(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
@@ -6796,7 +6628,7 @@ static bool test_prl_goodcrc_collision_is_not_a_retry(void) {
 
     TEST_ASSERT(mock_any_write_with_bits(Fusb302RegControl0, FUSB302_CONTROL0_TX_FLUSH));
     TEST_ASSERT(!ppm->prl_tx_retry_pending);
-    // The retried copy is acknowledged again, and still waits for the wire.
+    // The retried copy is acknowledged again.
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_GOODCRC) >= 0);
     TEST_ASSERT(find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS) < 0);
     TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
@@ -6834,8 +6666,7 @@ static bool test_prl_soft_reset_drops_the_queued_answer(void) {
 }
 
 // Two frames in one drain draw two answers. Neither goes out from inside the
-// drain: both wait for the send point, the second for the first's verdict as
-// well, in the order PE queued them, each with its own MessageID.
+// drain, and the second waits for the first's verdict as well.
 static bool test_prl_two_answers_from_one_drain_leave_in_order(void) {
     UcsiPpm* ppm = mock_snk_ready();
     mock_txns_reset();
@@ -6851,14 +6682,11 @@ static bool test_prl_two_answers_from_one_drain_leave_in_order(void) {
     mock_fifo_load(stream, n);
     simulate_message_rx_event(ppm);
 
-    // The software GoodCRC for the first frame is all that left the drain.
     TEST_ASSERT(goodcrc_went_out());
     TEST_ASSERT(find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS) < 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED) < 0);
     TEST_ASSERT(ppm->prl_tx_queue_count == 2u);
 
-    // The GoodCRC clears the wire: the first answer goes, the second waits
-    // for its verdict.
     let_goodcrc_clear(ppm);
     const int scedb = find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS);
     TEST_ASSERT(scedb >= 0);
@@ -6897,7 +6725,6 @@ static bool test_prl_answer_waits_for_the_frame_in_flight(void) {
     simulate_tx_success(ppm);
     TEST_ASSERT(count_fifo_bursts() == 2);
     TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
-    // Each with its own MessageID, in order.
     TEST_ASSERT(fifo_burst_msg_id(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PING)) == 0u);
     TEST_ASSERT(fifo_burst_msg_id(find_fifo_burst_by_msg_type(PD_MSG_TYPE_GET_SOURCE_CAP)) == 1u);
 
@@ -6953,9 +6780,9 @@ static bool test_prl_software_goodcrc_precedes_the_answer(void) {
     let_goodcrc_clear(ppm);
 
     // GoodCRC (Control) and Source_Capabilities_Extended (Extended) are both
-    // type 0x01. Order is the point: the acknowledgement is on a 1.1 ms clock,
-    // the answer is not. A staged acknowledgement shows as a TX_START write to
-    // CONTROL0 rather than a burst.
+    // type 0x01. The acknowledgement is on a 1.1 ms clock, the answer is not.
+    // A staged acknowledgement shows as a TX_START write to CONTROL0, not a
+    // burst.
     int seen = 0;
     bool ack_first = false;
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
@@ -6980,7 +6807,6 @@ static bool test_prl_software_goodcrc_precedes_the_answer(void) {
     return true;
 }
 
-// Index of the last transaction that staged a GoodCRC, or -1.
 static int find_last_staged_goodcrc(void) {
     int idx = -1;
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
@@ -6992,7 +6818,6 @@ static int find_last_staged_goodcrc(void) {
     return idx;
 }
 
-// A 2-byte CONTROL0 write with `bit` set, or -1.
 static int find_control0_write_with(uint8_t bit) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
@@ -7060,7 +6885,6 @@ static bool test_prl_staged_goodcrc_fires_on_tx_start(void) {
         }
     }
     TEST_ASSERT(tail_read_after);
-    // The answer still follows once the acknowledgement has cleared the wire.
     let_goodcrc_clear(ppm);
     TEST_ASSERT(find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS) >= 0);
 
@@ -7068,9 +6892,8 @@ static bool test_prl_staged_goodcrc_fires_on_tx_start(void) {
     return true;
 }
 
-// MessageID other than predicted (a retransmission we never saw, a partner
-// that reset its counter): the staged frame is flushed and the GoodCRC is
-// written in full.
+// A MessageID other than predicted: a retransmission we never saw, or a
+// partner that reset its counter.
 static bool test_prl_staged_goodcrc_id_mismatch_sends_in_full(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
@@ -7111,14 +6934,11 @@ static bool test_prl_goodcrc_staging_flushes_after_a_tx_start(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->phy_tx_staged);
 
-    // The frame the chip skips, id 6: the staged GoodCRC goes out on
-    // TX_START, the answer follows once it has cleared.
+    // The frame the chip skips, id 6.
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP_EXT, NULL, 0);
     TEST_ASSERT(!ppm->phy_tx_staged);
     let_goodcrc_clear(ppm);
 
-    // The answer acknowledged, the layer idle: the GoodCRC for id 7 is
-    // staged, and a flush of its own comes right before it.
     mock_txns_reset();
     simulate_tx_success(ppm);
     ucsi_ppm_tick(ppm);
@@ -7157,8 +6977,6 @@ static bool test_prl_staged_goodcrc_flushed_before_a_send(void) {
     TEST_ASSERT(flush >= 0);
     TEST_ASSERT(answer >= 0);
     TEST_ASSERT(flush < answer);
-    // Once that frame is acknowledged and the layer is idle again, the next
-    // GoodCRC (id 7) is staged anew.
     mock_txns_reset();
     simulate_tx_success(ppm);
     ucsi_ppm_tick(ppm);
@@ -7193,8 +7011,8 @@ static bool test_prl_soft_reset_waits_for_the_goodcrc_on_the_wire(void) {
     return true;
 }
 
-// The pump reads INTERRUPTA..INTERRUPT (0x3E..0x42) in one transaction
-// instead of five, and nothing re-reads STATUS0 or STATUS1 afterwards.
+// INTERRUPTA..INTERRUPT (0x3E..0x42) in one transaction, and no single read of
+// STATUS0 or STATUS1 after it.
 static bool test_phy_pump_reads_the_status_block_in_one_burst(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
@@ -7246,7 +7064,7 @@ static bool test_phy_control0_int_mask_stays_clear_after_attach(void) {
 
 // INT_N low when an answer is due: the chip has unread state, maybe a frame
 // on the way in or a collision from the GoodCRC just sent. Nothing goes out
-// before the pump has read it, and the tick is asked back at once.
+// before the pump has read it.
 static bool test_prl_flush_defers_to_the_pump_while_int_n_is_low(void) {
     UcsiPpm* ppm = mock_attach(false);
     mock_txns_reset();
@@ -7278,9 +7096,8 @@ static bool test_prl_flush_defers_to_the_pump_while_int_n_is_low(void) {
 }
 
 // The chip NACKs FIFO writes for a while after the SWITCHES0 flip of a
-// power-role swap (docs/protocol.md §5). A refused write keeps the frame and
-// is tried again a few ms later with the MessageID it already had; a dropped
-// PS_RDY would leave the partner to run out tPSSourceOn into a Hard Reset.
+// power-role swap (docs/protocol.md §5). A dropped PS_RDY would leave the
+// partner to run out tPSSourceOn into a Hard Reset.
 static bool test_prl_refused_write_is_retried_with_the_same_id(void) {
     UcsiPpm* ppm = mock_snk_ready();
     mock_txns_reset();
@@ -7296,7 +7113,6 @@ static bool test_prl_refused_write_is_retried_with_the_same_id(void) {
     TEST_ASSERT(ppm->prl_next_tx_msg_id == id_before);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
 
-    // Too soon: the chip is left alone until the retry period is over.
     g_mock_time_ms += 2;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED) < 0);
@@ -7317,8 +7133,8 @@ static bool test_prl_refused_write_is_retried_with_the_same_id(void) {
 }
 
 // A chip that refuses for longer than any post-flip settling takes is not
-// going to take the frame: PE hears a transmission failure, the same event
-// the chip's own exhausted retries raise, and resynchronises the link.
+// going to take the frame: PE hears a transmission failure, as after the
+// chip's own exhausted retries.
 static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     UcsiPpm* ppm = mock_snk_ready();
     mock_txns_reset();
@@ -7329,7 +7145,6 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     TEST_ASSERT(ppm->prl_tx_refused);
     const uint32_t refused_at = g_mock_time_ms;
 
-    // Retried every 5 ms, still refused, still waiting, up to the limit.
     while((uint32_t)(g_mock_time_ms + 5u - refused_at) < 250u) {
         g_mock_time_ms += 5;
         ucsi_ppm_tick(ppm);
@@ -7339,15 +7154,13 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     }
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED) < 0);
 
-    // At the limit the frame is dropped and PE, in SnkReady, asks for a
-    // Soft_Reset, queued while the chip still refuses.
+    // The Soft_Reset is queued while the chip still refuses.
     g_mock_time_ms += 5;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(!ppm->prl_tx_refused);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
     TEST_ASSERT(ppm->prl_tx_queue_count > 0u);
 
-    // Once the chip takes writes again the Soft_Reset goes out.
     g_mock_fifos_nack_count = 0;
     g_mock_time_ms += 5;
     ucsi_ppm_tick(ppm);
@@ -7361,8 +7174,8 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
 
 // A read the bus corrupted comes back as all ones (seen on the bench, another
 // master during the host's boot). Decoded, that is Rp 3 A, a collision, VBUS
-// back and a Hard Reset from the partner in one go, enough to take the port
-// down. The chip cannot produce such a block, so the pump drops it whole.
+// back and a partner's Hard Reset at once, enough to take the port down. The
+// chip cannot produce such a block.
 static bool test_phy_pump_drops_an_all_ones_block(void) {
     UcsiPpm* ppm = mock_snk_ready();
     mock_txns_reset();
@@ -7374,8 +7187,6 @@ static bool test_phy_pump_drops_an_all_ones_block(void) {
     ucsi_ppm_notify_fusb302_irq(ppm);
     ucsi_ppm_tick(ppm);
 
-    // Nothing moved: no hard reset rebuild (SW_RESET), no detach, no PE
-    // restart, no Rp change.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
     TEST_ASSERT(ppm->tc_last_bc_lvl == last_bc_lvl);
@@ -7387,16 +7198,13 @@ static bool test_phy_pump_drops_an_all_ones_block(void) {
     return true;
 }
 
-// The chip's configuration is TC's to keep. When a write of it fails (seen on
-// the bench: the rebuild after a Hard Reset landed on a bus another master
-// held), TC re-applies the whole configuration for its state from the tick
-// until the chip takes it, rather than run a chip that has half of it.
+// Seen on the bench: the rebuild after a Hard Reset landed on a bus another
+// master held. TC re-applies the whole configuration for its state from the
+// tick until the chip takes it, not to run a chip that has half of it.
 static bool test_tc_reapplies_the_chip_configuration_after_a_failed_write(void) {
     UcsiPpm* ppm = mock_snk_ready();
     mock_txns_reset();
 
-    // The partner's Hard Reset: TC rebuilds the chip, and the bus refuses
-    // every write of that rebuild.
     g_mock_write_fail_count = 1000;
     simulate_hard_reset_rx(ppm);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
@@ -7404,14 +7212,11 @@ static bool test_tc_reapplies_the_chip_configuration_after_a_failed_write(void) 
     TEST_ASSERT(ppm->tc_phy_config_pending);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
 
-    // Still refused: still pending, tried again.
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->tc_phy_config_pending);
     TEST_ASSERT(ppm->tc_phy_config_attempts >= 1u);
 
-    // The bus is back: the rebuild lands in full (reset, masks, CC routing,
-    // AUTO_CRC) and the retry is over.
     g_mock_write_fail_count = 0;
     mock_txns_reset();
     g_mock_time_ms += 10;
@@ -7438,9 +7243,9 @@ static bool test_prl_spec_rev_defaults_to_pd3(void) {
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_spec_rev(idx) == UCSI_PPM_SPEC_REV_3_0);
-    // SWITCHES1.SPEC_REV must NOT follow us up to R3.0. The field's encoding
-    // stops at R2.0, and programming 10b there was measured to make the chip
-    // stop sending GoodCRC for whole message types.
+    // SWITCHES1.SPEC_REV must not follow us up to R3.0: the field's encoding
+    // stops at R2.0, and 10b there was measured to make the chip stop sending
+    // GoodCRC for whole message types.
     TEST_ASSERT(((g_mock_regs[Fusb302RegSwitches1] >> 5) & 0x3u) == UCSI_PPM_SPEC_REV_2_0);
 
     ucsi_ppm_free(ppm);
@@ -7450,13 +7255,13 @@ static bool test_prl_spec_rev_defaults_to_pd3(void) {
 // SWITCHES1 also carries Power Role and Data Role for the auto-GoodCRC header:
 // left unwritten at attach, a source acknowledges frames as a sink.
 static bool test_phy_goodcrc_header_matches_our_roles(void) {
-    UcsiPpm* ppm = mock_attach(true); // source
+    UcsiPpm* ppm = mock_attach(true);
     uint8_t sw1 = g_mock_regs[Fusb302RegSwitches1];
     TEST_ASSERT((sw1 & (1u << 7)) != 0u); // Power Role = Source
     TEST_ASSERT((sw1 & (1u << 4)) != 0u); // Data Role = DFP
     ucsi_ppm_free(ppm);
 
-    ppm = mock_attach(false); // sink
+    ppm = mock_attach(false);
     sw1 = g_mock_regs[Fusb302RegSwitches1];
     TEST_ASSERT((sw1 & (1u << 7)) == 0u); // Power Role = Sink
     TEST_ASSERT((sw1 & (1u << 4)) == 0u); // Data Role = UFP
@@ -7478,10 +7283,10 @@ static bool test_prl_spec_rev_drops_to_match_pd2_partner(void) {
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_spec_rev(idx) == UCSI_PPM_SPEC_REV_2_0);
     // Stepping down changes the headers PE builds, not the chip's revision
-    // field: that was already pinned to R2.0 and stays there.
+    // field.
     TEST_ASSERT(((g_mock_regs[Fusb302RegSwitches1] >> 5) & 0x3u) == UCSI_PPM_SPEC_REV_2_0);
-    // What it does change in the chip is the retry count: nRetryCount is 3
-    // for an R2.0 partner.
+    // In the chip it changes the retry count: nRetryCount is 3 for an R2.0
+    // partner.
     TEST_ASSERT(((g_mock_regs[Fusb302RegControl3] >> 1) & 0x3u) == 3u);
 
     ucsi_ppm_free(ppm);
@@ -7606,7 +7411,7 @@ static bool test_prl_spec_rev_restored_on_detach(void) {
     return true;
 }
 
-// A PPM_RESET ends the session the same way: the next partner is met at R3.0.
+// ucsi_ppm_reset ends the session as a detach does.
 static bool test_prl_spec_rev_restored_by_ppm_reset(void) {
     UcsiPpm* ppm = mock_snk_ready_rev(UCSI_PPM_SPEC_REV_2_0);
     TEST_ASSERT(ppm->prl_our_spec_rev == UCSI_PPM_SPEC_REV_2_0);
@@ -7758,7 +7563,6 @@ static bool test_pe_get_sink_cap_answered_with_sink_caps(void) {
     const uint32_t pdo0 = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
                           ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
     TEST_ASSERT(pdo0 == ppm->config.sink_caps.pdos[0]);
-    // Answering must not disturb the contract.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
     ucsi_ppm_free(ppm);
@@ -7802,7 +7606,7 @@ static bool test_pe_snk_ready_recv_source_caps_renegotiates(void) {
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint32_t rdo = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
                          ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
-    // Asks for the newly advertised 2000 mA, not the 3000 mA of the old contract.
+    // The advertised 2 A, not the old contract's 3 A.
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 200u);
 
     ucsi_ppm_free(ppm);
@@ -7810,8 +7614,7 @@ static bool test_pe_snk_ready_recv_source_caps_renegotiates(void) {
 }
 
 static bool test_get_contract_reports_none_when_no_contract(void) {
-    // Before any attach there is no contract, and the fields are zeroed rather
-    // than left as the caller had them.
+    // The fields are zeroed, not left as the caller had them.
     UcsiPpm* ppm = mock_make_ppm();
     UcsiPpmContractInfo c = {.contract_in_place = true, .voltage_mv = 42u};
     TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
@@ -7823,8 +7626,6 @@ static bool test_get_contract_reports_none_when_no_contract(void) {
 }
 
 static bool test_get_contract_populates_in_snk_ready(void) {
-    // The application reads the contract through ucsi_ppm_get_contract:
-    // voltage, current and our roles as a sink.
     UcsiPpm* ppm = mock_snk_ready();
     UcsiPpmContractInfo c = {0};
     TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
@@ -7838,8 +7639,6 @@ static bool test_get_contract_populates_in_snk_ready(void) {
 }
 
 static bool test_contract_current_reflects_renegotiated_op_current(void) {
-    // After SET_POWER_LEVEL lowers the operating current, the contract reports
-    // the requested current, not the PDO maximum.
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u); // PDO max
 
@@ -7889,14 +7688,13 @@ static bool test_pe_soft_reset_accept_restarts_negotiation(void) {
     simulate_tx_retry_fail(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
 
-    // Partner Accepts the Soft_Reset; its own counter is now 0 too.
+    // The partner's MessageID counter restarts at 0 too.
     g_test_partner_msg_id = 0;
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
-    // Soft reset does not consume Hard Reset budget.
+    // A Soft_Reset does not spend the Hard Reset budget.
     TEST_ASSERT(ppm->pe_hard_reset_counter == hr_before);
-    // Half-formed contract state cleared, ready for fresh caps.
     TEST_ASSERT(ppm->pe_received_pdo_count == 0u);
     TEST_ASSERT(ppm->pe_current_rdo == 0u);
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
@@ -7910,7 +7708,6 @@ static bool test_pe_soft_reset_timeout_escalates_to_hard_reset(void) {
     simulate_tx_retry_fail(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
 
-    // No Accept within SenderResponseTimer: Hard Reset.
     g_mock_time_ms += 600;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
@@ -7939,7 +7736,7 @@ static bool test_pe_src_retry_fail_retries_caps_instead_of_resetting(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET) < 0);
 
-    // The advertisement resumes on the next tTypeCSendSourceCap tick.
+    // Past tTypeCSendSourceCap.
     g_mock_time_ms += 200;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
@@ -7970,7 +7767,6 @@ static bool test_pe_src_caps_exhausted_settles_type_c_only(void) {
     TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeStateError);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
 
-    // No further advertisements and nothing to wake for.
     mock_txns_reset();
     g_mock_time_ms += 1000;
     ucsi_ppm_tick(ppm);
@@ -7995,8 +7791,8 @@ static bool test_pe_src_caps_exhausted_settles_type_c_only(void) {
 
 static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) {
     // docs/policy-engine.md §3: an acknowledged advertisement starts
-    // SenderResponse; a Request that does not come is a Hard Reset. After
-    // nHardResetCount the partner is Type-C only, as after nCapsCount.
+    // SenderResponse. With the Hard Resets spent the partner is Type-C only,
+    // as after nCapsCount.
     UcsiPpm* ppm = mock_attach(true);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     const Fusb302Status0RegBits s0 = {.vbusok = 1};
@@ -8005,19 +7801,16 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
     simulate_tx_success(ppm);
     TEST_ASSERT(ppm->pe_src_caps_acked);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 30u);
-    // Not another advertisement...
     mock_txns_reset();
     g_mock_time_ms += 20;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
-    // ...but a Hard Reset.
     g_mock_time_ms += 15;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
 
-    // Second round after the recovery: the same.
     simulate_hard_reset_sent(ppm);
     simulate_src_recovery(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
@@ -8028,7 +7821,6 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 2u);
 
-    // The third and last.
     simulate_hard_reset_sent(ppm);
     simulate_src_recovery(ppm);
     simulate_tx_success(ppm);
@@ -8037,7 +7829,6 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 3u);
 
-    // The budget spent: Type-C only, VBUS stays, no Error.
     simulate_hard_reset_sent(ppm);
     simulate_src_recovery(ppm);
     simulate_tx_success(ppm);
@@ -8053,8 +7844,7 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
 }
 
 static bool test_pe_src_unacknowledged_caps_keep_the_150_ms_cadence(void) {
-    // An advertisement nobody acknowledged is repeated, not followed by a
-    // Hard Reset; a GoodCRC to another frame of ours does not acknowledge it.
+    // A GoodCRC to another frame of ours does not acknowledge the advertisement.
     UcsiPpm* ppm = mock_attach(true);
     const Fusb302Status0RegBits s0 = {.vbusok = 1};
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
@@ -8078,8 +7868,6 @@ static bool test_pe_src_unacknowledged_caps_keep_the_150_ms_cadence(void) {
     return true;
 }
 
-// A frame lost at any step of a PR_Swap is a Hard Reset at once, not when
-// the state's timer runs out.
 static bool test_pe_pr_swap_tx_failure_is_a_hard_reset(void) {
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
@@ -8098,7 +7886,6 @@ static bool test_pe_tx_retry_fail_in_wait_soft_reset_escalates_hard(void) {
     simulate_tx_retry_fail(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
 
-    // The Soft_Reset itself unacknowledged.
     simulate_tx_retry_fail(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
 
@@ -8165,8 +7952,7 @@ static bool test_pe_dr_swap_received_accepted_flips_data_role(void) {
     return true;
 }
 
-// A Hard Reset puts the data role back at the default for the power role, in
-// the engine and in the chip's auto-GoodCRC header alike.
+// In the engine and in the chip's auto-GoodCRC header alike.
 static bool test_pe_hard_reset_puts_the_data_role_back(void) {
     UcsiPpm* ppm = mock_snk_ready();
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
@@ -8183,9 +7969,8 @@ static bool test_pe_hard_reset_puts_the_data_role_back(void) {
     return true;
 }
 
-// A Soft_Reset keeps the roles (docs/policy-engine.md §7): the restart after
-// one, the partner's or ours, leaves a swapped data role in the engine and in
-// the chip's auto-GoodCRC header alike.
+// docs/policy-engine.md §7, in the engine and in the chip's auto-GoodCRC
+// header alike.
 static bool test_pe_soft_reset_keeps_the_swapped_data_role(void) {
     UcsiPpm* ppm = mock_snk_ready();
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
@@ -8193,7 +7978,6 @@ static bool test_pe_soft_reset_keeps_the_swapped_data_role(void) {
     TEST_ASSERT(ppm->pe_data_role_is_dfp);
     TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) != 0u); // DATAROLE = DFP
 
-    // The partner's Soft_Reset, accepted.
     g_test_partner_msg_id = 0;
     simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
@@ -8201,7 +7985,7 @@ static bool test_pe_soft_reset_keeps_the_swapped_data_role(void) {
     TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) != 0u);
     ucsi_ppm_free(ppm);
 
-    // Ours, accepted by the partner.
+    // Our Soft_Reset, accepted by the partner.
     ppm = mock_snk_ready();
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
     simulate_tx_success(ppm);
@@ -8218,8 +8002,8 @@ static bool test_pe_soft_reset_keeps_the_swapped_data_role(void) {
     return true;
 }
 
-// The rebuild after a failed configuration write puts the engine's data
-// role into the chip, not the power role: a sink that became DFP stays DFP.
+// The rebuild after a failed configuration write takes the data role from the
+// engine, not from the power role.
 static bool test_tc_rebuild_keeps_the_swapped_data_role(void) {
     UcsiPpm* ppm = mock_snk_ready();
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
@@ -8244,7 +8028,7 @@ static bool test_pe_dr_swap_received_rejected_by_policy(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(!ppm->pe_data_role_is_dfp); // unchanged
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
 
@@ -8258,7 +8042,6 @@ static bool test_pe_dr_swap_received_outside_ready_ignored(void) {
 
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
 
-    // Outside Ready a DR_Swap is dropped, not answered.
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) < 0);
 
@@ -8279,13 +8062,11 @@ static bool test_pe_pr_swap_initiated_sends_swap(void) {
     return true;
 }
 
-// Collision avoidance by Rp (PD R3.2 §7.2, Figure 9.9): SinkTxOk (3.0 A,
-// BC_LVL 0b11) lets the Sink open an AMS, SinkTxNG (1.5 A, BC_LVL 0b10) lets
-// it only answer. A held request is parked in the PE (docs/policy-engine.md §6).
+// Collision avoidance by Rp (PD R3.2 §7.2, docs/policy-engine.md §6):
+// SinkTxOk is BC_LVL 0b11, SinkTxNG 0b10.
 
-// An I_BC_LVL interrupt carrying `bc_lvl`, the rest of STATUS0 kept. Unlike
-// simulate_bc_lvl_changed it leaves VBUSOK alone: a VBUS loss would tear down
-// the sink contract these tests start from.
+// Unlike simulate_bc_lvl_changed it leaves VBUSOK alone: a VBUS loss would
+// tear down the sink contract these tests start from.
 static void simulate_source_rp(UcsiPpm* ppm, uint8_t bc_lvl) {
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -8303,7 +8084,6 @@ static bool test_pe_sink_tx_ng_defers_renegotiate(void) {
     simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
     mock_txns_reset();
 
-    // Accepted, but not on the wire.
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     // Still Ready: in SnkWaitForAccept SenderResponse would run against a
@@ -8326,7 +8106,6 @@ static bool test_pe_sink_tx_ok_releases_deferred_ams(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
     mock_txns_reset();
 
-    // The Source's own AMS is over.
     simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
 
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
@@ -8335,7 +8114,7 @@ static bool test_pe_sink_tx_ok_releases_deferred_ams(void) {
     const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
                          ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
     // The parked request keeps its arguments.
-    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u); // 1500 mA in 10 mA units
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u); // 10 mA units
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(ppm->pe_deferred_ams == 0u);
 
@@ -8349,8 +8128,6 @@ static bool test_pe_sink_tx_ng_never_lifted_drops_ams(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
     mock_txns_reset();
 
-    // A Source that leaves Rp at 1.5 A: the request is dropped rather than
-    // held for the life of the connection.
     g_mock_time_ms += 600; // past UCSI_PPM_PE_SINK_TX_WAIT_MS
     ucsi_ppm_tick(ppm);
 
@@ -8440,9 +8217,8 @@ static bool test_pe_snk_reject_with_contract_keeps_it(void) {
     return true;
 }
 
-// docs/ucsi-commands.md §2: Not_Supported in the place of the Accept is a
-// refusal of the Request, reported like a Reject, not a silent wait for
-// SenderResponse to Hard Reset.
+// docs/ucsi-commands.md §2: Not_Supported in the place of the Accept is
+// reported like a Reject, not left for SenderResponse to Hard Reset.
 static bool test_pe_snk_not_supported_to_a_request_is_a_refusal(void) {
     UcsiPpm* ppm = mock_snk_ready();
     const uint32_t contract_rdo = ppm->pe_current_rdo;
@@ -8488,13 +8264,12 @@ static bool test_pe_snk_wait_with_contract_requests_again(void) {
     TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
     mock_txns_reset();
 
-    // Nothing before tSinkRequest (100 ms)...
+    // Inside tSinkRequest.
     g_mock_time_ms += 50;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == 50u);
-    // ...then the very same Request.
     g_mock_time_ms += 60;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(sent_request_rdo() == asked_rdo);
@@ -8502,7 +8277,6 @@ static bool test_pe_snk_wait_with_contract_requests_again(void) {
     TEST_ASSERT(ppm->pe_current_rdo == asked_rdo);
     TEST_ASSERT(!ppm->pe_snk_request_retry_pending);
 
-    // Accepted this time: the new terms take over with PS_RDY.
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
@@ -8516,7 +8290,6 @@ static bool test_pe_snk_wait_retry_waits_for_sink_tx_ok(void) {
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
-    // The Source opens an AMS of its own meanwhile: Rp says SinkTxNG.
     simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
     mock_txns_reset();
 
@@ -8541,7 +8314,6 @@ static bool test_pe_snk_new_capabilities_cancel_wait_retry(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
     TEST_ASSERT(ppm->pe_snk_request_retry_pending);
 
-    // The Source advertises anew instead: that Request supersedes the retry.
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
@@ -8600,16 +8372,14 @@ static bool test_pe_sink_tx_rp_default_does_not_gate(void) {
     return true;
 }
 
-// CONTROL0.HOST_CUR as the chip currently holds it.
 static uint8_t source_rp_field(void) {
     const uint8_t v = g_mock_regs[Fusb302RegControl0];
     const Fusb302Control0RegBits b = *((const Fusb302Control0RegBits*)&v);
     return b.host_cur;
 }
 
-// Attached.SRC with an Explicit Contract, advertising an honest 1.5 A. The
-// shared test config claims 3.0 A, which would make "honest Type-C current" and
-// "SinkTxOk" the same register value and hide every bug worth catching here.
+// Source at 1.5 A: the shared test config's 3.0 A is the same register value
+// as SinkTxOk and would hide a wrong Rp.
 static UcsiPpm* mock_src_ready_rp_1a5(void) {
     UcsiPpm* ppm = mock_attach(true);
     ppm->config.source_rp_current = UcsiPpmRpCurrent1A5;
@@ -8625,12 +8395,9 @@ static UcsiPpm* mock_src_ready_rp_1a5(void) {
 }
 
 static bool test_tc_src_rp_3a_bc_lvl_high_is_rd_not_detach(void) {
-    // At Rp 3.0 A a connected Rd reads BC_LVL 0b11, "no Rd" at lower
-    // currents: read as a detach, it tore down every contract once
-    // PE_SRC_Ready raised Rp to SinkTxOk. The comparator, its threshold moved
-    // with Rp, still catches a real open.
+    // At Rp 3.0 A a connected Rd reads BC_LVL 0b11, which is "no Rd" at lower
+    // currents. The comparator, its threshold moved with Rp, catches a real open.
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
-    // SrcReady with an R3.0 partner: Rp is at SinkTxOk now.
     TEST_ASSERT(source_rp_field() == 0b11u);
     TEST_ASSERT(ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent3A);
     mock_txns_reset();
@@ -8648,15 +8415,14 @@ static bool test_tc_src_rp_3a_bc_lvl_high_is_rd_not_detach(void) {
 
 static bool test_tc_src_rp_honest_before_explicit_contract(void) {
     // PD R3.2 §5.2.2 item 1: until a contract exists Rp is a Type-C Current
-    // advertisement. Claiming 3.0 A here would invite a Type-C-only partner to
-    // draw 3 A from a supply that only promised 1.5 A.
+    // advertisement, and 3.0 A would invite a Type-C-only partner to draw it.
     UcsiPpm* ppm = mock_attach(true);
     ppm->config.source_rp_current = UcsiPpmRpCurrent1A5;
     ppm->tc_source_rp_applied_valid = false;
     ucsi_ppm_tick(ppm);
 
     TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(source_rp_field() == 0b10u); // 1.5 A, the honest value
+    TEST_ASSERT(source_rp_field() == 0b10u); // 1.5 A
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8705,7 +8471,6 @@ static bool test_tc_src_rp_drops_to_ng_before_own_ams(void) {
     // Rp claims the bus at once: the tSinkTx owed to the Sink runs from this
     // instant, not from the next tick.
     TEST_ASSERT(source_rp_field() == 0b10u); // SinkTxNG
-    // And nothing on the wire yet: the Sink has not had time to notice.
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(ucsi_ppm_pe_src_ams_in_progress(ppm));
@@ -8725,7 +8490,6 @@ static bool test_tc_src_ams_waits_out_sink_tx_timer(void) {
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
 
-    // Past it.
     g_mock_time_ms += 15;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) >= 0);
@@ -8748,7 +8512,7 @@ static bool test_tc_src_rp_released_after_own_ams(void) {
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(!ucsi_ppm_pe_src_ams_in_progress(ppm));
-    TEST_ASSERT(source_rp_field() == 0b11u); // released back to SinkTxOk
+    TEST_ASSERT(source_rp_field() == 0b11u); // SinkTxOk
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8763,8 +8527,7 @@ static bool test_tc_src_rp_reapplied_after_chip_reinit(void) {
     TEST_ASSERT(ucsi_ppm_phy_init(ppm) == UcsiPpmStatusOk);
     TEST_ASSERT(!ppm->tc_source_rp_applied_valid);
 
-    // The mock does not model SW_RESET clearing registers, so stand in for it:
-    // this is the state the real chip is in after phy_init.
+    // The mock does not model SW_RESET clearing registers.
     g_mock_regs[Fusb302RegControl0] = 0x00u;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(source_rp_field() == 0b11u);
@@ -8840,7 +8603,6 @@ static bool test_pe_pr_swap_full_snk_to_src_flow(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
 
-    // The first contract as a source carries Power Direction Changed.
     const uint32_t rdo = make_request_rdo(1u, 3000u);
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
     let_supply_move(ppm);
@@ -8854,10 +8616,8 @@ static bool test_pe_pr_swap_full_snk_to_src_flow(void) {
     return true;
 }
 
-// A port that was a source earlier in the session had its advertisement
-// acknowledged then. Back to source through a swap, that is not an
-// acknowledgement of anything this SrcSendCapabilities sent: the PS_RDY's
-// GoodCRC must not turn into "no Request" and a Hard Reset 30 ms later.
+// A pe_src_caps_acked left set by an earlier source session would turn the
+// PS_RDY's GoodCRC into "no Request" and a Hard Reset.
 static bool test_pe_pr_swap_back_to_source_starts_unacknowledged(void) {
     UcsiPpm* ppm = mock_snk_ready();
     ppm->pe_src_caps_acked = true; // as the earlier source session left it
@@ -8881,7 +8641,6 @@ static bool test_pe_pr_swap_back_to_source_starts_unacknowledged(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
-    // The advertisement comes on its own clock.
     mock_txns_reset();
     g_mock_time_ms += 120;
     ucsi_ppm_tick(ppm);
@@ -8947,7 +8706,6 @@ static bool test_pe_pr_swap_accepted_ps_source_off_runs_from_the_goodcrc(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
 
-    // The Accept leaves the slot 20 ms after it was queued.
     g_mock_time_ms += 20;
     ucsi_ppm_tick(ppm);
     simulate_tx_success(ppm); // the Accept's GoodCRC
@@ -8986,8 +8744,7 @@ static bool test_pe_pr_swap_in_progress_blocks_sink_detach(void) {
 }
 
 static bool test_pe_pr_swap_received_as_sink_accepted(void) {
-    // With alternate power and the OPM's accept flag set, Accept; from there
-    // the path is the initiator's: wait for the partner's PS_RDY.
+    // After the Accept the path is the initiator's: wait for the partner's PS_RDY.
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ppm->accept_pr_swap);
     mock_txns_reset();
@@ -9003,7 +8760,6 @@ static bool test_pe_pr_swap_received_as_sink_accepted(void) {
 }
 
 static bool test_pe_pr_swap_received_as_sink_rejected_without_alt_power(void) {
-    // Nothing to source from: the partner's VBUS is all we have.
     UcsiPpm* ppm = mock_snk_ready();
     ppm->config.has_alt_power = stub_no_alt_power;
     mock_txns_reset();
@@ -9033,14 +8789,13 @@ static bool test_pe_pr_swap_received_rejected_by_policy(void) {
     return true;
 }
 
-// VBUS at 5 V or 0 V; the mock derives STATUS0.COMP from it while the
-// comparator is on VBUS.
+// The mock derives STATUS0.COMP from VBUS while the comparator is on VBUS.
 static void mock_set_vbus_above_safe0v(bool above) {
     g_mock_vbus_mv = above ? 5000u : 0u;
 }
 
-// SrcReady with an R3.0 partner: the first message of our own AMS waits out
-// tSinkTx, so an initiator call parks and the next tick past 20 ms sends.
+// The first message of a source's own AMS waits out tSinkTx: the call parks
+// and a tick past it sends.
 static void mock_src_initiate_pr_swap(UcsiPpm* ppm) {
     (void)ucsi_ppm_pe_request_pr_swap_to_sink(ppm); // callers assert the state
     g_mock_time_ms += 25;
@@ -9058,7 +8813,6 @@ static bool test_pe_pr_swap_full_src_to_snk_flow(void) {
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PR_SWAP) >= 0);
     TEST_ASSERT(g_mock_vbus_source_calls == 0);
 
-    // Accept: supply off, contract gone, VBUS polled for vSafe0V.
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
@@ -9067,9 +8821,8 @@ static bool test_pe_pr_swap_full_src_to_snk_flow(void) {
     // Still the source while VBUS is up; CC untouched.
     TEST_ASSERT(ppm->tc_role_is_src);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
-    // The comparator measures VBUS now: a COMP edge is the poll's own, not
-    // a source-side detach. Read as one, it killed the swap on the bench 6 ms
-    // after the supply went off.
+    // The comparator measures VBUS here: a COMP edge is the poll's own, not a
+    // source-side detach.
     simulate_comp_changed(ppm, true);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
@@ -9083,7 +8836,7 @@ static bool test_pe_pr_swap_full_src_to_snk_flow(void) {
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
     TEST_ASSERT((g_mock_regs[Fusb302RegSwitches0] & 0x03u) == 0x03u); // PDWN1 | PDWN2
     TEST_ASSERT((g_mock_regs[Fusb302RegSwitches0] & 0xC0u) == 0u); // no PU_EN
-    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0); // not yet
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
 
     g_mock_time_ms += 60; // past the 50 ms settle
     ucsi_ppm_tick(ppm);
@@ -9101,7 +8854,6 @@ static bool test_pe_pr_swap_full_src_to_snk_flow(void) {
     TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_POWER_DIRECTION_CHANGED));
     TEST_ASSERT(ppm->pe_pr_swap_notify_pending);
 
-    // The direction change is announced with the first contract.
     simulate_vbus_changed(ppm, true);
     TEST_ASSERT(!ppm->tc_vbus_lost);
     mock_txns_reset();
@@ -9129,7 +8881,7 @@ static bool test_pe_pr_swap_src_reject_keeps_source(void) {
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(ppm->tc_role_is_src);
-    TEST_ASSERT(g_mock_vbus_source_calls == 0); // supply never touched
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
     TEST_ASSERT(ppm->pe_negotiated_voltage_mv != 0u); // contract intact
 
     ucsi_ppm_free(ppm);
@@ -9137,7 +8889,6 @@ static bool test_pe_pr_swap_src_reject_keeps_source(void) {
 }
 
 static bool test_pe_pr_swap_received_as_source_accepted(void) {
-    // Partner (the sink) wants to source. Accept first, then the supply off.
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     mock_set_vbus_above_safe0v(true);
     mock_txns_reset();
@@ -9203,10 +8954,9 @@ static bool test_prl_staged_goodcrc_restaged_after_a_role_change(void) {
     return true;
 }
 
-// Every look at VBUS through the comparator gives it back to the CC detach
-// threshold (docs/protocol.md §2): in the drain of a PR_Swap and in the
-// drain after a Hard Reset as source. Left on VBUS, the next COMP edge read
-// as the partner's Rd gone and tore the session down.
+// docs/protocol.md §2: left on VBUS after a look, the comparator's next edge
+// reads as the partner's Rd gone. Checked in the drain of a PR_Swap and of a
+// Hard Reset as source.
 static bool test_tc_vbus_look_gives_the_comparator_back(void) {
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     mock_set_vbus_above_safe0v(true);
@@ -9259,7 +9009,7 @@ static bool test_pe_pr_swap_src_vbus_never_drains_hard_resets(void) {
 }
 
 // PD R3.2 §9.2.20.3.6: the PSSourceOnTimer running out is Type-C Error
-// Recovery; the terminations open and detection starts over.
+// Recovery.
 static bool test_pe_pr_swap_src_source_on_timeout_is_error_recovery(void) {
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     mock_set_vbus_above_safe0v(false);
@@ -9269,7 +9019,6 @@ static bool test_pe_pr_swap_src_source_on_timeout_is_error_recovery(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn);
 
-    // The partner never brings VBUS up nor sends PS_RDY.
     g_mock_time_ms += 500; // past tPSSourceOn (480 ms)
     ucsi_ppm_tick(ppm);
 
@@ -9361,9 +9110,8 @@ static bool test_pe_dr_swap_initiated_via_set_uor(void) {
 }
 
 static bool test_cmd_set_uor_toward_the_held_role_needs_no_contract(void) {
-    // docs/ucsi-commands.md §7 SET_UOR: asking for the role we are in has
-    // nothing to send and completes, contract or not; the other role still
-    // needs one.
+    // docs/ucsi-commands.md §7 SET_UOR: the role we are in has nothing to send
+    // and completes without a contract; the other role needs one.
     UcsiPpm* ppm = mock_attach(false);
     TEST_ASSERT(!ppm->pe_data_role_is_dfp);
     TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSnkReady);
@@ -9389,9 +9137,8 @@ static bool test_cmd_set_uor_toward_the_held_role_needs_no_contract(void) {
     return true;
 }
 
-// A Source that repeats its advertisement as our swap goes out never heard
-// the swap, and its AMS wins: the swap is parked, the contract renegotiated,
-// and the swap sent again from Ready (docs/policy-engine.md §6).
+// docs/policy-engine.md §6: the Source's repeated advertisement wins over our
+// swap, which is parked and sent again from Ready.
 static unsigned count_fifo_bursts_by_msg_type(uint8_t msg_type);
 
 static bool test_pe_source_caps_during_our_dr_swap_parks_the_swap(void) {
@@ -9407,12 +9154,10 @@ static bool test_pe_source_caps_during_our_dr_swap_parks_the_swap(void) {
     TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED) == 0u);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
 
-    // Not yet: the contract is still being negotiated.
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u) == 1u);
 
-    // With the contract in place the swap goes out again.
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u) == 2u);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
@@ -9561,8 +9306,6 @@ static bool test_cs_failed_attach_does_not_notify(void) {
 }
 
 static bool test_pe_src_psu_ready_ignored_outside_transition(void) {
-    // A supply-ready report outside SrcTransitionSupply (here before any
-    // Request) is ignored.
     UcsiPpm* ppm = mock_attach(true);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     mock_i2c_reset();
@@ -9596,8 +9339,6 @@ static bool test_pe_snk_detach_returns_to_idle(void) {
 }
 
 static bool test_prl_detach_resets_counter(void) {
-    // A detach resets the protocol layer: the next attach starts at
-    // MessageID 0.
     UcsiPpm* ppm = mock_attach(false);
     UcsiPpmPhyPdMsg msg = {.sop_type = UcsiPpmPhySopTypeSop, .header = 0u};
     prl_send_and_flush(ppm, &msg);
@@ -9653,7 +9394,6 @@ static bool test_notify_mask_enables_specific_bit(void) {
 }
 
 static bool test_notify_mask_blocks_mismatched_bit(void) {
-    // A change outside the mask is recorded without an alert.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -9666,7 +9406,6 @@ static bool test_notify_mask_blocks_mismatched_bit(void) {
     TEST_ASSERT(g_mock_alert_calls == 0);
     TEST_ASSERT(ppm->connector_status_change == UCSI_PPM_CSC_CONNECT_CHANGE);
 
-    // A change inside the mask alerts; the bitmap holds both.
     ucsi_ppm_notify_connector_change(
         ppm, (uint16_t)(UCSI_PPM_CSC_ATTENTION | UCSI_PPM_CSC_PD_RESET_COMPLETE));
     TEST_ASSERT(g_mock_alert_calls == 1);
@@ -9679,8 +9418,7 @@ static bool test_notify_mask_blocks_mismatched_bit(void) {
 }
 
 static bool test_cmd_complete_alert_gated_by_mask_bit0(void) {
-    // With notification_mask 0 Command Completed is set in CCI without an
-    // alert; the OPM can still poll.
+    // Command Completed is still set in CCI: the OPM can poll.
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -9739,9 +9477,9 @@ static bool test_ppm_reset_alert_fires_with_zero_mask(void) {
     return true;
 }
 
-// A SET_NOTIFICATION_ENABLE decides the fate of *later* commands, never its
-// own completion: an OPM that waits for the notification instead of polling
-// would otherwise hang on the very command that changed the mask.
+// SET_NOTIFICATION_ENABLE governs later commands, never its own completion:
+// an OPM waiting for the notification would hang on the command that changed
+// the mask.
 
 static bool test_cmd_enabling_notifications_alerts_itself(void) {
     UcsiPpm* ppm = ucsi_ppm_alloc();
@@ -9883,7 +9621,6 @@ static unsigned count_fifo_bursts_by_msg_type(uint8_t want_type) {
     return n;
 }
 
-// MessageID (header bits 11:9) of the FIFO burst at transaction index idx.
 static uint8_t fifo_burst_msg_id(int idx) {
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
@@ -9908,15 +9645,13 @@ static bool test_prl_collision_retries_frame_with_same_message_id(void) {
 
     // Whatever the chip kept of the aborted frame was flushed first.
     TEST_ASSERT(mock_any_write_with_bits(Fusb302RegControl0, FUSB302_CONTROL0_TX_FLUSH));
-    // The same frame again: same MessageID, counter untouched.
     idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     TEST_ASSERT(idx >= 0);
     TEST_ASSERT(fifo_burst_msg_id(idx) == first_id);
     TEST_ASSERT(ppm->prl_next_tx_msg_id == counter_after_first);
     TEST_ASSERT(!ppm->prl_tx_retry_pending);
     TEST_ASSERT(ppm->prl_tx_inflight_valid);
-    // PE did not notice, except that its response window now starts from the
-    // transmission that actually happened.
+    // PE's response window starts from the transmission that happened.
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(ppm->pe_timer_start_ms == g_mock_time_ms);
 
@@ -9925,9 +9660,8 @@ static bool test_prl_collision_retries_frame_with_same_message_id(void) {
 }
 
 static bool test_prl_collision_with_source_caps_sends_fresh_request(void) {
-    // The everyday collision: our Request leaves just as the Source repeats
-    // its advertisement. The new advertisement gets a fresh Request and the
-    // collided one is not retried (docs/protocol.md §6).
+    // docs/protocol.md §6: the new advertisement gets a fresh Request and the
+    // collided one is not retried.
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
@@ -9980,7 +9714,6 @@ static bool test_prl_collision_limit_escalates_like_retry_fail(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
 
-    // Three in a row are retried;
     for(unsigned i = 0; i < 3u; ++i) {
         mock_txns_reset();
         simulate_collision_with_message(ppm, PD_MSG_TYPE_PING, NULL, 0);
@@ -9988,8 +9721,6 @@ static bool test_prl_collision_limit_escalates_like_retry_fail(void) {
         TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     }
 
-    // the fourth is a transmission failure: from WaitForAccept a Soft_Reset,
-    // as for the chip's own retry exhaustion.
     mock_txns_reset();
     simulate_collision_with_message(ppm, PD_MSG_TYPE_PING, NULL, 0);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x02u) == 0u);
@@ -10009,8 +9740,7 @@ static bool test_prl_collision_retry_dropped_by_soft_reset_rx(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     mock_txns_reset();
 
-    // The Request collided with the Source's Soft_Reset: the Accept goes out,
-    // the Request does not, its MessageID being from the numbering the
+    // The Request is not retried: its MessageID is from the numbering the
     // Soft_Reset ended.
     simulate_collision_with_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
 
@@ -10079,7 +9809,6 @@ static bool test_prl_collision_count_leaves_with_the_presumed_sent_frame(void) {
     return true;
 }
 
-// The same for a retry whose verdict never comes.
 static bool test_prl_collision_count_leaves_with_the_overdue_frame(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
@@ -10099,9 +9828,8 @@ static bool test_prl_collision_count_leaves_with_the_overdue_frame(void) {
 }
 
 static bool test_pe_sink_tx_ng_dropped_ams_reports_error_to_opm(void) {
-    // The command that asked for the AMS completed when it was parked, so
-    // dropping it later is reported: Error change and CC Communication Error
-    // (docs/ucsi-commands.md §5).
+    // docs/ucsi-commands.md §5: the command completed when the AMS was parked,
+    // so dropping it later is reported.
     UcsiPpm* ppm = mock_snk_ready();
     simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
@@ -10122,8 +9850,7 @@ static bool test_pe_sink_tx_ng_dropped_ams_reports_error_to_opm(void) {
 
 static bool test_reset_tears_the_session_down_like_a_detach(void) {
     // docs/ucsi-commands.md §7 PPM_RESET: usb_pd_reset ends the session as a
-    // detach would before the stack re-inits: VBUS off if we sourced, the
-    // partner reported gone, the sink path back through the hook.
+    // detach would before the stack re-inits.
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     TEST_ASSERT(ucsi_ppm_pe_has_contract(ppm));
     g_mock_vbus_source_calls = 0;
@@ -10190,7 +9917,6 @@ static bool test_pe_opm_swap_refused_is_an_error(void) {
     TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
     TEST_ASSERT(ppm->error_info == 0u);
 
-    // The partner's swap, refused by policy: its business, not the OPM's.
     ppm->accept_dr_swap = false;
     ppm->connector_status_change = 0u;
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
@@ -10337,7 +10063,6 @@ static bool test_contract_outlives_an_ams_in_flight(void) {
     TEST_ASSERT((uint32_t)read_packed_field(resp, 32u, 32u) == contract_rdo);
     TEST_ASSERT(read_packed_field(resp, 70u, 16u) == 0x0300u);
 
-    // SET_POWER_LEVEL as a sink: completes, parked until the swap is over.
     mock_txns_reset();
     TEST_ASSERT(send_set_power_level(ppm, false, 1000u) == UcsiPpmStatusOk);
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_COMMAND_COMPLETED);
@@ -10345,7 +10070,6 @@ static bool test_contract_outlives_an_ams_in_flight(void) {
     TEST_ASSERT(ppm->pe_deferred_ams != 0u);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
 
-    // The swap ends, the Request goes out from Ready at the next tick.
     simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
@@ -10406,12 +10130,10 @@ static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
     TEST_ASSERT(extended_tx_payload(PD_EXT_MSG_TYPE_STATUS, sdb, sizeof(sdb), &size));
     TEST_ASSERT(sdb[1] == (1u << 1)); // Present Input: external DC
 
-    // The swap refused: still the contract.
     simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->sink_current_limit_ma == 3000u);
 
-    // A Hard Reset ends it: back to the Rp reading.
     simulate_hard_reset_rx(ppm);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitTypeC);
@@ -10441,7 +10163,6 @@ static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(source_rp_field() == 0b11u); // SinkTxOk
 
-    // Our own AMS: SinkTxNG while it runs, SinkTxOk after.
     TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, false) == UcsiPpmStatusOk);
     TEST_ASSERT(source_rp_field() == 0b10u); // SinkTxNG
     g_mock_time_ms += 25;
@@ -10456,9 +10177,8 @@ static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     return true;
 }
 
-// Issues CONNECTOR_RESET the way an OPM does: parameters first, opcode last.
-// CONTROL bits 16..22 carry the Connector Number and bit 23 the Reset Type
-// (0 = Hard, 1 = Data); both sit in CONTROL byte 2.
+// CONTROL bits 16..22 carry the Connector Number, bit 23 the Reset Type
+// (0 = Hard, 1 = Data).
 static void issue_connector_reset(UcsiPpm* ppm, uint8_t connector, uint8_t reset_type) {
     uint8_t payload[7] = {0};
     payload[1] = (uint8_t)((connector & 0x7Fu) | ((reset_type & 0x01u) << 7));
@@ -10492,7 +10212,7 @@ static bool test_cmd_get_current_cam_reports_none(void) {
 }
 
 static bool test_cmd_connector_reset_data_reset_not_supported(void) {
-    // Data Reset is for USB4 ports: Not Supported, the connector untouched.
+    // Data Reset is for USB4 ports.
     UcsiPpm* ppm = mock_attach(false);
     issue_connector_reset(ppm, 1u, UCSI_PPM_CONNECTOR_RESET_DATA);
 
@@ -10540,9 +10260,6 @@ static bool test_cmd_connector_reset_dead_battery_refused(void) {
 }
 
 static bool test_cmd_connector_reset_sink_with_alt_power_recovers(void) {
-    // The whole disconnect-connect sequence: contract torn down, OPM told
-    // the partner is gone, terminations held open for tErrorRecovery, then
-    // detection restarts.
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     mock_txns_reset();
@@ -10568,13 +10285,11 @@ static bool test_cmd_connector_reset_sink_with_alt_power_recovers(void) {
     TEST_ASSERT(!mock_any_write_with_bits(Fusb302RegControl2, FUSB302_CONTROL2_TOGGLE));
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 100u);
 
-    // Inside tErrorRecovery (UCSI_PPM_TC_ERROR_RECOVERY_MS, 100 ms, not the
-    // spec's 25 ms minimum) nothing moves.
+    // Inside UCSI_PPM_TC_ERROR_RECOVERY_MS.
     g_mock_time_ms += 50;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
 
-    // Past it, detection restarts.
     g_mock_time_ms += 60;
     mock_txns_reset();
     ucsi_ppm_tick(ppm);
@@ -10595,7 +10310,6 @@ static bool test_cmd_connector_reset_source_drops_vbus(void) {
     TEST_ASSERT(cci & UCSI_PPM_CCI_COMMAND_COMPLETED);
     TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
-    // As the source we were the one driving VBUS; a disconnect means off.
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
     TEST_ASSERT(!g_mock_vbus_source_last);
 
@@ -10604,8 +10318,7 @@ static bool test_cmd_connector_reset_source_drops_vbus(void) {
 }
 
 static bool test_cmd_connector_reset_unattached_is_noop(void) {
-    // Nothing to disconnect. Success, not an error: the OPM asked for the
-    // state we are already in.
+    // Success, not an error: the OPM asked for the state we are already in.
     UcsiPpm* ppm = mock_make_ppm();
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
     mock_txns_reset();
@@ -10767,8 +10480,7 @@ static bool test_pe_src_sink_only_partner_has_no_source_caps(void) {
 }
 
 static bool test_pe_partner_caps_refused_leave_an_empty_list(void) {
-    // A Not_Supported to our Get_Sink_Cap: back to Ready, the list empty, the
-    // OPM told nothing, nothing asked again.
+    // The OPM is told nothing and the query is not repeated.
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t src_pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &src_pdo, 1);
@@ -11018,7 +10730,6 @@ static bool test_pe_partner_message_before_our_ams_started_is_handled_as_in_read
     TEST_ASSERT(ppm->prl_tx_retry_pending); // the Request, parked
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
 
-    // Our answer acknowledged, the partner's AMS over: the Request again.
     mock_txns_reset();
     simulate_tx_success(ppm);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) == 1u);
@@ -11094,7 +10805,6 @@ static bool test_pe_pr_swap_snk_source_on_timeout_is_error_recovery(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
 
-    // The partner's VBUS is gone and ours never comes.
     Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
     s0.vbusok = 0u;
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
@@ -11180,7 +10890,7 @@ static bool test_pe_src_supply_moves_after_tsrctransition_without_a_verdict(void
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
     TEST_ASSERT(g_mock_psu_calls == 0);
 
-    g_mock_time_ms += 30; // verdict window (15) + part of tSrcTransition
+    g_mock_time_ms += 30; // the verdict window and part of tSrcTransition
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_mock_psu_calls == 0);
 
@@ -11273,10 +10983,8 @@ static bool test_phy_enable_pd_stops_the_toggle_last(void) {
     return true;
 }
 
-// PD R3.2 §7.1: an advertisement inside a contract that draws no GoodCRC
-// is a Soft_Reset, the pair being Connected; the first advertisement at
-// attach is merely repeated, and a Request that never comes is a Hard
-// Reset.
+// PD R3.2 §7.1: an advertisement inside a contract that draws no GoodCRC is
+// a Soft_Reset, the pair being Connected; the first one at attach is repeated.
 static bool test_pe_src_readvertise_unacknowledged_is_a_soft_reset(void) {
     UcsiPpm* ppm = mock_src_ready_two_pdos();
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, NULL, 0);

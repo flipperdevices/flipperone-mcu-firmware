@@ -260,19 +260,13 @@
 #define I2C_HAPTIC_DURATION_SHIFT          (0)
 
 // UCSI register file
-// 0x0500   UCSI register file, 528 bytes (read, write)
+// 0x0500   UCSI register file          (read, write)
 //          Byte-addressed, unlike the 16-bit registers above. The layout
-//          inside the window is UCSI 3.0 Table 4-1 and is deliberately not
-//          redefined here, take the offsets from the spec:
-//              +0x000 VERSION     3 bytes + 1 reserved   (read)
-//              +0x004 CCI         4 bytes                (read)
-//              +0x008 CONTROL     8 bytes                (write)
-//              +0x010 MESSAGE_IN  255 bytes + 1 reserved (read)
-//              +0x110 MESSAGE_OUT 255 bytes + 1 reserved (write)
-//          Writing the LAST byte of CONTROL (0x050F) dispatches the command;
-//          write the parameters and MESSAGE_OUT before it. Completion is
+//          inside the window is UCSI 3.0 Table 4-1.
+//          Writing the last byte of CONTROL dispatches the command; write
+//          MESSAGE_OUT and the rest of CONTROL before it. Completion is
 //          reported through CCI and the UCSI interrupt above.
-//          VERSION reads back as 0 when the PD stack is unavailable.
+//          VERSION reads 0 when the PD stack is unavailable.
 #define I2C_UCSI_REG_UCSI        (0x0500)
 #define I2C_UCSI_REG_UCSI_LENGTH (528)
 

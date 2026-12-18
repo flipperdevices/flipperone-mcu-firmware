@@ -23,10 +23,9 @@ UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm);
 // next frame.
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm);
 
-// Milliseconds until a held-back frame may go out: the wait for the verdict
-// on the frame in flight, for a software GoodCRC to clear the wire, or for the
-// next try of a refused write. UCSI_PPM_NO_TIMEOUT when nothing is queued or
-// parked. The fallback for a verdict interrupt that never comes.
+// Milliseconds until a held-back frame may go out, UCSI_PPM_NO_TIMEOUT when
+// nothing is queued or parked. The fallback for a verdict interrupt that never
+// comes.
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm);
 
 // Drops a parked retry the message that just arrived made obsolete: a Source
@@ -47,10 +46,8 @@ void ucsi_ppm_prl_reset_spec_rev(UcsiPpm* ppm);
 // to the chip. UcsiPpmStatusBusy when the queue is full, the frame dropped.
 UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg);
 
-// MessageRx drains the receive FIFO; Hard Reset events reset PRL; TxSuccess
-// and TxRetryFail retire the frame in flight; Collision parks it for a retry,
-// or past PRL_COLLISION_RETRY_MAX gives PE a TxRetryFail. Other events are
-// not PRL's.
+// TC gets each PHY event first, PE after. A frame that collided more than
+// PRL_COLLISION_RETRY_MAX times reaches PE as a TxRetryFail.
 void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
 
 #ifdef __cplusplus

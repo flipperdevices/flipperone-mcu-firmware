@@ -4,10 +4,6 @@
  * integrator supplies policy (PDO lists, CC mode, identity) and the power path
  * (VBUS source, supply). See lib/usb/docs/integration.md.
  *
- * usb_pd_ucsi_read() and usb_pd_ucsi_write() serve the UCSI register file to an
- * external OPM from an image in RAM. Both are ISR-safe and take any
- * granularity; a command dispatches once the last byte of CONTROL is written.
- *
  * @warning No other FUSB302 user may run beside this library.
  */
 #pragma once
@@ -189,9 +185,8 @@ typedef struct {
     bool connector_usb3_capable;
 } UsbPdConfig;
 
-/** Defaults: DRP with 1.5 A Rp, one 5 V / 3 A source and sink PDO, USB PD,
- * VBUS-powered, USB 2 capable, 250 ms poll. The caller still provides the
- * power path callbacks, irq_gpio and the identity. */
+/** Fills every field with a working default. The caller still provides the
+ * required callbacks and the identity. */
 void usb_pd_config_init_default(UsbPdConfig* config);
 
 /** Start the worker and bring up the FUSB302. Blocks until that is done.
@@ -202,7 +197,7 @@ UsbPd* usb_pd_alloc(const UsbPdConfig* config);
  * An attached partner is fine: the chip is left with open terminations. */
 void usb_pd_free(UsbPd* instance);
 
-/** Pubsub of UsbPdEvent; subscribers run on the worker thread. */
+/** Delivers UsbPdEvent. */
 FuriPubSub* usb_pd_get_pubsub(UsbPd* instance);
 
 /** Log a product line. On the worker thread, where the UsbPdConfig callbacks

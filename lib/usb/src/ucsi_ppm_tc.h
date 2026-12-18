@@ -40,8 +40,7 @@ void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm);
 // detection next starts (docs/type-c.md §1).
 void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm);
 
-// Takes every PHY event and ignores the ones TC has no use for. PRL and PE
-// get the same event after it.
+// Takes every PHY event; PRL and PE get the same event after it.
 void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
 
 // Timed transitions and the retry of a failed chip configuration. Call from
@@ -75,9 +74,9 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm);
 // call from every ucsi_ppm_tick.
 void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm);
 
-// Same policy, but writes unconditionally. For the paths that have just
-// re-initialised the chip, where CONTROL0 is back at its reset value and the
-// cache ucsi_ppm_tc_update_source_rp keeps would skip the write.
+// Same policy, written unconditionally: for the paths that have just
+// re-initialised the chip, where the cache ucsi_ppm_tc_update_source_rp keeps
+// would skip the write.
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
 
 // Whether VBUS, read through the chip's comparator, is within a volt of
@@ -92,8 +91,7 @@ bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
 // False when the read failed.
 bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
 
-// Milliseconds until the next TC deadline, or UCSI_PPM_NO_TIMEOUT when there
-// is none. Backend for ucsi_ppm_next_timeout_ms.
+// Milliseconds until the next TC deadline, or UCSI_PPM_NO_TIMEOUT.
 uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm);
 
 #ifdef __cplusplus

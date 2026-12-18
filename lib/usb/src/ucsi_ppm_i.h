@@ -143,8 +143,9 @@ typedef struct {
 #define UCSI_PPM_CCI_COMMAND_COMPLETED      (1u << 31)
 
 // SET_NOTIFICATION_ENABLE (UCSI 3.0 Table 6-9). Bits 1..15 are the positions
-// of the Connector Status Change bitmap, so they gate its alerts directly
-// (docs/ucsi-commands.md §4).
+// of the Connector Status Change bitmap, so they gate its alerts directly.
+// The exception is Sink Path Status Change, bit 16 here and 13 there, which
+// nothing raises (docs/ucsi-commands.md §4).
 #define UCSI_PPM_NOTIF_CMD_COMPLETED         (1u << 0)
 
 // ACK_CC_CI acknowledge bits in CONTROL (UCSI 3.0 Table 6-7).
@@ -373,9 +374,9 @@ struct UcsiPpm {
     // The advertisement in SrcSendCapabilities got its GoodCRC: the partner
     // has a PD engine, SenderResponse runs instead of SourceCapability.
     bool pe_src_caps_acked;
-    // SrcSendCapabilities, no contract, a Request refused: PE_SRC_Wait_New_
-    // Capabilities (PD R3.2 §9.2.3.13). No timer runs; cleared by the next
-    // advertisement and on leaving the state.
+    // SrcSendCapabilities, no contract, a Request refused:
+    // PE_SRC_Wait_New_Capabilities (PD R3.2 §9.2.3.13). No timer runs;
+    // cleared by the next advertisement and on leaving the state.
     bool pe_src_wait_new_caps;
     // SrcRecover: tPSHardReset is over and our VBUS is off, draining.
     bool pe_src_recover_vbus_off;

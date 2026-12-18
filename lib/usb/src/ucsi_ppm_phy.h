@@ -1,8 +1,8 @@
 #pragma once
 
-// FUSB302 driver (L4): register layout, and interrupt flags turned into typed
-// events for L3. No PD or Type-C state logic belongs here. docs/protocol.md.
-// All I/O goes through the callbacks in UcsiPpmConfig.
+// FUSB302 driver: register layout, and interrupt flags turned into typed
+// events for the layers above (docs/protocol.md). No PD or Type-C state logic
+// belongs here. All I/O goes through the callbacks in UcsiPpmConfig.
 
 #include "ucsi_ppm.h"
 #include "ucsi_ppm_i.h"
@@ -60,14 +60,13 @@ typedef enum {
     UcsiPpmPhyToggleModeDrp,
 } UcsiPpmPhyToggleMode;
 
-// Active CC pin selection for TX/RX routing.
 typedef enum {
     UcsiPpmPhyCcNone, // both off
     UcsiPpmPhyCc1,
     UcsiPpmPhyCc2,
 } UcsiPpmPhyCc;
 
-// Raw STATUS1A.TOGSS, interpreted in L3. Datasheet values: 000 still
+// Raw STATUS1A.TOGSS, interpreted by Type-C. Datasheet values: 000 still
 // running, 001/010 SRC on CC1/CC2, 101/110 SNK on CC1/CC2, 111 Audio
 // Accessory (Ra on both CC pins), others undefined.
 typedef uint8_t UcsiPpmPhyTogss;
@@ -113,10 +112,8 @@ UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm);
 // all off. The chip stays powered.
 UcsiPpmStatus ucsi_ppm_phy_deinit(UcsiPpm* ppm);
 
-// RESET.SW_RES: every register back to its reset value.
 UcsiPpmStatus ucsi_ppm_phy_sw_reset(UcsiPpm* ppm);
 
-// RESET.PD_RESET: resets only the PD transmit and receive logic.
 UcsiPpmStatus ucsi_ppm_phy_pd_reset(UcsiPpm* ppm);
 
 // The pump emits UcsiPpmPhyEventToggleDone when the toggle settles on a
@@ -139,8 +136,7 @@ UcsiPpmStatus ucsi_ppm_phy_set_rp_current(UcsiPpm* ppm, UcsiPpmRpCurrent current
 
 // Source role on the given CC: sink PDWN bits off, PU_EN on it (on both pins
 // when `rp_on_both`, as AttachWait.SRC wants), MEAS_CC* and TX_CC* on it,
-// VCONN bits kept. Needed after the toggle settles as SRC: the toggle FSM
-// does not keep PU_EN set.
+// VCONN bits kept.
 UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc, bool rp_on_both);
 
 // Sink role: Rd on both pins, Rp off, MEAS_CC* on the given CC. VCONN bits
@@ -148,8 +144,8 @@ UcsiPpmStatus ucsi_ppm_phy_set_source_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc,
 UcsiPpmStatus ucsi_ppm_phy_set_sink_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc);
 
 // SWITCHES0 = 0: no Rp, no Rd, no VCONN, nothing measured. SW_RES leaves Rd
-// on both pins, a sink to whatever is attached, so a Disabled connector and
-// ErrorRecovery need this written explicitly.
+// on both pins (datasheet Table 18), a sink to whatever is attached, so a
+// Disabled connector and ErrorRecovery need this written explicitly.
 UcsiPpmStatus ucsi_ppm_phy_open_terminations(UcsiPpm* ppm);
 
 // The STATUS0.VBUSOK level, for VBUS that was up before init and so never
@@ -161,9 +157,8 @@ UcsiPpmStatus ucsi_ppm_phy_read_vbusok(UcsiPpm* ppm, bool* out_vbus_ok);
 // (SWITCHES1_SPEC_REV_R2_0 in ucsi_ppm_phy.c).
 UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src, bool data_role_dfp);
 
-// UCSI_PPM_PHY_MAX_OBJECTS, UcsiPpmPhySopType and UcsiPpmPhyPdMsg are in
-// ucsi_ppm_i.h: UcsiPpm holds a UcsiPpmPhyPdMsg by value, and this header
-// includes that one.
+// UcsiPpmPhyPdMsg and its SOP type are in ucsi_ppm_i.h: UcsiPpm holds a
+// message by value.
 
 // At attach: PD_RESET, both FIFOs flushed, AUTO_CRC on, CONTROL3 AUTO_RETRY
 // with `n_retries` (retries after the first attempt, clamped to 3; see
@@ -189,18 +184,16 @@ UcsiPpmStatus ucsi_ppm_phy_send_hard_reset(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_phy_flush_tx(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm);
 
-// One burst write to FIFOS: SOP tokens, PACKSYM, header, objects, JAMCRC,
-// EOP, TXOFF, TXON. The TX FIFO is flushed first; waiting for the previous
-// frame's verdict is the caller's job (docs/protocol.md §5). The verdict
-// comes from the pump as TxSuccess or TxRetryFail. The header's Number of
-// Data Objects is overwritten with `object_count` (PD R3.2 §6.2.2).
+// One burst write to FIFOS, the TX FIFO flushed first; waiting for the
+// previous frame's verdict is the caller's job (docs/protocol.md §5). The
+// verdict comes from the pump as TxSuccess or TxRetryFail. The header's
+// Number of Data Objects is overwritten with `object_count`.
 UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
-// Reads one frame from the RX FIFO: SOP token, header, objects, and the CRC,
-// which the chip has checked and which is discarded. An empty FIFO returns Ok
-// with *out_received false and reads nothing. Call in a loop on MessageRx:
-// several frames can queue between events. A token other than SOP, SOP' or
-// SOP'' flushes the RX FIFO and returns Internal.
+// Reads one frame from the RX FIFO. An empty FIFO returns Ok with
+// *out_received false and reads nothing. Call in a loop on MessageRx: several
+// frames can queue between events. A token other than SOP, SOP' or SOP''
+// flushes the RX FIFO and returns Internal.
 UcsiPpmStatus ucsi_ppm_phy_recv_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, bool* out_received);
 
 // Called from inside a receive the moment the SOP token and the header are

@@ -16,11 +16,9 @@
 #define USB_PD_DEFAULT_STACK_SIZE   2048u
 #define USB_PD_LOG_LINE_MAX         160u
 
-// Interrupt latency and tick length worth a warning.
 #define USB_PD_IRQ_LATE_US  1000u
 #define USB_PD_TICK_LONG_US 8000u
 
-// Lines logged during a tick, held until it is over (docs/integration.md §4).
 #define USB_PD_LOG_RING 32u
 
 typedef struct {

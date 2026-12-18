@@ -62,7 +62,6 @@ uint8_t ucsi_ppm_prl_retry_count(const UcsiPpm* ppm) {
     return ppm->prl_our_spec_rev >= UCSI_PPM_SPEC_REV_3_0 ? 2u : 3u;
 }
 
-// Also the first half of ucsi_ppm_prl_reset. Keeps the revision: same partner.
 UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm) {
     ppm->prl_next_tx_msg_id = 0u;
     ppm->prl_last_rx_msg_id = 0u;
@@ -93,9 +92,8 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
 // failure (docs/protocol.md §6).
 #define PRL_COLLISION_RETRY_MAX 3u
 
-// Past this a verdict (I_TXSENT, I_RETRYFAIL, I_COLLISION) is presumed lost:
-// about twice what the chip's attempts of a 1.4 ms frame, tReceive after each,
-// can take (docs/protocol.md §5).
+// Past this a verdict (I_TXSENT, I_RETRYFAIL, I_COLLISION) is presumed lost
+// and the frame sent (docs/protocol.md §5, §8).
 #define PRL_TX_VERDICT_MAX_MS 15u
 
 // A GoodCRC we write ourselves draws no verdict at all, measured: no I_TXSENT,
@@ -142,7 +140,6 @@ static bool prl_goodcrc_on_wire(UcsiPpm* ppm) {
     return false;
 }
 
-// A verdict overdue by PRL_TX_VERDICT_MAX_MS is presumed lost, the frame sent.
 static bool prl_frame_in_flight(UcsiPpm* ppm) {
     if(!ppm->prl_tx_inflight_valid) {
         return false;
@@ -412,14 +409,12 @@ static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
         (unsigned)((ppm->prl_tx_retry_msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u));
 }
 
-// The one Message Type, Get_Source_Cap_Extended, the chip's AUTO_CRC does not
-// acknowledge; the datasheet documents no such filter. Measured on an
-// analyser: Vendor_Defined, Get_Status, Get_Sink_Cap_Extended,
-// Get_Source_Info, Get_Revision and the extended Get_Battery_Cap and
-// Get_Manufacturer_Info all drew the chip's GoodCRC 80 us after the frame;
-// 0x11 never did, with a header that differed from an acknowledged
-// Get_Sink_Cap_Extended in the type field alone. Unacknowledged, the partner
-// retries, fails and Soft_Resets, in a loop.
+// Get_Source_Cap_Extended, the one Message Type the chip's AUTO_CRC does not
+// acknowledge (docs/protocol.md §4). Measured on an analyser: Vendor_Defined,
+// Get_Status, Get_Sink_Cap_Extended, Get_Source_Info, Get_Revision and the
+// extended Get_Battery_Cap and Get_Manufacturer_Info all drew the chip's
+// GoodCRC 80 us after the frame; 0x11 never did, with a header that differed
+// from an acknowledged Get_Sink_Cap_Extended in the type field alone.
 #define PRL_HW_GOODCRC_SKIPPED_MSG_TYPE 0x11u
 
 // Carries the acknowledged frame's MessageID (PD R3.2 §6.3.1), so it bypasses
@@ -443,7 +438,6 @@ static UcsiPpmPhyPdMsg prl_goodcrc_for(const UcsiPpm* ppm, uint8_t msg_id) {
     return ack;
 }
 
-// The MessageID of the partner's next frame; 0 after a reset of the counters.
 static uint8_t prl_expected_rx_msg_id(const UcsiPpm* ppm) {
     return ppm->prl_last_rx_valid ? (uint8_t)((ppm->prl_last_rx_msg_id + 1u) % PRL_MSG_ID_WRAP) : 0u;
 }
@@ -551,7 +545,6 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
                     (unsigned)msg_type,
                     (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK));
                 ppm->prl_tx_inflight_valid = false;
-                // The count goes with the frame, unless a parked retry owns it.
                 if(!ppm->prl_tx_retry_pending) {
                     ppm->prl_tx_collisions = 0u;
                 }

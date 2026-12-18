@@ -64,7 +64,6 @@
 #define BIT_SET_CCOM_CC_MODE   23u
 #define WIDTH_SET_CCOM_CC_MODE 4u
 
-// SET_PDOS alone also accepts Connector Number 0 (docs/ucsi-commands.md §2).
 #define BIT_CONNECTOR_NUMBER   16u
 #define WIDTH_CONNECTOR_NUMBER 7u
 
@@ -209,11 +208,8 @@ static uint32_t pack_bm_optional_features(const UcsiPpmConfig* c) {
 static uint32_t fail_with_error(UcsiPpm* ppm, uint16_t error_bits);
 
 static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7 PPM_RESET: Reset Completed alone, cleared by
-    // the next command, not by ACK_CC_CI.
     const UcsiPpmCcOperationMode mode_before = ppm->current_cc_operation_mode;
     ucsi_ppm_cmd_reset_state(ppm);
-    // Applied as SET_CCOM would: at once while unattached, else after the detach.
     if(ppm->current_cc_operation_mode != mode_before) {
         ucsi_ppm_tc_cc_mode_changed(ppm);
     }
@@ -296,8 +292,8 @@ static uint32_t handle_ack_cc_ci(UcsiPpm* ppm) {
     uint32_t cci = cci_load(ppm);
 
     if(ack & UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK) {
-        // Error Information survives: the Linux ucsi driver acknowledges a
-        // failed command before it sends GET_ERROR_STATUS (docs/ucsi-commands.md §3).
+        // Error Information stays: the Linux ucsi driver reads it after this
+        // ACK (docs/ucsi-commands.md §3).
         cci &=
             ~(UCSI_PPM_CCI_COMMAND_COMPLETED | UCSI_PPM_CCI_DATA_LENGTH_MASK | UCSI_PPM_CCI_NOT_SUPPORTED | UCSI_PPM_CCI_ERROR | UCSI_PPM_CCI_CANCEL_COMPLETED |
               UCSI_PPM_CCI_BUSY);
@@ -327,7 +323,6 @@ static uint32_t fail_with_error(UcsiPpm* ppm, uint16_t error_bits) {
 }
 
 static uint32_t handle_connector_reset(UcsiPpm* ppm) {
-    // docs/ucsi-commands.md §7, UCSI 3.0 §6.5.3.
     const uint8_t connector = (uint8_t)control_get_field(ppm, BIT_CONNECTOR_NUMBER, WIDTH_CONNECTOR_NUMBER);
     if(connector != UCSI_PPM_NUM_CONNECTORS) {
         return fail_with_error(ppm, UCSI_PPM_ERR_NONEXISTENT_CONNECTOR);
@@ -344,7 +339,6 @@ static uint32_t handle_connector_reset(UcsiPpm* ppm) {
     const bool attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc ||
                           ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
     if(!attached) {
-        // Success: the OPM asked for a state we are already in.
         UCSI_LOG_I(ppm, "connector reset with nothing attached, no-op");
         return UCSI_PPM_CCI_COMMAND_COMPLETED;
     }
@@ -405,7 +399,6 @@ static uint32_t handle_set_ccom(UcsiPpm* ppm) {
     }
     const bool changed = chosen != ppm->current_cc_operation_mode;
     ppm->current_cc_operation_mode = chosen;
-    // On CC now while unattached, after the detach otherwise (docs/ucsi-commands.md §7).
     if(changed) ucsi_ppm_tc_cc_mode_changed(ppm);
     return UCSI_PPM_CCI_COMMAND_COMPLETED;
 }
@@ -525,7 +518,7 @@ static uint32_t handle_get_pdos(UcsiPpm* ppm) {
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, (uint8_t)(returned * PDO_BYTES));
 }
 
-// LSB first; fields straddle byte boundaries, as in control_get_field.
+// LSB first, as control_get_field reads.
 static void write_field(uint8_t* buf, uint32_t bit_offset, uint32_t width, uint64_t value) {
     for(uint32_t i = 0; i < width; ++i) {
         const uint32_t bit = bit_offset + i;
@@ -588,7 +581,6 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
         const bool lsb_1w = control_get_field(ppm, BIT_SET_POWER_LEVEL_LSB_CONTROL, 1u) != 0u;
         const uint32_t max_power_mw = power_units * (lsb_1w ? 1000u : 500u);
         const uint32_t typec_current = control_get_field(ppm, BIT_SET_POWER_LEVEL_TYPEC_CURRENT, WIDTH_SET_POWER_LEVEL_TYPEC_CURRENT);
-        // Not applied: with a contract Rp carries SinkTxOk/SinkTxNG, not a current limit.
         if(typec_current != 0u) {
             UCSI_LOG_I(ppm, "set_power_level: type-c current %lu not applied, rp is the sink tx signal", (unsigned long)typec_current);
         }
@@ -688,7 +680,7 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
     } else if(index + 1u == ppm->set_pdos_next_index && source == ppm->set_pdos_stage_source) {
-        // A retry of the last chunk, which the spec allows, replaces it.
+        // The spec allows a retry of the last chunk.
         UCSI_LOG_I(ppm, "set_pdos chunk %u repeated, replaced", (unsigned)index);
         ppm->set_pdos_stage.count = (uint8_t)(ppm->set_pdos_stage.count - ppm->set_pdos_last_chunk);
     } else if(index != ppm->set_pdos_next_index || source != ppm->set_pdos_stage_source) {
@@ -781,7 +773,6 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     uint8_t* msg = &ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN];
     memset(msg, 0, DATA_LEN_GET_CONNECTOR_STATUS);
 
-    // Cleared by this read (docs/ucsi-commands.md §4).
     write_field(msg, CONNSTAT_OFF_CHANGE_BITMAP, 16u, ppm->connector_status_change);
     ppm->connector_status_change = 0u;
 
@@ -819,12 +810,9 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_notify_connector_change(UcsiPpm* ppm, uint16_t change_bits) {
-    // The bitmap accumulates whatever the mask says (docs/ucsi-commands.md §4).
     ppm->connector_status_change |= change_bits;
 
-    // The mask (UCSI 3.0 Table 6-9) and the bitmap (Table 6-44) share bit
-    // positions for every bit raised today (docs/ucsi-commands.md §4). A
-    // masked change leaves CCI alone too: an OPM that has just sent
+    // A masked change leaves CCI alone too: an OPM that has just sent
     // PPM_RESET expects a CCI with nothing but Reset Completed.
     const uint32_t alert_gate = (uint32_t)change_bits & ppm->notification_mask;
     if(alert_gate == 0u) {
@@ -852,7 +840,6 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm) {
     ppm->cmd_state = UcsiPpmCmdStateIdle;
     ppm->notification_mask = 0u;
     ppm->current_cc_operation_mode = ppm->config.initial_cc_operation_mode;
-    // docs/ucsi-commands.md §7 PPM_RESET.
     ppm->accept_dr_swap = true;
     ppm->accept_pr_swap = true;
     ucsi_ppm_cmd_sink_path_restore(ppm);

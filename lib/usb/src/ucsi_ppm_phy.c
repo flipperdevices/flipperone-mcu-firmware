@@ -23,9 +23,8 @@
 // the negotiated R3.0 here: 10b, measured on a PD analyser, made the chip stop
 // acknowledging whole message types (Get_Source_Cap_Extended, Vendor_Defined;
 // types up to 0x0D were still acknowledged), and the partner Soft_Reset in a
-// loop. Certified partners also put R2.0 in their GoodCRC while sending R3.0.
-// The negotiated revision goes in the headers the PE builds (docs/protocol.md
-// §2).
+// loop. Certified partners also put R2.0 in their GoodCRC while sending R3.0
+// (docs/protocol.md §2).
 #define SWITCHES1_SPEC_REV_R2_0 0x1u
 
 static UcsiPpmStatus phy_read_reg(UcsiPpm* ppm, uint8_t reg, uint8_t* out_value) {
@@ -47,11 +46,9 @@ static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
     if(s != UcsiPpmStatusOk) {
         return s;
     }
-    // Keep the shadow of CONTROL0 (its self-clearing bits never stay), and
-    // forget what a reset took out of the chip with it: either kind empties
-    // the FIFOs, only SW_RES puts CONTROL0 back to its reset value. Treating
-    // PD_RESET the same would rewrite INT_MASK with the next flush and leave
-    // INT_N silent.
+    // Either reset empties the FIFOs; only SW_RES puts CONTROL0 back to its
+    // reset value. Resetting the shadow on PD_RESET too would rewrite INT_MASK
+    // with the next flush and leave INT_N silent.
     if(reg == Fusb302RegControl0) {
         ppm->phy_control0 = (uint8_t)(value & ~(FUSB302_CONTROL0_TX_START | FUSB302_CONTROL0_TX_FLUSH));
     } else if(reg == Fusb302RegReset) {
@@ -142,7 +139,6 @@ UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm) {
     if(s != UcsiPpmStatusOk) return s;
 
     // HOST_CUR is back at its reset value, whatever Rp TC last programmed.
-    // Invalidated here, at the event that stales it, not at every call site.
     ppm->tc_source_rp_applied_valid = false;
 
     s = phy_write_reg(ppm, Fusb302RegPower, PHY_POWER_ALL_ON);
@@ -194,7 +190,8 @@ UcsiPpmStatus ucsi_ppm_phy_read_toggle_result(UcsiPpm* ppm, UcsiPpmPhyTogss* out
 }
 
 UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
-    // MEAS_CC* only: the Rp and Rd bits belong to the termination setters.
+    // Of SWITCHES0 only MEAS_CC*: the Rp and Rd bits belong to the
+    // termination setters.
     uint8_t sw0;
     UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegSwitches0, &sw0);
     if(s != UcsiPpmStatusOk) return s;
@@ -284,7 +281,6 @@ UcsiPpmStatus ucsi_ppm_phy_set_sink_termination(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
 }
 
 UcsiPpmStatus ucsi_ppm_phy_open_terminations(UcsiPpm* ppm) {
-    // Reset value 0x03, Rd on both pins (datasheet Table 18).
     return phy_write_reg(ppm, Fusb302RegSwitches0, 0x00u);
 }
 
@@ -303,8 +299,6 @@ UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     UcsiPpmStatus s = ucsi_ppm_phy_pd_reset(ppm);
     if(s != UcsiPpmStatusOk) return s;
 
-    // Frames the partner sent before AUTO_CRC was on were never acknowledged
-    // and must not be the first thing PRL reads.
     (void)ucsi_ppm_phy_flush_rx(ppm);
     (void)ucsi_ppm_phy_flush_tx(ppm);
 
@@ -558,9 +552,7 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
         break;
     default:
         // The debug SOP tokens need ENSOP1DB/ENSOP2DB, never set, so the FIFO
-        // is out of step with us. With the frame length unknown there is no
-        // skipping forward, and a FIFO left misaligned fails every later
-        // read: drop everything.
+        // is out of step with us: drop everything (docs/protocol.md §4).
         UCSI_LOG_W(ppm, "rx token %02X unrecognized, flushing fifo", (unsigned)head[0]);
         (void)ucsi_ppm_phy_flush_rx(ppm);
         return UcsiPpmStatusInternal;
@@ -679,10 +671,9 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     const uint8_t status1 = block[3];
     const uint8_t intr = block[4];
 
-    // A corrupted transaction can come back as success, all ones: the PIO
-    // master detects a NACK on the address byte only (docs/protocol.md §3).
-    // The chip never produces this: INTERRUPTB bits 7:1 are reserved and read
-    // 0, and a FIFO is not both empty and full.
+    // A corrupted burst can come back as success, all ones (docs/protocol.md
+    // §3). The chip never produces this: INTERRUPTB bits 7:1 are reserved and
+    // read 0, and a FIFO is not both empty and full.
     if((intb & 0xFEu) || ((status1 & 0x30u) == 0x30u) || ((status1 & 0x0Cu) == 0x0Cu)) {
         UCSI_LOG_W(
             ppm,

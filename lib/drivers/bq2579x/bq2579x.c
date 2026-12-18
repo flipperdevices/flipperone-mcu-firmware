@@ -9,7 +9,7 @@
 #define BQ25798_DEVICE_PART_NUMBER        0b011 //BQ25798
 #define BQ2579X_MAX_INPUT_DEFAULT_CURRENT 500 // mA
 
-// VINDPM register range (BQ25798 datasheet §7.5.1.4, REG05): 8 bits, 100 mV per LSB.
+// REG05 range, BQ25798 datasheet §7.5.1.4.
 #define BQ2579X_VINDPM_MIN_MV 3600
 #define BQ2579X_VINDPM_MAX_MV 22000
 
@@ -437,8 +437,7 @@ Bq2579xStatus bq2579x_set_input_voltage_limit_mv(Bq2579x* instance, uint16_t inp
     furi_check(instance);
     if(input_voltage_limit < BQ2579X_VINDPM_MIN_MV) input_voltage_limit = BQ2579X_VINDPM_MIN_MV;
     if(input_voltage_limit > BQ2579X_VINDPM_MAX_MV) input_voltage_limit = BQ2579X_VINDPM_MAX_MV;
-    // 100 mV per LSB, no offset. Truncating keeps the threshold at or below
-    // what the caller asked for.
+    // Truncating keeps the threshold at or below what the caller asked for.
     const uint8_t raw = (uint8_t)(input_voltage_limit / 100u);
     Bq2579xStatus res = bq2579x_write_reg8(instance, Bq2579xRegInputVoltageLimit, raw);
     if(res != Bq2579xStatusOk) {

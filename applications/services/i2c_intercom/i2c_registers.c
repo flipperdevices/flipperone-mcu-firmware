@@ -312,10 +312,9 @@ I2C_ISR_FUNC(bool, i2c_register_read_start)(uint16_t address, uint8_t* value) {
     if(region) {
         if(!region->read_buffer) return false;
         if(i2c.read_snapshot_region != region) {
-            // First byte of the transaction here: copy to the region's end,
-            // all the address can still reach, so the whole transaction
-            // reads one image. Byte by byte: memcpy lives in flash, which may
-            // be busy.
+            // First byte of the transaction: copy from here to the region's
+            // end, so the whole transaction reads one image. Byte by byte:
+            // memcpy lives in flash, which may be busy.
             const uint16_t from = address - region->base;
             for(uint16_t i = from; i < region->length; ++i) {
                 i2c.read_snapshot[i] = region->read_buffer[i];

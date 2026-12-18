@@ -10,35 +10,35 @@
 extern "C" {
 #endif
 
+// What each state waits for and on which timer: docs/policy-engine.md §1.
 typedef enum {
-    UcsiPpmPeStateIdle, // not attached or contract torn down
-    UcsiPpmPeSnkWaitForCapabilities, // armed SinkWaitCapTimer
-    UcsiPpmPeSnkWaitForAccept, // Request sent, armed SenderResponseTimer
-    UcsiPpmPeSnkWaitForPsRdy, // Accept received, armed PSTransitionTimer
-    UcsiPpmPeSnkReady, // explicit PD contract held (sink)
-    UcsiPpmPeSrcSendCapabilities, // Source_Capabilities sent, awaiting Request
-    UcsiPpmPeSrcTransitionSupply, // Request accepted, PSU ramping, armed PSTransitionTimer
-    UcsiPpmPeSrcReady, // explicit PD contract held (source)
-    UcsiPpmPeSrcReadvertise, // Source_Capabilities re-sent inside a contract, armed SenderResponseTimer
-    UcsiPpmPeSrcRecover, // Hard Reset as source: VBUS off and drained, then tSrcRecover, then VBUS on
-    UcsiPpmPePendingHardResetSent, // Hard Reset triggered, waiting for HARDSENT
-    UcsiPpmPeWaitForSoftResetAccept, // Soft_Reset sent, armed SenderResponseTimer
-    UcsiPpmPeWaitForDrSwapResponse, // DR_Swap sent, armed SenderResponseTimer
-    // The partner's capabilities asked for inside a contract, armed
+    UcsiPpmPeStateIdle,
+    UcsiPpmPeSnkWaitForCapabilities,
+    UcsiPpmPeSnkWaitForAccept,
+    UcsiPpmPeSnkWaitForPsRdy,
+    UcsiPpmPeSnkReady,
+    UcsiPpmPeSrcSendCapabilities,
+    UcsiPpmPeSrcTransitionSupply,
+    UcsiPpmPeSrcReady,
+    UcsiPpmPeSrcReadvertise,
+    UcsiPpmPeSrcRecover,
+    UcsiPpmPePendingHardResetSent,
+    UcsiPpmPeWaitForSoftResetAccept,
+    UcsiPpmPeWaitForDrSwapResponse,
+    // Get_Sink_Cap or Get_Source_Cap sent inside a contract, on
     // SenderResponseTimer (docs/policy-engine.md §5).
-    UcsiPpmPeWaitForPartnerSinkCaps, // Get_Sink_Cap sent
-    UcsiPpmPeWaitForPartnerSourceCaps, // Get_Source_Cap sent, as a source
-    // PR_Swap we start as a sink (PD R3.2 §9.2.20.4).
-    UcsiPpmPePrSwapSnkSendSwap, // PR_Swap sent, armed SenderResponseTimer
-    UcsiPpmPePrSwapSnkWaitForSourceOff, // Accept received, armed PSSourceOffTimer
-    UcsiPpmPePrSwapSnkSourceOn, // partner PS_RDY, OTG ramping, armed PSSourceOnTimer
-    // PR_Swap as a source, ours or the partner's (PD R3.2 §9.2.20.3); after
-    // SendSwap the two paths share the rest.
-    UcsiPpmPePrSwapSrcSendSwap, // PR_Swap sent (we are source), armed SenderResponseTimer
-    UcsiPpmPePrSwapSrcTransitionToOff, // swap agreed, our supply off, polling VBUS for vSafe0V
-    UcsiPpmPePrSwapSrcAssertRd, // Rd asserted, chip settling before our PS_RDY
-    UcsiPpmPePrSwapSrcWaitSourceOn, // our PS_RDY sent, waiting partner PS_RDY, armed PSSourceOnTimer
-    UcsiPpmPeStateError, // terminal until detach (docs/policy-engine.md §7)
+    UcsiPpmPeWaitForPartnerSinkCaps,
+    UcsiPpmPeWaitForPartnerSourceCaps,
+    // PR_Swap as a sink, ours or the partner's (PD R3.2 §9.2.20.4).
+    UcsiPpmPePrSwapSnkSendSwap,
+    UcsiPpmPePrSwapSnkWaitForSourceOff,
+    UcsiPpmPePrSwapSnkSourceOn,
+    // PR_Swap as a source, ours or the partner's (PD R3.2 §9.2.20.3).
+    UcsiPpmPePrSwapSrcSendSwap,
+    UcsiPpmPePrSwapSrcTransitionToOff,
+    UcsiPpmPePrSwapSrcAssertRd,
+    UcsiPpmPePrSwapSrcWaitSourceOn,
+    UcsiPpmPeStateError,
 } UcsiPpmPeState;
 
 UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm);
@@ -47,9 +47,9 @@ UcsiPpmStatus ucsi_ppm_pe_reset(UcsiPpm* ppm);
 void ucsi_ppm_pe_on_attach_snk(UcsiPpm* ppm);
 void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm);
 
-// Puts the data role back at the default for the power role: a source is
-// DFP, a sink UFP, as at attach and after a Hard Reset (PD R3.2 §7.1.3). TC
-// calls this before it writes the roles into the chip's auto-GoodCRC header.
+// The default data role for the power role: a source is DFP, a sink UFP (PD
+// R3.2 §7.1.3). TC calls this before it writes the roles into the chip's
+// auto-GoodCRC header.
 void ucsi_ppm_pe_data_role_to_default(UcsiPpm* ppm);
 void ucsi_ppm_pe_on_detach(UcsiPpm* ppm);
 
@@ -118,10 +118,8 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm);
 // Every deduplicated message from PRL; non-SOP ones are dropped.
 void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
-// PRL just put a frame on the wire that had collided earlier. In the states
-// whose timer measures the partner's answer to that frame (SenderResponse,
-// PSTransition) the timer restarts: it was armed when the frame was first
-// handed over, and the partner only now has something to answer.
+// PRL just put a frame on the wire that had collided earlier: the timer that
+// measures the partner's answer to it restarts (docs/policy-engine.md §1).
 void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 
 // PRL read the partner's message where the GoodCRC to a frame of ours was
@@ -131,6 +129,7 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 // false when the state has nothing to reset, or when the message is the
 // answer the state waits for (then the verdict was lost, not the frame).
 bool ucsi_ppm_pe_on_tx_preempted(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
+
 // Whether a received message is the one the state waits for in answer to the
 // frame in flight: with it in hand that frame was delivered, whatever became
 // of its verdict.

@@ -14,24 +14,20 @@
 // (docs/type-c.md §10).
 #define UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS 500u
 
-// tVBUSOFF (Type-C R2.5 Table 4-32, 650 ms maximum): how long AttachWait.SRC
-// waits for VBUS to be at vSafe0V before the attach is given up
-// (§4.5.2.2.8.2), polling the comparator meanwhile.
+// tVBUSOFF maximum (Type-C R2.5 Table 4-32): AttachWait.SRC gives up when VBUS
+// is not at vSafe0V by then (§4.5.2.2.8.2).
 #define UCSI_PPM_TC_VBUS_OFF_MS  650u
 #define UCSI_PPM_TC_VSAFE0V_MV   800u
 #define UCSI_PPM_TC_VBUS_POLL_MS 10u
 
-// tPDDebounce (Type-C R2.5 Table 4-34, 10..20 ms): how long an idle CC level
-// has to hold before we believe it.
+// tPDDebounce (Type-C R2.5 Table 4-34, 10..20 ms).
 #define UCSI_PPM_TC_PD_DEBOUNCE_MS 15u
 
-// tSrcRecover upper bound (PD R3.2 Table 4.6, 0.66..1.0 s): how long a source
-// may keep VBUS down during a Hard Reset.
+// tSrcRecover upper bound (PD R3.2 Table 4.6, 0.66..1.0 s).
 #define UCSI_PPM_TC_SRC_RECOVER_MS 1000u
 
-// tErrorRecovery: Type-C R2.5 Table 4-34 gives a 25 ms minimum and no maximum.
-// 100 ms is the Linux tcpm value (PD_T_ERROR_RECOVERY, "minimum 25 is
-// insufficient").
+// tErrorRecovery: 25 ms minimum, no maximum (Type-C R2.5 Table 4-34). Why
+// 100 ms: docs/type-c.md §10.
 #define UCSI_PPM_TC_ERROR_RECOVERY_MS 100u
 #define UCSI_PPM_TC_PHY_CONFIG_RETRY_MS 10u
 
@@ -44,9 +40,8 @@
 // As a sink 0b00 means no source Rp is pulling CC up through our Rd.
 #define UCSI_PPM_TC_BC_LVL_SNK_NO_RP 0b00u
 
-// The source's Rp advertisement as a sink sees it (Type-C R2.5 Table 4-20).
-// Default USB is 500 mA on USB 2.0 and 900 mA on USB 3.x; BC_LVL cannot tell
-// them apart, so take the lower.
+// Type-C R2.5 Table 4-20. Default USB is 500 mA on USB 2.0 and 900 mA on
+// USB 3.x; BC_LVL cannot tell them apart, so the lower.
 static uint16_t tc_rp_advertised_current_ma(uint8_t bc_lvl) {
     switch(bc_lvl) {
     case 0b01u:
@@ -136,7 +131,6 @@ static void tc_attach_wait_discharge(UcsiPpm* ppm, bool on) {
     }
 }
 
-// Every Type-C state change goes through here, with a reason for the log.
 static void tc_set_state(UcsiPpm* ppm, int new_state, const char* reason) {
     if(ppm->tc_state == new_state) return;
     UCSI_LOG_I(ppm, "%s -> %s (%s)", tc_state_str(ppm->tc_state), tc_state_str(new_state), reason);
@@ -146,9 +140,7 @@ static void tc_set_state(UcsiPpm* ppm, int new_state, const char* reason) {
     ppm->tc_state = new_state;
 }
 
-// Every write that configures the chip for the current state goes through
-// here. One failure marks the whole configuration as pending, and the tick
-// re-applies it for the state TC is in by then (docs/type-c.md §9).
+// Wraps every chip write of the state's configuration (docs/type-c.md §9).
 static UcsiPpmStatus tc_phy(UcsiPpm* ppm, UcsiPpmStatus s) {
     if(s == UcsiPpmStatusOk) return s;
     // attempts > 0: a retry failed, the episode already has its warning.
@@ -182,8 +174,7 @@ UcsiPpmStatus ucsi_ppm_tc_init(UcsiPpm* ppm) {
 
     UcsiPpmPhyToggleMode toggle_mode;
     if(!cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {
-        // The terminations are opened explicitly: SW_RESET leaves Rd on both
-        // pins, which is a sink, not a disabled connector.
+        // SW_RESET leaves Rd on both pins: a sink, not a disabled connector.
         tc_set_state(ppm, (int)UcsiPpmTcStateDisabled, "init, cc mode disabled");
         return tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
     }
@@ -211,8 +202,6 @@ UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm) {
     return ucsi_ppm_tc_init(ppm);
 }
 
-// False for anything but the four source/sink-on-CC1/CC2 results
-// (docs/type-c.md §2).
 static bool decode_togss(uint8_t togss, UcsiPpmPhyCc* out_cc, bool* out_is_src) {
     switch(togss) {
     case FUSB302_STATUS1A_TOGSS_SRCON_CC1:
@@ -277,9 +266,7 @@ static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     tc_apply_attach_wait_config(ppm);
 }
 
-// The CC routing for the pin the toggle settled on: measured/transmit pin,
-// then our termination. Also the rebuild of an attached port after a Hard
-// Reset or a failed write.
+// Also run when attached: the rebuild after a Hard Reset or a failed write.
 static void tc_apply_attach_wait_config(UcsiPpm* ppm) {
     const UcsiPpmPhyCc cc = (UcsiPpmPhyCc)ppm->tc_orientation;
     if(tc_phy(ppm, ucsi_ppm_phy_lock_polarity(ppm, cc)) != UcsiPpmStatusOk) return;
@@ -300,16 +287,11 @@ static void tc_apply_attach_wait_config(UcsiPpm* ppm) {
 
 static void tc_enter_unattached(UcsiPpm* ppm, const char* reason);
 
-// What an attached port needs from the chip on top of the CC routing: the
-// roles its auto-GoodCRC headers carry, then AUTO_CRC itself. The data role
-// is PE's: the default at attach and after a Hard Reset, swapped in between.
 static void tc_apply_attached_pd_config(UcsiPpm* ppm) {
     if(tc_phy(ppm, ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp)) != UcsiPpmStatusOk) return;
     (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, ucsi_ppm_prl_retry_count(ppm)));
 }
 
-// AttachWait to Attached once tCCDebounce has passed and the role's
-// conditions hold (docs/type-c.md §2).
 static void tc_try_commit_attached(UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachWait) return;
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -346,8 +328,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
             return;
         }
         // Attached.SRC needs VBUS at vSafe0V first (Type-C R2.5
-        // §4.5.2.2.8.2); the tick polls until it is, or tVBUSOFF gives the
-        // attach up.
+        // §4.5.2.2.8.2); the tick polls for it.
         bool above = true;
         if(!ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_TC_VSAFE0V_MV, &above)) {
             tc_enter_unattached(ppm, "src commit: vbus read failed");
@@ -385,9 +366,8 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         ppm,
         ppm->tc_role_is_src ? (int)UcsiPpmTcStateAttachedSrc : (int)UcsiPpmTcStateAttachedSnk,
         "debounce expired, vbus ok");
-    // The chip's auto-GoodCRC header takes its roles from SWITCHES1, so the
-    // data role (source = DFP at attach, Type-C R2.5 §4.5.2.2.9) is set
-    // before PD is enabled.
+    // The auto-GoodCRC header takes its roles from SWITCHES1: the data role
+    // (source = DFP at attach, Type-C R2.5 §4.5.2.2.9) is set before PD is on.
     ucsi_ppm_pe_data_role_to_default(ppm);
     tc_apply_attached_pd_config(ppm);
     ucsi_ppm_phy_log_config(ppm, "pd enabled");
@@ -401,8 +381,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
     ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_CONNECT_CHANGE | UCSI_PPM_CSC_PARTNER_CHANGED | UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
 }
 
-// Ends the current session without starting the next one (docs/type-c.md §4
-// Teardown). Detection is started by the caller.
+// docs/type-c.md §4 Teardown. The caller starts detection.
 static void tc_teardown_session(UcsiPpm* ppm) {
     const bool was_src = ppm->tc_role_is_src;
     const bool was_attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc || ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
@@ -436,8 +415,6 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     }
 }
 
-// Starts looking for the next partner in the configured CC mode, or parks
-// the connector in Disabled when that mode is Disabled.
 static void tc_start_detection(UcsiPpm* ppm, const char* reason) {
     UcsiPpmPhyToggleMode toggle_mode;
     if(cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {
@@ -461,15 +438,13 @@ static void tc_enter_unattached(UcsiPpm* ppm, const char* reason) {
 
 void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateUnattached && ppm->tc_state != (int)UcsiPpmTcStateDisabled) return;
-    // No session to tear down. A running toggle is restarted in the new mode
-    // (the enable bit is written to zero first) or stopped for Disabled.
+    // No session to tear down.
     tc_start_detection(ppm, "cc mode changed");
 }
 
 void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm) {
-    // The teardown's SW_RESET leaves SWITCHES0 at 0x03, Rd on both pins, and
-    // a source facing Rd keeps its Rp and VBUS: the terminations are opened
-    // explicitly (docs/type-c.md §5).
+    // The teardown's SW_RESET leaves Rd on both pins, and a source facing Rd
+    // keeps its Rp and VBUS: the terminations are opened (docs/type-c.md §5).
     tc_teardown_session(ppm);
     tc_set_state(ppm, (int)UcsiPpmTcStateErrorRecovery, "connector reset");
     (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
@@ -504,8 +479,6 @@ static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     }
 }
 
-// Feeds a raw CC reading into the debouncer; it reaches tc_last_bc_lvl only
-// once ucsi_ppm_tc_tick has seen it hold for tPDDebounce.
 static void tc_bc_lvl_observe(UcsiPpm* ppm, UcsiPpmPhyBcLvl bc_lvl) {
     if(bc_lvl.cc_busy) {
         // A mid-frame sample says nothing about the termination; a running
@@ -554,9 +527,8 @@ static void handle_comp_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     }
 }
 
-// Rebuilds the chip for the attached role from a SW_RESET, which leaves the
-// toggle off. After a Hard Reset the FUSB302 BMC receiver can keep reporting
-// activity for a frame that never completes until a SW_RESET runs
+// From a SW_RESET: after a Hard Reset the FUSB302 BMC receiver can keep
+// reporting activity for a frame that never completes until one runs
 // (docs/type-c.md §6); the PHY is reset at a Hard Reset anyway (PD R3.2
 // §5.3.1.2.1).
 static void tc_rebuild_phy_attached(UcsiPpm* ppm) {
@@ -579,9 +551,8 @@ static void tc_rearm_phy_after_hard_reset(UcsiPpm* ppm) {
     ucsi_ppm_phy_log_config(ppm, "pd re-armed");
 }
 
-// Puts the configuration for the current state back on the chip after a
-// write of it failed. The chip's state is unknown by then (a reset may or may
-// not have taken), so states that start from a chip init get it again.
+// After a failed write the chip's state is unknown (a reset may or may not
+// have taken), so states that start from a chip init get it again.
 static void tc_apply_phy_config(UcsiPpm* ppm) {
     ppm->tc_phy_config_attempts++;
     ppm->tc_phy_config_pending = false;
@@ -638,10 +609,9 @@ void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         break;
     case UcsiPpmPhyEventHardResetRx:
     case UcsiPpmPhyEventHardResetSent:
-        // PRL and PE handle the same event after us. The rebuild programs
-        // nRetryCount from the revision, and a Hard Reset starts the revision
-        // over (PD R3.2 §6.1.3.1): the reset comes first, or the chip keeps
-        // the departing revision's count.
+        // The rebuild programs nRetryCount from the revision, and a Hard
+        // Reset starts the revision over (PD R3.2 §6.1.3.1): the reset comes
+        // first, or the chip keeps the departing revision's count.
         ucsi_ppm_prl_reset_spec_rev(ppm);
         tc_rearm_phy_after_hard_reset(ppm);
         break;
@@ -650,7 +620,6 @@ void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     }
 }
 
-// Milliseconds left of `window_ms` since `started_ms`, 0 once it has passed.
 static uint32_t tc_remaining_ms(const UcsiPpm* ppm, uint32_t started_ms, uint32_t window_ms) {
     const uint32_t elapsed = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - started_ms);
     return elapsed >= window_ms ? 0u : window_ms - elapsed;
@@ -694,8 +663,7 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
     return next;
 }
 
-// Promotes a CC reading that has held still for tPDDebounce into
-// tc_last_bc_lvl. Returns true if the debounced value changed.
+// True when a reading held for tPDDebounce and replaced tc_last_bc_lvl.
 static bool tc_bc_lvl_settle(UcsiPpm* ppm) {
     if(!ppm->tc_bc_lvl_pending_valid) return false;
 
@@ -766,8 +734,8 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
     tc_write_source_rp(ppm, want);
 }
 
-// The comparator steps 420 mV on VBUS, coarser than the spec's ±5 %; a volt
-// either side still separates the Fixed PDO voltages (5, 9, 12, 15, 20 V).
+// The comparator steps 420 mV on VBUS (FUSB302 vMDACstepVBUS), coarser than
+// the spec's ±5 %; a volt either side still separates the Fixed PDO voltages.
 #define UCSI_PPM_TC_VBUS_AT_MARGIN_MV 1000u
 
 // The comparator back on CC at the detach threshold for the Rp in force,

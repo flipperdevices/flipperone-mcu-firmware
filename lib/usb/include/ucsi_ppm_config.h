@@ -85,8 +85,8 @@ typedef struct {
     uint16_t vid; /**< USB-IF assigned Vendor ID; init refuses 0. */
     uint16_t pid; /**< Vendor assigned Product ID; init refuses 0. */
     uint32_t xid; /**< USB-IF assigned per product, 0 without a certification. */
-    uint8_t fw_version; /**< Vendor defined. */
-    uint8_t hw_version; /**< Vendor defined. */
+    uint8_t fw_version;
+    uint8_t hw_version;
 } UcsiPpmProductIdentity;
 
 typedef struct {
