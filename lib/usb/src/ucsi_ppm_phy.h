@@ -17,7 +17,51 @@
 extern "C" {
 #endif
 
-// --- Types -----------------------------------------------------------------
+// FUSB302 register bits (datasheet register map).
+#define FUSB302_SWITCHES0_MEAS_CC1       (1u << 2)
+#define FUSB302_SWITCHES0_MEAS_CC2       (1u << 3)
+#define FUSB302_SWITCHES1_TX_CC1         (1u << 0)
+#define FUSB302_SWITCHES1_TX_CC2         (1u << 1)
+#define FUSB302_SWITCHES1_AUTO_CRC       (1u << 2)
+#define FUSB302_SWITCHES1_SPEC_REV_SHIFT 5u
+#define FUSB302_SWITCHES1_SPEC_REV_MASK  (0x3u << FUSB302_SWITCHES1_SPEC_REV_SHIFT)
+#define FUSB302_MEASURE_MEAS_VBUS        (1u << 6)
+// CONTROL0: TX_START and TX_FLUSH clear themselves once the chip has acted
+// on them.
+#define FUSB302_CONTROL0_TX_START        (1u << 0)
+#define FUSB302_CONTROL0_HOST_CUR_SHIFT  2u
+#define FUSB302_CONTROL0_HOST_CUR_MASK   (0x3u << FUSB302_CONTROL0_HOST_CUR_SHIFT)
+#define FUSB302_CONTROL0_INT_MASK        (1u << 5)
+#define FUSB302_CONTROL0_TX_FLUSH        (1u << 6)
+#define FUSB302_CONTROL1_RX_FLUSH        (1u << 2)
+#define FUSB302_CONTROL2_TOGGLE          (1u << 0)
+#define FUSB302_CONTROL2_MODE_SHIFT      1u
+// CONTROL2.TOG_RD_ONLY: the toggle stops only on Rd, never on Ra alone. An
+// e-marked cable with nothing on its far end presents Ra on the VCONN pin,
+// and with this clear the chip settled on it as SRC every 160 ms: AttachWait,
+// BC_LVL check fails, chip reset, toggle again, for as long as the cable was
+// in — I2C traffic and log noise with no partner anywhere. Type-C needs Rd on
+// a pin (or Ra on both, the Audio Accessory we do not support) before a
+// source may leave Unattached, so Ra on one pin should never stop us.
+#define FUSB302_CONTROL2_TOG_RD_ONLY     (1u << 5)
+// CONTROL2.TOG_SAVE_PWR: 40 ms tDIS between toggle cycles.
+#define FUSB302_CONTROL2_TOG_SAVE_PWR    (1u << 6)
+#define FUSB302_CONTROL3_AUTO_RETRY      (1u << 0)
+#define FUSB302_CONTROL3_N_RETRIES_SHIFT 1u
+#define FUSB302_CONTROL3_N_RETRIES_MASK  (0x3u << FUSB302_CONTROL3_N_RETRIES_SHIFT)
+#define FUSB302_CONTROL3_AUTO_SOFTRESET  (1u << 3)
+#define FUSB302_CONTROL3_AUTO_HARDRESET  (1u << 4)
+#define FUSB302_MASK_M_WAKE              (1u << 2)
+#define FUSB302_MASK_M_ALERT             (1u << 3)
+#define FUSB302_MASK_M_CRC_CHK           (1u << 4)
+#define FUSB302_MASK_M_ACTIVITY          (1u << 6)
+#define FUSB302_MASKA_M_SOFTRST          (1u << 1)
+#define FUSB302_MASKA_M_SOFTFAIL         (1u << 5)
+#define FUSB302_MASKA_M_OCP_TEMP         (1u << 7)
+// RESET: SW_RES resets the whole chip, PD_RESET only the PD logic.
+#define FUSB302_RESET_SW_RES             (1u << 0)
+#define FUSB302_RESET_PD_RESET           (1u << 1)
+#define FUSB302_STATUS0_COMP             (1u << 5)
 
 // CONTROL2.MODE values (datasheet §6.x; fusb302_reg.h Fusb302Control2RegBits).
 typedef enum {
@@ -79,8 +123,6 @@ typedef struct {
 
 typedef void (*UcsiPpmPhyEventSink)(void* ctx, const UcsiPpmPhyEvent* event);
 
-// --- Lifecycle -------------------------------------------------------------
-
 // Brings up FUSB302: SW_RESET, POWER=0x0F (all blocks on), all relevant
 // interrupt masks open, global INT_MASK = 0. After init the chip is silent:
 // no TOGGLE running, no PD, only the Rd on both pins that the reset leaves.
@@ -98,8 +140,6 @@ UcsiPpmStatus ucsi_ppm_phy_sw_reset(UcsiPpm* ppm);
 // PD-only reset (RESET.PD_RESET = 1): clears FIFOs, MessageID counters,
 // retry counter. Used by ucsi_ppm_phy_enable_pd at attach.
 UcsiPpmStatus ucsi_ppm_phy_pd_reset(UcsiPpm* ppm);
-
-// --- Type-C primitives -----------------------------------------------------
 
 // Starts FUSB302 auto-toggling in the selected mode. Emits TOGGLE_DONE when
 // the chip detects a partner.
@@ -152,14 +192,12 @@ UcsiPpmStatus ucsi_ppm_phy_read_vbusok(UcsiPpm* ppm, bool* out_vbus_ok);
 // and passing the negotiated revision through here is what broke auto-GoodCRC.
 UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src, bool data_role_dfp);
 
-// --- PD messages -----------------------------------------------------------
+// PD messages
 //
 // UCSI_PPM_PHY_MAX_OBJECTS, UcsiPpmPhySopType and UcsiPpmPhyPdMsg live in
 // ucsi_ppm_i.h: the UcsiPpm struct holds a deferred outgoing message by value,
 // and this header already depends on that struct, so the definitions have to sit
 // below it in the include graph rather than here.
-
-// --- PD path ---------------------------------------------------------------
 
 // Enables PD reception: SWITCHES1.AUTO_CRC = 1, CONTROL3.{AUTO_RETRY,
 // N_RETRIES}. Pass n_retries in 0..3 (datasheet field is "retries beyond
@@ -241,8 +279,6 @@ UcsiPpmStatus ucsi_ppm_phy_stage_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* ac
 // CONTROL0.TX_START: sends what the TX FIFO holds.
 UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm);
 
-// --- Measurements (MDAC + BC_LVL) ------------------------------------------
-
 // One-shot VBUS threshold check. Programs MEASURE with MEAS_VBUS=1 and the
 // MDAC value closest to (and >=) `voltage_mv`, then reads STATUS0.COMP.
 // `*above` is set to true if VBUS is currently above the threshold.
@@ -271,8 +307,6 @@ UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv);
 // Caller must ensure SWITCHES0.MEAS_CC{1,2} is set on the active CC pin
 // before calling.
 UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl);
-
-// --- Interrupt pump --------------------------------------------------------
 
 // Reads INTERRUPT, INTERRUPTA, INTERRUPTB (which clears them in HW) and
 // emits a typed event for each asserted bit via `sink`. Bits whose

@@ -66,7 +66,7 @@
 // (Type-C R2.0 Table 4-25). "Default USB" is 500 mA on USB 2.0 and 900 mA on
 // USB 3.x; we cannot tell them apart here, so take the safe one.
 
-// --- SinkTx collision avoidance (PD R3.2 §7.2, Figures 9.8/9.9) -------------
+// SinkTx collision avoidance (PD R3.2 §7.2, Figures 9.8/9.9)
 //
 // PD 3.0 dropped the "collide and retry" model: on a half-duplex bus with an
 // always-listening Source, the Source instead licences the Sink through its Rp.
@@ -80,8 +80,6 @@
 // and Hard Reset Signaling may be sent at any time (§7.1.3). And one
 // precondition: only inside an Explicit Contract does Rp mean this at all
 // (§5.6 item 1) — before one it is still a Type-C Current advertisement.
-#define UCSI_PPM_TC_BC_LVL_SINK_TX_NG 0b10u
-#define UCSI_PPM_TC_BC_LVL_SINK_TX_OK 0b11u
 static uint16_t tc_rp_advertised_current_ma(uint8_t bc_lvl) {
     switch(bc_lvl) {
     case 0b01u:

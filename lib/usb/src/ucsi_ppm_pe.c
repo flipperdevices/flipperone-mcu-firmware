@@ -10,33 +10,6 @@
 
 #define TAG "UcsiPe"
 
-// --- PD message types (PD R3.0 Table 6.4 / 6.5) ----------------------------
-
-#define PD_MSG_TYPE_GOODCRC          0x01u
-#define PD_MSG_TYPE_PING             0x05u
-#define PD_MSG_TYPE_ACCEPT           0x03u
-#define PD_MSG_TYPE_REJECT           0x04u
-#define PD_MSG_TYPE_PS_RDY           0x06u
-#define PD_MSG_TYPE_WAIT             0x0Cu
-#define PD_MSG_TYPE_SOFT_RESET       0x0Du
-#define PD_MSG_TYPE_NOT_SUPPORTED    0x10u
-#define PD_MSG_TYPE_DR_SWAP          0x09u
-#define PD_MSG_TYPE_PR_SWAP          0x0Au
-#define PD_MSG_TYPE_VCONN_SWAP       0x0Bu
-#define PD_MSG_TYPE_GET_SOURCE_CAP   0x07u
-#define PD_MSG_TYPE_GET_SINK_CAP     0x08u
-#define PD_MSG_TYPE_GET_SOURCE_CAP_EXT 0x11u
-#define PD_MSG_TYPE_GET_STATUS         0x12u
-#define PD_MSG_TYPE_SOURCE_CAPS_DATA 0x01u // also 0x01, but distinguished by NDO>0
-#define PD_MSG_TYPE_REQUEST_DATA     0x02u
-#define PD_MSG_TYPE_SINK_CAPS_DATA   0x04u
-#define PD_MSG_TYPE_VENDOR_DEFINED   0x0Fu
-
-// Extended Message types (PD R3.2 Table 6.47). A namespace of its own — these
-// numbers collide with Control and Data types and mean something else.
-#define PD_EXT_MSG_TYPE_SOURCE_CAPS 0x01u
-#define PD_EXT_MSG_TYPE_STATUS      0x02u
-
 // Extended Message Header (PD R3.2 Table 6.48).
 #define PD_EXT_HDR_CHUNKED_BIT     (1u << 15)
 #define PD_EXT_HDR_DATA_SIZE_MASK  0x01FFu
@@ -45,16 +18,6 @@
 // 2-byte extended header fills exactly 7 data objects — the most the 3-bit
 // Number of Data Objects field can express.
 #define PD_EXT_MAX_CHUNK_LEN 26u
-
-// --- Structured VDM header layout (PD R3.0 Table 6-27) ---------------------
-
-#define VDM_HDR_STRUCTURED_BIT   (1u << 15)
-#define VDM_HDR_CMD_TYPE_SHIFT   6u
-#define VDM_HDR_CMD_TYPE_MASK    (0x3u << VDM_HDR_CMD_TYPE_SHIFT)
-#define VDM_CMD_TYPE_REQ         0x0u
-#define VDM_CMD_TYPE_NAK         0x2u
-
-// --- PD header layout (PD R3.0 §6.2.1.1) -----------------------------------
 
 #define PD_HDR_MSG_TYPE_MASK  0x001Fu
 #define PD_HDR_EXTENDED_BIT   (1u << 15)
@@ -67,8 +30,6 @@
 // Revision values live in ucsi_ppm_i.h (UCSI_PPM_SPEC_REV_*) — PRL owns which
 // one is current, PE only stamps it.
 
-// --- Source Fixed PDO field layout (PD R3.0 Table 6-9) ---------------------
-
 #define PDO_TYPE_SHIFT            30u
 #define PDO_TYPE_MASK             (0x3u << PDO_TYPE_SHIFT)
 #define PDO_TYPE_FIXED            0x0u
@@ -80,15 +41,11 @@
 // Fixed 5V Sink PDO (PD R3.2 Table 6.9): the partner can source too.
 #define PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT (1u << 29)
 
-// --- Request RDO layout (PD R3.0 §6.4.2 Fixed/Variable RDO) ----------------
-
 #define RDO_OBJ_POSITION_SHIFT 28u
 #define RDO_CAP_MISMATCH_BIT   (1u << 26)
 #define RDO_USB_COMMS_BIT      (1u << 25)
 #define RDO_NO_USB_SUSPEND_BIT (1u << 24)
 #define RDO_OP_CURRENT_SHIFT   10u
-
-// --- Timers (PD R3.0 §7.9) -------------------------------------------------
 
 #define UCSI_PPM_PE_SINK_WAIT_CAP_MS   465u // tTypeCSinkWaitCap nominal
 // tSenderResponse, 27..33 ms (PD R3.2 §6.6.2), measured from the GoodCRC the
@@ -209,8 +166,6 @@ static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm);
 static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm);
 static uint8_t pe_partner_query_next(const UcsiPpm* ppm);
 
-// --- helpers ---------------------------------------------------------------
-
 static uint16_t pe_build_header(uint8_t msg_type, uint8_t num_objects, bool power_role_src, bool data_role_dfp, uint8_t spec_rev) {
     uint16_t hdr = (uint16_t)(msg_type & PD_HDR_MSG_TYPE_MASK);
     if(data_role_dfp) hdr |= PD_HDR_DATA_ROLE_BIT;
@@ -301,8 +256,6 @@ static uint32_t pe_timer_remaining_ms(const UcsiPpm* ppm, uint32_t timeout_ms) {
     const uint32_t elapsed = (uint32_t)(now - ppm->pe_timer_start_ms);
     return elapsed >= timeout_ms ? 0u : timeout_ms - elapsed;
 }
-
-// --- state-machine actions -------------------------------------------------
 
 // Connector Status Change bits a finished PR_Swap still owes the OPM, cleared
 // on the way out. Added to the notification that announces the first contract
@@ -563,7 +516,7 @@ static bool pe_send_extended(UcsiPpm* ppm, uint8_t ext_type, const uint8_t* data
     return ucsi_ppm_prl_send_message(ppm, &msg) == UcsiPpmStatusOk;
 }
 
-// --- Source_Capabilities_Extended (PD R3.2 §6.5.2, Table 6.50) -------------
+// Source_Capabilities_Extended (PD R3.2 §6.5.2, Table 6.50)
 //
 // Bytes 0..9 — VID, PID, XID, FW and HW version — come from config.identity:
 // product identity is the platform's, not the protocol layer's. The rest
@@ -659,7 +612,7 @@ static bool pe_send_source_caps_extended(UcsiPpm* ppm) {
     return pe_send_extended(ppm, PD_EXT_MSG_TYPE_SOURCE_CAPS, b, len);
 }
 
-// --- Status (PD R3.2 §6.5.3, Table 6.51) -----------------------------------
+// Status (PD R3.2 §6.5.3, Table 6.51)
 //
 // Byte 0, Internal Temp: 0 = feature unsupported, 1 = below 2 C, 2..255 = the
 // temperature in whole C. The charger and the fuel gauge both measure one, but
@@ -1031,8 +984,6 @@ static void pe_commit_contract(UcsiPpm* ppm) {
     ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE | pe_take_pr_swap_notify_bits(ppm));
 }
 
-// --- message dispatcher ----------------------------------------------------
-
 // PD R3.0 §6.3.17: a PD 3.0 device answers every message it does not
 // implement with Not_Supported. Silence is a protocol violation, not a
 // polite no-op — the partner's SenderResponseTimer expires, it escalates to
@@ -1325,7 +1276,7 @@ static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
     pe_report_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
 }
 
-// --- PR_Swap source→sink (PD R3.0 §8.3.3.7.2) --------------------------------
+// PR_Swap source→sink (PD R3.0 §8.3.3.7.2)
 //
 // Initiator (partner Accepted our PR_Swap) and responder (we Accepted the
 // partner's) meet in PE_PRS_SRC_SNK_Transition_to_off and share the rest:
@@ -1721,8 +1672,6 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         pe_reply_not_supported(ppm, type, false);
     }
 }
-
-// --- public API ------------------------------------------------------------
 
 UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     pe_set_state(ppm, (int)UcsiPpmPeStateIdle);

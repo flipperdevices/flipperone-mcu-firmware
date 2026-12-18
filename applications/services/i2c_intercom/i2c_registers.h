@@ -1,3 +1,6 @@
+/** @file
+ * Register map of the I2C intercom slave: registers, regions and the callbacks that serve them.
+ */
 #pragma once
 
 #include <stdbool.h>

@@ -7,8 +7,6 @@
 
 #define TAG "UcsiCmd"
 
-// --- Spec-derived constants ------------------------------------------------
-
 // MESSAGE_IN response sizes per command (docs/ucsi-commands.md §7).
 #define DATA_LEN_GET_CAPABILITY           16u
 #define DATA_LEN_GET_CONNECTOR_CAPABILITY 4u
@@ -74,8 +72,7 @@
 #define WIDTH_CONNECTOR_NUMBER 7u
 
 // CONNECTOR_RESET parameters (docs/ucsi-commands.md §7).
-#define BIT_CONNECTOR_RESET_TYPE  23u
-#define CONNECTOR_RESET_TYPE_DATA 1u
+#define BIT_CONNECTOR_RESET_TYPE 23u
 
 #define BIT_ROLE   23u // shared by SET_UOR / SET_PDR
 #define WIDTH_ROLE 3u
@@ -114,8 +111,6 @@
 #define BIT_SET_PDOS_END_OF_MESSAGE        38u
 #define SET_POWER_LEVEL_OP_CURRENT_STEP_MA 50u
 
-// --- byte / field helpers --------------------------------------------------
-
 // Writes a little-endian uint16_t into dst[0..1].
 static void write_le16(uint8_t* dst, uint16_t v) {
     dst[0] = (uint8_t)(v & 0xFFu);
@@ -149,8 +144,6 @@ static uint32_t control_get_field(const UcsiPpm* ppm, uint8_t bit_offset, uint8_
     return v;
 }
 
-// --- CCI helpers -----------------------------------------------------------
-
 static void cci_store(UcsiPpm* ppm, uint32_t cci) {
     write_le32(&ppm->regfile[UCSI_PPM_OFFSET_CCI], cci);
 }
@@ -163,7 +156,7 @@ static uint32_t cci_with_data_length(uint32_t flags, uint8_t data_length) {
     return flags | ((uint32_t)data_length << UCSI_PPM_CCI_DATA_LENGTH_SHIFT);
 }
 
-// --- bmAttributes / bmOptionalFeatures packing -----------------------------
+// bmAttributes / bmOptionalFeatures packing
 // UCSI 3.0 Table 6-14, Table 6-88.
 
 #define BMATTR_DISABLED_STATE   (1u << 0)
@@ -221,7 +214,7 @@ static uint32_t pack_bm_optional_features(const UcsiPpmConfig* c) {
     return v;
 }
 
-// --- handlers --------------------------------------------------------------
+// handlers
 // Each handler reads CONTROL bytes from regfile, writes any payload to
 // MESSAGE_IN, and returns the CCI bits the dispatcher should write back.
 
@@ -378,7 +371,7 @@ static uint32_t handle_connector_reset(UcsiPpm* ppm) {
     // Data Reset exits Alternate Modes and resets the USB data path with VBUS
     // kept up; mandatory for USB4 ports only, and we are not one. The spec's
     // answer for that case is the Not Supported indicator, connector untouched.
-    if(control_get_field(ppm, BIT_CONNECTOR_RESET_TYPE, 1u) == CONNECTOR_RESET_TYPE_DATA) {
+    if(control_get_field(ppm, BIT_CONNECTOR_RESET_TYPE, 1u) == UCSI_PPM_CONNECTOR_RESET_DATA) {
         return handle_not_supported(ppm);
     }
 
@@ -958,8 +951,6 @@ static uint32_t handle_get_error_status(UcsiPpm* ppm) {
     ppm->error_info = 0u;
     return cci_with_data_length(UCSI_PPM_CCI_COMMAND_COMPLETED, DATA_LEN_GET_ERROR_STATUS);
 }
-
-// --- entry points ----------------------------------------------------------
 
 void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm) {
     ppm->cmd_state = UcsiPpmCmdStateIdle;

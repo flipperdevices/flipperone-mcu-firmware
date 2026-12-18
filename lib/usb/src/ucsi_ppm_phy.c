@@ -21,17 +21,6 @@
 #define CONTROL2_MODE_SNK 0x2u
 #define CONTROL2_MODE_SRC 0x3u
 
-// CONTROL2.TOG_SAVE_PWR: 40 ms tDIS between toggle cycles (datasheet).
-#define CONTROL2_TOG_SAVE_PWR 0x1u
-// CONTROL2.TOG_RD_ONLY: the toggle stops only on Rd, never on Ra alone. An
-// e-marked cable with nothing on its far end presents Ra on the VCONN pin,
-// and with this clear the chip settled on it as SRC every 160 ms: AttachWait,
-// BC_LVL check fails, chip reset, toggle again, for as long as the cable was
-// in — I2C traffic and log noise with no partner anywhere. Type-C needs Rd on
-// a pin (or Ra on both, the Audio Accessory we do not support) before a
-// source may leave Unattached, so Ra on one pin should never stop us.
-#define CONTROL2_TOG_RD_ONLY (1u << 5)
-
 // SWITCHES1.SPEC_REV — the revision the chip stamps into the GoodCRC headers it
 // builds itself. The field's encoding stops at R2.0: 00 = R1.0 (deprecated),
 // 01 = R2.0, and 10/11 are marked Do Not Use.
@@ -49,8 +38,6 @@
 // where the negotiated value belongs.
 #define SWITCHES1_SPEC_REV_R2_0 0x1u
 
-// --- I²C helpers -----------------------------------------------------------
-
 static UcsiPpmStatus phy_read_reg(UcsiPpm* ppm, uint8_t reg, uint8_t* out_value) {
     const uint8_t addr = ppm->config.fusb302_i2c_addr;
     if(ppm->config.i2c_write_read) {
@@ -61,14 +48,8 @@ static UcsiPpmStatus phy_read_reg(UcsiPpm* ppm, uint8_t reg, uint8_t* out_value)
     return ppm->config.i2c_read(ppm->config.hal_ctx, addr, out_value, 1);
 }
 
-// CONTROL0 bits that clear themselves once the chip has acted on them.
-#define CONTROL0_TX_START    (1u << 0)
-#define CONTROL0_TX_FLUSH    (1u << 6)
 // CONTROL0 after a reset: HOST_CUR=01b, INT_MASK=1 (datasheet reset value 0x24).
 #define CONTROL0_RESET_VALUE 0x24u
-// RESET register: SW_RES resets the whole chip, PD_RESET only the PD logic.
-#define RESET_SW_RES         (1u << 0)
-#define RESET_PD_RESET       (1u << 1)
 
 static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
     const uint8_t buf[2] = {reg, value};
@@ -82,9 +63,9 @@ static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
     // PD_RESET the same would rewrite INT_MASK with the next flush and leave
     // INT_N silent.
     if(reg == Fusb302RegControl0) {
-        ppm->phy_control0 = (uint8_t)(value & ~(CONTROL0_TX_START | CONTROL0_TX_FLUSH));
+        ppm->phy_control0 = (uint8_t)(value & ~(FUSB302_CONTROL0_TX_START | FUSB302_CONTROL0_TX_FLUSH));
     } else if(reg == Fusb302RegReset) {
-        if(value & RESET_SW_RES) {
+        if(value & FUSB302_RESET_SW_RES) {
             ppm->phy_control0 = CONTROL0_RESET_VALUE;
         }
         ppm->phy_tx_staged = false;
@@ -116,8 +97,6 @@ static UcsiPpmStatus phy_rmw_reg(UcsiPpm* ppm, uint8_t reg, uint8_t mask, uint8_
     return phy_write_reg(ppm, reg, next);
 }
 
-// --- masks -----------------------------------------------------------------
-
 // Default mask set per docs/protocol.md §2.
 // "Mask=0" means "interrupt fires", "Mask=1" means "masked off".
 //
@@ -129,17 +108,15 @@ static UcsiPpmStatus phy_rmw_reg(UcsiPpm* ppm, uint8_t reg, uint8_t mask, uint8_
 // PRL_HW_GOODCRC_SKIPPED_MSG_TYPE), and the software GoodCRC for it has 1.1 ms
 // (tReceive). With only the GoodCRC interrupt that frame was found by chance,
 // off the BC_LVL noise a frame makes, after the partner's third retry.
-#define DEFAULT_MASK_VAL ((1u << 2 /* WAKE */) | (1u << 3 /* ALERT */) | (1u << 6 /* ACTIVITY */))
+#define DEFAULT_MASK_VAL (FUSB302_MASK_M_WAKE | FUSB302_MASK_M_ALERT | FUSB302_MASK_M_ACTIVITY)
 
 // INTERRUPTA: open HARDRST, TXSENT, HARDSENT, RETRYFAIL, TOGDONE.
 // Mask SOFTRST (we detect via RX FIFO), SOFTFAIL (we don't use AUTO_SOFTRESET),
 // OCP_TEMP (we don't source VCONN).
-#define DEFAULT_MASKA_VAL ((1u << 1 /* SOFTRST */) | (1u << 5 /* SOFTFAIL */) | (1u << 7 /* OCP_TEMP */))
+#define DEFAULT_MASKA_VAL (FUSB302_MASKA_M_SOFTRST | FUSB302_MASKA_M_SOFTFAIL | FUSB302_MASKA_M_OCP_TEMP)
 
 // INTERRUPTB: open GCRCSENT only.
 #define DEFAULT_MASKB_VAL 0x00u
-
-// --- helpers for typed setters ---------------------------------------------
 
 static uint8_t mode_to_field(UcsiPpmPhyToggleMode mode) {
     switch(mode) {
@@ -176,21 +153,15 @@ static uint8_t rp_current_to_field(UcsiPpmRpCurrent c) {
 #define MDAC_VBUS_DIVISOR 10u
 #define MDAC_VBUS_STEP_MV (MDAC_LSB_MV * MDAC_VBUS_DIVISOR)
 #define MDAC_FIELD_MASK   0x3Fu
-#define MEASURE_MEAS_VBUS (1u << 6)
-
-// STATUS0.COMP is bit 5 (datasheet Fusb302Status0RegBits).
-#define STATUS0_COMP (1u << 5)
-
-// --- lifecycle -------------------------------------------------------------
 
 UcsiPpmStatus ucsi_ppm_phy_sw_reset(UcsiPpm* ppm) {
     // RESET.SW_RESET self-clears in hardware.
-    return phy_write_reg(ppm, Fusb302RegReset, RESET_SW_RES);
+    return phy_write_reg(ppm, Fusb302RegReset, FUSB302_RESET_SW_RES);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_pd_reset(UcsiPpm* ppm) {
     // RESET.PD_RESET self-clears.
-    return phy_write_reg(ppm, Fusb302RegReset, RESET_PD_RESET);
+    return phy_write_reg(ppm, Fusb302RegReset, FUSB302_RESET_PD_RESET);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm) {
@@ -218,7 +189,7 @@ UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm) {
     // Global INT_MASK = 0 (interrupts enabled to INT pin). CONTROL0 reset
     // value is 0x24 (HOST_CUR=01b, INT_MASK=1), so after SW_RESET the pin is
     // masked until this clears it. tx_flush/auto_pre stay 0.
-    s = phy_rmw_reg(ppm, Fusb302RegControl0, 1u << 5 /* INT_MASK */, 0u);
+    s = phy_rmw_reg(ppm, Fusb302RegControl0, FUSB302_CONTROL0_INT_MASK, 0u);
     if(s != UcsiPpmStatusOk) return s;
 
     return UcsiPpmStatusOk;
@@ -233,8 +204,6 @@ UcsiPpmStatus ucsi_ppm_phy_deinit(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
-// --- Type-C primitives -----------------------------------------------------
-
 UcsiPpmStatus ucsi_ppm_phy_start_toggle(UcsiPpm* ppm, UcsiPpmPhyToggleMode mode) {
     // A new toggle: whatever result the old one left is of no interest.
     ppm->phy_toggle_result_pending = false;
@@ -248,13 +217,14 @@ UcsiPpmStatus ucsi_ppm_phy_start_toggle(UcsiPpm* ppm, UcsiPpmPhyToggleMode mode)
     // subsequent attach.
     UcsiPpmStatus s = phy_write_reg(ppm, Fusb302RegControl2, 0u);
     if(s != UcsiPpmStatusOk) return s;
-    const uint8_t val = (uint8_t)(1u /* TOGGLE */ | ((mode_to_field(mode) & 0x3u) << 1) | CONTROL2_TOG_RD_ONLY | (CONTROL2_TOG_SAVE_PWR << 6));
+    const uint8_t val = (uint8_t)(FUSB302_CONTROL2_TOGGLE | ((mode_to_field(mode) & 0x3u) << FUSB302_CONTROL2_MODE_SHIFT) | FUSB302_CONTROL2_TOG_RD_ONLY |
+                                  FUSB302_CONTROL2_TOG_SAVE_PWR);
     return phy_write_reg(ppm, Fusb302RegControl2, val);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_stop_toggle(UcsiPpm* ppm) {
     // CONTROL2.TOGGLE = 0; preserve other bits (use RMW).
-    return phy_rmw_reg(ppm, Fusb302RegControl2, 1u /* TOGGLE */, 0u);
+    return phy_rmw_reg(ppm, Fusb302RegControl2, FUSB302_CONTROL2_TOGGLE, 0u);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_read_toggle_result(UcsiPpm* ppm, UcsiPpmPhyTogss* out) {
@@ -273,9 +243,13 @@ UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
     uint8_t sw0;
     UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegSwitches0, &sw0);
     if(s != UcsiPpmStatusOk) return s;
-    sw0 = (uint8_t)(sw0 & ~((1u << 2 /* MEAS_CC1 */) | (1u << 3 /* MEAS_CC2 */)));
-    if(cc == UcsiPpmPhyCc1) sw0 |= (1u << 2);
-    if(cc == UcsiPpmPhyCc2) sw0 |= (1u << 3);
+    sw0 = (uint8_t)(sw0 & ~(FUSB302_SWITCHES0_MEAS_CC1 | FUSB302_SWITCHES0_MEAS_CC2));
+    if(cc == UcsiPpmPhyCc1) {
+        sw0 |= FUSB302_SWITCHES0_MEAS_CC1;
+    }
+    if(cc == UcsiPpmPhyCc2) {
+        sw0 |= FUSB302_SWITCHES0_MEAS_CC2;
+    }
     s = phy_write_reg(ppm, Fusb302RegSwitches0, sw0);
     if(s != UcsiPpmStatusOk) return s;
 
@@ -283,9 +257,13 @@ UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
     uint8_t sw1;
     s = phy_read_reg(ppm, Fusb302RegSwitches1, &sw1);
     if(s != UcsiPpmStatusOk) return s;
-    sw1 = (uint8_t)(sw1 & ~((1u << 0 /* TX_CC1 */) | (1u << 1 /* TX_CC2 */)));
-    if(cc == UcsiPpmPhyCc1) sw1 |= (1u << 0);
-    if(cc == UcsiPpmPhyCc2) sw1 |= (1u << 1);
+    sw1 = (uint8_t)(sw1 & ~(FUSB302_SWITCHES1_TX_CC1 | FUSB302_SWITCHES1_TX_CC2));
+    if(cc == UcsiPpmPhyCc1) {
+        sw1 |= FUSB302_SWITCHES1_TX_CC1;
+    }
+    if(cc == UcsiPpmPhyCc2) {
+        sw1 |= FUSB302_SWITCHES1_TX_CC2;
+    }
     return phy_write_reg(ppm, Fusb302RegSwitches1, sw1);
 }
 
@@ -294,9 +272,8 @@ UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
 static uint8_t rp_current_to_mdac(UcsiPpmRpCurrent c);
 
 UcsiPpmStatus ucsi_ppm_phy_set_rp_current(UcsiPpm* ppm, UcsiPpmRpCurrent current) {
-    // CONTROL0.HOST_CUR bits 3:2.
-    const uint8_t v = (uint8_t)((rp_current_to_field(current) & 0x3u) << 2);
-    UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl0, 0xCu /* HOST_CUR mask */, v);
+    const uint8_t v = (uint8_t)((rp_current_to_field(current) & 0x3u) << FUSB302_CONTROL0_HOST_CUR_SHIFT);
+    UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl0, FUSB302_CONTROL0_HOST_CUR_MASK, v);
     if(s != UcsiPpmStatusOk) return s;
 
     // Rp and the detach comparator are one setting, not two: the CC voltage a
@@ -377,8 +354,6 @@ UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src
     return phy_rmw_reg(ppm, Fusb302RegSwitches1, mask, value);
 }
 
-// --- PD path ---------------------------------------------------------------
-
 UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     // The receiver is off while the toggle runs, and it stays off until the
     // last write below. Everything that empties a FIFO happens before that: a
@@ -404,16 +379,17 @@ UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     s = phy_rmw_reg(
         ppm,
         Fusb302RegSwitches1,
-        (uint8_t)((1u << 2 /* AUTO_CRC */) | (3u << 5 /* SPEC_REV */)),
-        (uint8_t)((1u << 2) | (SWITCHES1_SPEC_REV_R2_0 << 5)));
+        (uint8_t)(FUSB302_SWITCHES1_AUTO_CRC | FUSB302_SWITCHES1_SPEC_REV_MASK),
+        (uint8_t)(FUSB302_SWITCHES1_AUTO_CRC | (SWITCHES1_SPEC_REV_R2_0 << FUSB302_SWITCHES1_SPEC_REV_SHIFT)));
     if(s != UcsiPpmStatusOk) return s;
 
     // CONTROL3: AUTO_RETRY=1, N_RETRIES, AUTO_SOFTRESET=0, AUTO_HARDRESET=0.
     // We keep the higher-level reset logic in PE rather than letting the
     // chip auto-fire it (docs/protocol.md §2).
     if(n_retries > 3u) n_retries = 3u;
-    const uint8_t mask = (uint8_t)((1u << 0 /* AUTO_RETRY */) | (3u << 1 /* N_RETRIES */) | (1u << 3 /* AUTO_SOFTRESET */) | (1u << 4 /* AUTO_HARDRESET */));
-    const uint8_t val = (uint8_t)((1u << 0) | ((uint32_t)n_retries << 1));
+    const uint8_t mask =
+        (uint8_t)(FUSB302_CONTROL3_AUTO_RETRY | FUSB302_CONTROL3_N_RETRIES_MASK | FUSB302_CONTROL3_AUTO_SOFTRESET | FUSB302_CONTROL3_AUTO_HARDRESET);
+    const uint8_t val = (uint8_t)(FUSB302_CONTROL3_AUTO_RETRY | ((uint32_t)n_retries << FUSB302_CONTROL3_N_RETRIES_SHIFT));
     s = phy_rmw_reg(ppm, Fusb302RegControl3, mask, val);
     if(s != UcsiPpmStatusOk) {
         return s;
@@ -422,12 +398,12 @@ UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     // Stop the toggle FSM last — once TOGSS has settled the chip needs
     // TOGGLE=0 to arm PD receive, and from here every frame it takes is
     // acknowledged and read whole. Preserve other CONTROL2 bits.
-    return phy_rmw_reg(ppm, Fusb302RegControl2, 1u /* TOGGLE */, 0u);
+    return phy_rmw_reg(ppm, Fusb302RegControl2, FUSB302_CONTROL2_TOGGLE, 0u);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_set_retries(UcsiPpm* ppm, uint8_t n_retries) {
     if(n_retries > 3u) n_retries = 3u;
-    return phy_rmw_reg(ppm, Fusb302RegControl3, (uint8_t)(3u << 1 /* N_RETRIES */), (uint8_t)((uint32_t)n_retries << 1));
+    return phy_rmw_reg(ppm, Fusb302RegControl3, FUSB302_CONTROL3_N_RETRIES_MASK, (uint8_t)((uint32_t)n_retries << FUSB302_CONTROL3_N_RETRIES_SHIFT));
 }
 
 void ucsi_ppm_phy_log_config(UcsiPpm* ppm, const char* when) {
@@ -456,7 +432,7 @@ void ucsi_ppm_phy_log_config(UcsiPpm* ppm, const char* when) {
 }
 
 UcsiPpmStatus ucsi_ppm_phy_disable_pd(UcsiPpm* ppm) {
-    return phy_rmw_reg(ppm, Fusb302RegSwitches1, 1u << 2 /* AUTO_CRC */, 0u);
+    return phy_rmw_reg(ppm, Fusb302RegSwitches1, FUSB302_SWITCHES1_AUTO_CRC, 0u);
 }
 
 UcsiPpmStatus ucsi_ppm_phy_send_hard_reset(UcsiPpm* ppm) {
@@ -469,12 +445,12 @@ UcsiPpmStatus ucsi_ppm_phy_flush_tx(UcsiPpm* ppm) {
     // than read back first: one transaction. No blocking wait — caller
     // observes via STATUS1.TX_EMPTY if needed. docs/protocol.md §5.
     ppm->phy_tx_staged = false;
-    return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | CONTROL0_TX_FLUSH));
+    return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | FUSB302_CONTROL0_TX_FLUSH));
 }
 
 UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm) {
     ppm->phy_tx_staged = false;
-    return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | CONTROL0_TX_START));
+    return phy_write_reg(ppm, Fusb302RegControl0, (uint8_t)(ppm->phy_control0 | FUSB302_CONTROL0_TX_START));
 }
 
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
@@ -483,8 +459,6 @@ UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
     if(s == UcsiPpmStatusOk) ppm->phy_rx_nonempty_hint = false;
     return s;
 }
-
-// --- PD message TX ---------------------------------------------------------
 
 // PACKSYM token marker is the top 3 bits (0b100, i.e. 0x80); low 5 bits
 // carry the count of payload bytes that follow.
@@ -627,8 +601,6 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
     return ppm->config.i2c_write(ppm->config.hal_ctx, ppm->config.fusb302_i2c_addr, buf, len);
 }
 
-// --- PD message RX ---------------------------------------------------------
-
 // RX CRC32 follows the payload in the FIFO; we read and discard the bytes
 // (hardware has already validated the CRC).
 #define RX_CRC_BYTES 4u
@@ -710,8 +682,6 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
     return UcsiPpmStatusOk;
 }
 
-// --- Measurements (MDAC + BC_LVL) ------------------------------------------
-
 // Smallest code whose threshold is >= voltage_mv, i.e. ceil(v / step) - 1
 // (conservative for "above X mV" detection — see header doc).
 static uint8_t mv_to_mdac(uint32_t voltage_mv, uint32_t step_mv) {
@@ -760,7 +730,7 @@ static uint8_t rp_current_to_mdac(UcsiPpmRpCurrent c) {
 UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
     if(!above) return UcsiPpmStatusInvalidArg;
     const uint8_t mdac = vbus_mv_to_mdac(voltage_mv);
-    const uint8_t measure = (uint8_t)(MEASURE_MEAS_VBUS | (mdac & MDAC_FIELD_MASK));
+    const uint8_t measure = (uint8_t)(FUSB302_MEASURE_MEAS_VBUS | (mdac & MDAC_FIELD_MASK));
     UcsiPpmStatus s = phy_write_reg(ppm, Fusb302RegMeasure, measure);
     if(s != UcsiPpmStatusOk) return s;
     // The two I²C round-trips (write MEASURE then read STATUS0) far exceed
@@ -768,13 +738,13 @@ UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage
     uint8_t status0;
     s = phy_read_reg(ppm, Fusb302RegStatus0, &status0);
     if(s != UcsiPpmStatusOk) return s;
-    *above = (status0 & STATUS0_COMP) != 0u;
+    *above = (status0 & FUSB302_STATUS0_COMP) != 0u;
     return UcsiPpmStatusOk;
 }
 
 UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv) {
     const uint8_t mdac = vbus_mv_to_mdac(voltage_mv);
-    const uint8_t measure = (uint8_t)(MEASURE_MEAS_VBUS | (mdac & MDAC_FIELD_MASK));
+    const uint8_t measure = (uint8_t)(FUSB302_MEASURE_MEAS_VBUS | (mdac & MDAC_FIELD_MASK));
     return phy_write_reg(ppm, Fusb302RegMeasure, measure);
 }
 
@@ -786,8 +756,6 @@ UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl) {
     *out_bc_lvl = (uint8_t)(status0 & 0x03u); // bits 0:1
     return UcsiPpmStatusOk;
 }
-
-// --- Interrupt pump --------------------------------------------------------
 
 static void emit(UcsiPpmPhyEventSink sink, void* ctx, UcsiPpmPhyEventKind kind) {
     UcsiPpmPhyEvent ev = {.kind = kind};

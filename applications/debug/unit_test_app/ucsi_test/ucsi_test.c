@@ -1,7 +1,4 @@
-/**
- * @file ucsi_test.c
- * @brief Runs the UCSI PPM core suite (lib/usb/src/ucsi_ppm_test.c) under minunit.
- */
+// Runs the UCSI PPM core suite (lib/usb/src/ucsi_ppm_test.c) under minunit.
 
 #include "../unit_tests.h"
 #include <ucsi_ppm_test.h>

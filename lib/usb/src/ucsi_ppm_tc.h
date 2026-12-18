@@ -77,6 +77,11 @@ void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm);
 // reports it as the Power Operation Mode (docs/ucsi-commands.md §7).
 UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm);
 
+// STATUS0.BC_LVL as a sink reads the source's Rp: 1.5 A is SinkTxNG, 3 A is
+// SinkTxOk (PD R3.2 Table 5.1).
+#define UCSI_PPM_TC_BC_LVL_SINK_TX_NG 0b10u
+#define UCSI_PPM_TC_BC_LVL_SINK_TX_OK 0b11u
+
 // True when we may open an Atomic Message Sequence of our own. PD 3.0
 // collision avoidance (R3.2 §7.2): a Sink reads the Source's Rp off BC_LVL and
 // Shall Not start an AMS while it reads SinkTxNG. Always true for a Source (it

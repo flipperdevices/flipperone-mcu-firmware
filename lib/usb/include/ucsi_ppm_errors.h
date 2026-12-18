@@ -1,3 +1,6 @@
+/** @file
+ * Status codes of the UCSI PPM core.
+ */
 #pragma once
 
 #ifdef __cplusplus

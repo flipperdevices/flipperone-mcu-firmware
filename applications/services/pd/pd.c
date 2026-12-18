@@ -91,7 +91,7 @@ typedef struct {
 #define PD_INPUT_LIMIT_CURRENT (1u << 0)
 #define PD_INPUT_LIMIT_VOLTAGE (1u << 1)
 
-// --- UsbPd callbacks (UsbPd worker thread) ---------------------------------
+// UsbPd callbacks (UsbPd worker thread)
 //
 // Logged through usb_pd_log: on the worker thread a line waits for the end
 // of the tick instead of holding the PD engine on the UART.
@@ -308,8 +308,6 @@ static void pd_ucsi_alert(void* context) {
     }
 }
 
-// --- observability ---------------------------------------------------------
-
 static const char* pd_connector_state_str(UcsiPpmConnectorState state) {
     switch(state) {
     case UcsiPpmStateUnattached:
@@ -384,8 +382,6 @@ static void pd_usb_pd_event(const void* message, void* context) {
         break;
     }
 }
-
-// --- service thread --------------------------------------------------------
 
 static bool pd_handle_reset_config(Pd* instance) {
     if(!instance->usb_pd) return false;
@@ -470,8 +466,6 @@ static void pd_send_message(Pd* instance, const PdMessage* message) {
         api_lock_wait_unlock_and_free(message->lock);
     }
 }
-
-// --- policy ----------------------------------------------------------------
 
 // Everything the PD stack cannot know about the product: what we are willing
 // to source, what we are willing to sink, and how the connector behaves.
@@ -596,8 +590,6 @@ int32_t pd_srv(void* p) {
 
     return 0;
 }
-
-// --- public API ------------------------------------------------------------
 
 bool pd_is_device_initialized(Pd* instance, PdDevice* device) {
     furi_check(instance);

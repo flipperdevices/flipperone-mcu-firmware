@@ -6,8 +6,6 @@
 extern "C" {
 #endif
 
-// --- PD messages -----------------------------------------------------------
-
 // Maximum number of Data Objects in a PD message (spec: 7).
 #define UCSI_PPM_PHY_MAX_OBJECTS 7
 
@@ -37,9 +35,49 @@ typedef struct {
     bool ams_first;
 } UcsiPpmPhyPdMsg;
 
+// Message Type field of the PD Message Header (PD R3.2 Tables 6.4 and 6.5).
+// Control and Data types share numbers; the Number of Data Objects tells
+// them apart.
+#define PD_MSG_TYPE_GOODCRC            0x01u
+#define PD_MSG_TYPE_ACCEPT             0x03u
+#define PD_MSG_TYPE_REJECT             0x04u
+#define PD_MSG_TYPE_PING               0x05u
+#define PD_MSG_TYPE_PS_RDY             0x06u
+#define PD_MSG_TYPE_GET_SOURCE_CAP     0x07u
+#define PD_MSG_TYPE_GET_SINK_CAP       0x08u
+#define PD_MSG_TYPE_DR_SWAP            0x09u
+#define PD_MSG_TYPE_PR_SWAP            0x0Au
+#define PD_MSG_TYPE_VCONN_SWAP         0x0Bu
+#define PD_MSG_TYPE_WAIT               0x0Cu
+#define PD_MSG_TYPE_SOFT_RESET         0x0Du
+#define PD_MSG_TYPE_NOT_SUPPORTED      0x10u
+#define PD_MSG_TYPE_GET_SOURCE_CAP_EXT 0x11u
+#define PD_MSG_TYPE_GET_STATUS         0x12u
+#define PD_MSG_TYPE_GET_SINK_CAP_EXT   0x16u
+#define PD_MSG_TYPE_GET_REVISION       0x18u
+#define PD_MSG_TYPE_SOURCE_CAPS_DATA   0x01u
+#define PD_MSG_TYPE_REQUEST_DATA       0x02u
+#define PD_MSG_TYPE_SINK_CAPS_DATA     0x04u
+#define PD_MSG_TYPE_VENDOR_DEFINED     0x0Fu
+
+// Extended Message types (PD R3.2 Table 6.47), a namespace of their own.
+#define PD_EXT_MSG_TYPE_SOURCE_CAPS       0x01u
+#define PD_EXT_MSG_TYPE_STATUS            0x02u
+#define PD_EXT_MSG_TYPE_FW_UPDATE_REQUEST 0x0Au
+
+// Structured VDM Header (PD R3.2 Table 6.33).
+#define VDM_HDR_STRUCTURED_BIT (1u << 15)
+#define VDM_HDR_CMD_TYPE_SHIFT 6u
+#define VDM_HDR_CMD_TYPE_MASK  (0x3u << VDM_HDR_CMD_TYPE_SHIFT)
+#define VDM_CMD_TYPE_REQ       0x0u
+#define VDM_CMD_TYPE_ACK       0x1u
+#define VDM_CMD_TYPE_NAK       0x2u
+#define VDM_CMD_TYPE_BUSY      0x3u
+
 // PD Message Header Specification Revision, bits 7:6 (PD R3.0 §6.2.1.1.5).
 // 00b is R1.0 (deprecated) and 11b is reserved; neither is ever sent, and an
 // incoming 00b is read as R2.0 per docs/protocol.md §7.
+#define UCSI_PPM_SPEC_REV_1_0 0x0u
 #define UCSI_PPM_SPEC_REV_2_0 0x1u
 #define UCSI_PPM_SPEC_REV_3_0 0x2u
 
@@ -71,6 +109,8 @@ typedef struct {
 #define UCSI_PPM_OPCODE_PPM_RESET                0x01u
 #define UCSI_PPM_OPCODE_CANCEL                   0x02u
 #define UCSI_PPM_OPCODE_CONNECTOR_RESET          0x03u
+// CONNECTOR_RESET Reset Type: 0 is Hard Reset, 1 Data Reset.
+#define UCSI_PPM_CONNECTOR_RESET_DATA            1u
 #define UCSI_PPM_OPCODE_ACK_CC_CI                0x04u
 #define UCSI_PPM_OPCODE_SET_NOTIFICATION_ENABLE  0x05u
 #define UCSI_PPM_OPCODE_GET_CAPABILITY           0x06u

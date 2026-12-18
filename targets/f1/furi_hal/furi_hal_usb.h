@@ -1,3 +1,6 @@
+/** @file
+ * USB identity of the device.
+ */
 #pragma once
 
 #ifdef __cplusplus

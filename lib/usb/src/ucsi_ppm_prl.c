@@ -15,9 +15,6 @@
 #define MSG_HDR_EXTENDED_MASK  ((uint16_t)(1u << 15))
 #define MSG_HDR_NUM_OBJ_SHIFT  12u
 #define MSG_HDR_NUM_OBJ_MASK   ((uint16_t)(0x07u << MSG_HDR_NUM_OBJ_SHIFT))
-#define PD_MSG_TYPE_GOODCRC    0x01u
-#define PD_MSG_TYPE_SOFT_RESET 0x0Du
-#define PD_MSG_TYPE_REQUEST    0x02u // with data objects
 
 // MessageIDCounter wraps after 0..7 (PD R3.0 §6.8.1 nMessageIDCount = 7).
 #define PRL_MSG_ID_WRAP 8u
@@ -701,7 +698,7 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         // PE ends up seeing. As a source the detection runs on the Request
         // (PD R3.2 §6.1.3.1): anything else in its place, a Get_Sink_Cap
         // say, is a protocol error answered at our highest.
-        if(msg.sop_type == UcsiPpmPhySopTypeSop && (!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST && num_obj != 0u))) {
+        if(msg.sop_type == UcsiPpmPhySopTypeSop && (!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST_DATA && num_obj != 0u))) {
             prl_observe_spec_rev(ppm, msg.header);
         }
 

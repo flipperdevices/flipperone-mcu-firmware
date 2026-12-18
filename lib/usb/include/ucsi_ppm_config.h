@@ -1,3 +1,6 @@
+/** @file
+ * Configuration of the UCSI PPM core: PDO lists and their helpers, product identity, policy hooks and capability claims.
+ */
 #pragma once
 
 #include <stdint.h>
@@ -35,26 +38,26 @@ UcsiPpmPdo ucsi_ppm_pdo_fixed_sink(
     bool usb_comms,
     bool dual_role_data);
 
-// Fields of a Fixed Supply PDO, either direction. The voltage and current
-// are meaningful only when ucsi_ppm_pdo_is_fixed says so.
+/** Whether a PDO, of either direction, is a Fixed Supply one. The voltage
+ * and current accessors below are meaningful only when this says so. */
 bool ucsi_ppm_pdo_is_fixed(UcsiPpmPdo pdo);
 uint16_t ucsi_ppm_pdo_fixed_voltage_mv(UcsiPpmPdo pdo);
 uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo);
 
-// The product's say on a PDO list the OPM wants to install with SET_PDOS
-// (docs/ucsi-commands.md §7), source_caps when `source`, sink_caps otherwise. The
-// core has checked the shape already: 1..7 Fixed PDOs, the first at 5 V.
-// Return false to refuse: the command fails with PPM Policy Conflict and
-// nothing changes. Optional; NULL takes any well-formed list, which lets a
-// host advertise what the hardware cannot deliver.
+/** The product's say on a PDO list the OPM wants to install with SET_PDOS
+ * (docs/ucsi-commands.md §7), source_caps when `source`, sink_caps otherwise.
+ * The core has checked the shape already: 1..7 Fixed PDOs, the first at 5 V.
+ * Return false to refuse: the command fails with PPM Policy Conflict and
+ * nothing changes. Optional; NULL takes any well-formed list, which lets a
+ * host advertise what the hardware cannot deliver. */
 typedef bool (*UcsiPpmPdosAcceptFn)(void* ctx, bool source, const UcsiPpmPdoList* pdos);
 
-// Switches the sink path, our draw from the partner's VBUS, on or off: UCSI
-// SET_SINK_PATH (docs/ucsi-commands.md §7). Called only while attached as a sink,
-// and off only when has_alt_power says we survive it. Return false if the
-// hardware cannot do it; the command then fails with Set Sink Path
-// Rejected. Optional; NULL makes the command Not Supported. The core
-// switches it back on at detach.
+/** Switches the sink path, our draw from the partner's VBUS, on or off: UCSI
+ * SET_SINK_PATH (docs/ucsi-commands.md §7). Called only while attached as a
+ * sink, and off only when has_alt_power says we survive it. Return false if
+ * the hardware cannot do it; the command then fails with Set Sink Path
+ * Rejected. Optional; NULL makes the command Not Supported. The core
+ * switches it back on at detach. */
 typedef bool (*UcsiPpmSinkPathSetFn)(void* ctx, bool enable);
 
 typedef enum {
@@ -75,15 +78,15 @@ typedef enum {
     UcsiPpmRpCurrent3A,
 } UcsiPpmRpCurrent;
 
-// Who we are on the wire. Sent in Source_Capabilities_Extended (PD R3.2 Table
-// 6.50 bytes 0..9) and, once Discover_Identity is answered, in the Product
-// VDO — the two must agree, which is why both read from here.
+/** Who we are on the wire. Sent in Source_Capabilities_Extended (PD R3.2
+ * Table 6.50 bytes 0..9) and, once Discover_Identity is answered, in the
+ * Product VDO; the two must agree, which is why both read from here. */
 typedef struct {
-    uint16_t vid; // USB-IF assigned Vendor ID; init refuses 0
-    uint16_t pid; // vendor assigned Product ID; init refuses 0
-    uint32_t xid; // USB-IF assigned per product, 0 without a certification
-    uint8_t fw_version; // vendor defined
-    uint8_t hw_version; // vendor defined
+    uint16_t vid; /**< USB-IF assigned Vendor ID; init refuses 0. */
+    uint16_t pid; /**< Vendor assigned Product ID; init refuses 0. */
+    uint32_t xid; /**< USB-IF assigned per product, 0 without a certification. */
+    uint8_t fw_version; /**< Vendor defined. */
+    uint8_t hw_version; /**< Vendor defined. */
 } UcsiPpmProductIdentity;
 
 typedef struct {
@@ -94,13 +97,17 @@ typedef struct {
     UcsiPpmAlertFn alert;
     UcsiPpmI2cReadFn i2c_read;
     UcsiPpmI2cWriteFn i2c_write;
-    UcsiPpmI2cWriteReadFn i2c_write_read; // optional; see ucsi_ppm_hal.h
+    /** Optional; see ucsi_ppm_hal.h. */
+    UcsiPpmI2cWriteReadFn i2c_write_read;
     UcsiPpmGpioWriteFn gpio_write_vbus_source;
     UcsiPpmPowerSupplySetFn power_supply_set;
     UcsiPpmHasAltPowerFn has_alt_power;
-    UcsiPpmSinkCurrentLimitFn sink_current_limit; // optional; see ucsi_ppm_hal.h
-    UcsiPpmPdosAcceptFn pdos_accept; // optional; see above
-    UcsiPpmSinkPathSetFn sink_path_set; // optional; see above
+    /** Optional; see ucsi_ppm_hal.h. */
+    UcsiPpmSinkCurrentLimitFn sink_current_limit;
+    /** Optional; see above. */
+    UcsiPpmPdosAcceptFn pdos_accept;
+    /** Optional; see above. */
+    UcsiPpmSinkPathSetFn sink_path_set;
 
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
     UcsiPpmGpioWriteFn gpio_write_vbus_discharge;
@@ -114,9 +121,9 @@ typedef struct {
 
     UcsiPpmPdoList source_caps;
     UcsiPpmPdoList sink_caps;
-    // As a sink, the voltage to Request when the source offers it with at
-    // least the current our sink_caps entry at it asks for; 0 picks the most
-    // power. See docs/policy-engine.md §3.
+    /** As a sink, the voltage to Request when the source offers it with at
+     * least the current our sink_caps entry at it asks for; 0 picks the most
+     * power. See docs/policy-engine.md §3. */
     uint16_t sink_preferred_mv;
 
     UcsiPpmProductIdentity identity;

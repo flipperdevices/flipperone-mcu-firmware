@@ -1,3 +1,6 @@
+/** @file
+ * Addresses and layout of the I2C intercom registers, the host's view of the MCU.
+ */
 #pragma once
 
 // Device address
@@ -88,14 +91,12 @@
 #define I2C_INPUT_INTERRUPT_REG_BIT_SW_BUTTONS (3)
 
 // UCSI interrupt register and mask
-/*
- * 0x0102+0 UCSI interrupt register     (read, read to clear)
- *          Bit 0: The PPM has news in CCI (command completed, connector change)
- *          Bit 1-15: Reserved
- * 0x0182+0 UCSI interrupt mask         (read, write)
- *          Bit 0: UCSI interrupt masked
- *          Bit 1-15: Reserved
-*/
+// 0x0102+0 UCSI interrupt register     (read, read to clear)
+//          Bit 0: The PPM has news in CCI (command completed, connector change)
+//          Bit 1-15: Reserved
+// 0x0182+0 UCSI interrupt mask         (read, write)
+//          Bit 0: UCSI interrupt masked
+//          Bit 1-15: Reserved
 #define I2C_UCSI_INTERRUPT_REG_ADDRESS      (0x0102)
 #define I2C_UCSI_INTERRUPT_MASK_REG_ADDRESS (0x0182)
 #define I2C_UCSI_INTERRUPT_REG_BIT_UCSI     (0)
@@ -259,21 +260,19 @@
 #define I2C_HAPTIC_DURATION_SHIFT          (0)
 
 // UCSI register file
-/*
- * 0x0500   UCSI register file, 528 bytes (read, write)
- *          Byte-addressed, unlike the 16-bit registers above. The layout
- *          inside the window is UCSI 3.0 Table 4-1 and is deliberately not
- *          redefined here, take the offsets from the spec:
- *              +0x000 VERSION     3 bytes + 1 reserved   (read)
- *              +0x004 CCI         4 bytes                (read)
- *              +0x008 CONTROL     8 bytes                (write)
- *              +0x010 MESSAGE_IN  255 bytes + 1 reserved (read)
- *              +0x110 MESSAGE_OUT 255 bytes + 1 reserved (write)
- *          Writing the LAST byte of CONTROL (0x050F) dispatches the command;
- *          write the parameters and MESSAGE_OUT before it. Completion is
- *          reported through CCI and the UCSI interrupt above.
- *          VERSION reads back as 0 when the PD stack is unavailable.
-*/
+// 0x0500   UCSI register file, 528 bytes (read, write)
+//          Byte-addressed, unlike the 16-bit registers above. The layout
+//          inside the window is UCSI 3.0 Table 4-1 and is deliberately not
+//          redefined here, take the offsets from the spec:
+//              +0x000 VERSION     3 bytes + 1 reserved   (read)
+//              +0x004 CCI         4 bytes                (read)
+//              +0x008 CONTROL     8 bytes                (write)
+//              +0x010 MESSAGE_IN  255 bytes + 1 reserved (read)
+//              +0x110 MESSAGE_OUT 255 bytes + 1 reserved (write)
+//          Writing the LAST byte of CONTROL (0x050F) dispatches the command;
+//          write the parameters and MESSAGE_OUT before it. Completion is
+//          reported through CCI and the UCSI interrupt above.
+//          VERSION reads back as 0 when the PD stack is unavailable.
 #define I2C_UCSI_REG_UCSI        (0x0500)
 #define I2C_UCSI_REG_UCSI_LENGTH (528)
 

@@ -1,7 +1,6 @@
-/**
- * @file usb_pd.h
- * @brief Self-contained USB-C PD / UCSI PPM service built on top of the
- *        UcsiPpm core (lib/usb).
+/** @file
+ * Self-contained USB-C PD / UCSI PPM service built on top of the UcsiPpm
+ * core (lib/usb).
  *
  * Unlike the bare UcsiPpm core, this library owns its own runtime:
  * - a dedicated worker thread running a FuriEventLoop;
@@ -56,7 +55,7 @@
 extern "C" {
 #endif
 
-/* UCSI 3.0 Table 4-1 register file layout — exported for OPM glue code. */
+/** UCSI 3.0 Table 4-1 register file layout, for the OPM glue code. */
 #define USB_PD_UCSI_OFFSET_VERSION     0u
 #define USB_PD_UCSI_SIZE_VERSION       3u
 #define USB_PD_UCSI_OFFSET_CCI         4u
@@ -152,43 +151,53 @@ typedef uint32_t (*UsbPdUcsiLockFn)(void* context);
 typedef void (*UsbPdUcsiUnlockFn)(void* context, uint32_t state);
 
 typedef struct {
-    /* --- Hardware --- */
-    const FuriHalI2cBusHandle* i2c_bus; /**< NULL — main bus. */
-    uint8_t fusb302_i2c_addr; /**< 0 — 0x22. */
+    /** NULL: the main bus. */
+    const FuriHalI2cBusHandle* i2c_bus;
+    /** 0: 0x22. */
+    uint8_t fusb302_i2c_addr;
     /** FUSB302 INT_N line. Active-low open-drain, so it is configured as an
      * input with a pull-up and triggers on the falling edge. NULL falls back
      * to polling only, which needs phy_poll_period_ms set. */
     const GpioPin* irq_gpio;
 
-    /* --- Timing --- */
     /** Lost-IRQ safety net: additionally poll FUSB302 interrupt registers
      * this often. 0 disables polling (pure IRQ-driven). Without irq_gpio this
      * becomes the only PHY event source and must be non-zero. */
     uint32_t phy_poll_period_ms;
-    uint32_t thread_stack_size; /**< 0 — 2048 bytes. */
+    /** 0: 2048 bytes. */
+    uint32_t thread_stack_size;
 
-    /* --- Power path (product-specific, hence callbacks) --- */
     void* callback_context;
-    UsbPdVbusSourceFn vbus_source_set; /**< Required. */
-    UsbPdVbusDischargeFn vbus_discharge_set; /**< Optional. */
-    UsbPdPowerSupplySetFn power_supply_set; /**< Required. */
-    UsbPdHasAltPowerFn has_alt_power; /**< Optional. */
-    UsbPdSinkCurrentLimitFn sink_current_limit_set; /**< Optional but strongly advised. */
-    UsbPdPdosAcceptFn pdos_accept; /**< Optional. */
-    UsbPdSinkPathSetFn sink_path_set; /**< Optional. */
-    bool power_supply_ready_async; /**< See UsbPdPowerSupplySetFn. */
+    /** Required. */
+    UsbPdVbusSourceFn vbus_source_set;
+    /** Optional. */
+    UsbPdVbusDischargeFn vbus_discharge_set;
+    /** Required. */
+    UsbPdPowerSupplySetFn power_supply_set;
+    /** Optional. */
+    UsbPdHasAltPowerFn has_alt_power;
+    /** Optional but strongly advised. */
+    UsbPdSinkCurrentLimitFn sink_current_limit_set;
+    /** Optional. */
+    UsbPdPdosAcceptFn pdos_accept;
+    /** Optional. */
+    UsbPdSinkPathSetFn sink_path_set;
+    /** See UsbPdPowerSupplySetFn. */
+    bool power_supply_ready_async;
 
-    /* --- OPM link --- */
-    UsbPdUcsiAlertFn ucsi_alert; /**< Optional. */
-    UsbPdUcsiLockFn ucsi_lock; /**< Optional, with ucsi_unlock. */
+    /** Optional. */
+    UsbPdUcsiAlertFn ucsi_alert;
+    /** Optional, with ucsi_unlock. */
+    UsbPdUcsiLockFn ucsi_lock;
     UsbPdUcsiUnlockFn ucsi_unlock;
 
-    /* --- Type-C / PD policy --- */
     UcsiPpmCcOperationMode cc_operation_mode;
     UcsiPpmDrpFirstRole drp_advertise_first;
     UcsiPpmRpCurrent source_rp_current;
-    UcsiPpmPdoList source_caps; /**< First PDO must be Fixed 5 V. */
-    UcsiPpmPdoList sink_caps; /**< First PDO must be Fixed 5 V. */
+    /** First PDO must be Fixed 5 V. */
+    UcsiPpmPdoList source_caps;
+    /** First PDO must be Fixed 5 V. */
+    UcsiPpmPdoList sink_caps;
     /** As a sink, the voltage to Request when offered at the full current of
      * our sink_caps entry at it; 0 picks the most power. */
     uint16_t sink_preferred_mv;
@@ -196,7 +205,6 @@ typedef struct {
      * are. The default config leaves them 0 and the core refuses that. */
     UcsiPpmProductIdentity identity;
 
-    /* --- UCSI GET_CAPABILITY feature flags --- */
     bool supports_disabled_state;
     bool supports_battery_charging;
     bool supports_usb_pd;

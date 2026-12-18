@@ -1,3 +1,6 @@
+/** @file
+ * Entry point of the UCSI PPM core's unit suite.
+ */
 #pragma once
 
 #include <stdbool.h>
@@ -6,10 +9,10 @@
 extern "C" {
 #endif
 
-// Runs the full L1 (transport + regfile) unit-test suite. Returns true if all
-// tests pass. Failures are logged via FURI_LOG_E with module name, file, line,
-// and the failing assertion. Must be called from a task context — the test
-// suite allocates/frees UcsiPpm instances through the project allocator.
+/** Runs the core's unit suite. Every failing assertion is logged with file
+ * and line. Must be called from a thread: the suite allocates and frees
+ * UcsiPpm instances.
+ * @return true when every test passed. */
 bool ucsi_ppm_test_run(void);
 
 #ifdef __cplusplus

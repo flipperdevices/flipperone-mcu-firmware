@@ -1,3 +1,6 @@
+/** @file
+ * BQ2579x charger driver.
+ */
 #pragma once
 
 #include <furi_hal_i2c_types.h>
