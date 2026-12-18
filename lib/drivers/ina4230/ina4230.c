@@ -161,7 +161,7 @@ Ina4230* ina4230_init(const FuriHalI2cBusHandle* i2c_handle, uint8_t address) {
         ina4230_read_reg(instance, Ina4230RegConfig2, (uint16_t*)&instance->config2);
     } else {
         FURI_LOG_E(TAG, "INA4230 device not ready at address 0x%02X", instance->address);
-        free(instance);
+        ina4230_deinit(instance);
         return NULL;
     }
 
