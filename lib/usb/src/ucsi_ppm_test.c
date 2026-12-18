@@ -584,9 +584,8 @@ static bool test_register_read_bounds(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
     uint8_t buf[4];
-    // The last byte is at UCSI_PPM_REGFILE_SIZE - 1.
-    TEST_ASSERT(ucsi_ppm_register_read(ppm, 527, 2, buf) == UcsiPpmStatusInvalidArg);
-    TEST_ASSERT(ucsi_ppm_register_read(ppm, 527, 1, buf) == UcsiPpmStatusOk);
+    TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_REGFILE_SIZE - 1u, 2, buf) == UcsiPpmStatusInvalidArg);
+    TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_REGFILE_SIZE - 1u, 1, buf) == UcsiPpmStatusOk);
     TEST_ASSERT(ucsi_ppm_register_read(ppm, 0, 0, buf) == UcsiPpmStatusOk);
     ucsi_ppm_free(ppm);
     return true;
@@ -645,7 +644,7 @@ static bool test_register_write_bounds(void) {
     make_valid_config(&cfg);
     ucsi_ppm_init(ppm, &cfg);
     uint8_t buf[4] = {0};
-    TEST_ASSERT(ucsi_ppm_register_write(ppm, 527, 2, buf) == UcsiPpmStatusInvalidArg);
+    TEST_ASSERT(ucsi_ppm_register_write(ppm, UCSI_PPM_REGFILE_SIZE - 1u, 2, buf) == UcsiPpmStatusInvalidArg);
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -1090,7 +1089,7 @@ static bool test_cmd_ack_cc_ci_clears_cci(void) {
     return true;
 }
 
-static bool test_cmd_ack_cc_ci_in_idle_ignored(void) {
+static bool test_cmd_ack_cc_ci_in_idle_completes(void) {
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -2105,6 +2104,11 @@ static bool test_phy_read_bc_lvl(void) {
     return true;
 }
 
+// A frame in the TX FIFO: four SOP tokens, PACKSYM, the payload (header and
+// objects), then JAM_CRC, EOP, TXOFF, TXON.
+#define TEST_TX_PAYLOAD_LEN(objects) (2u + 4u * (objects))
+#define TEST_TX_FRAME_LEN(objects)   (4u + 1u + TEST_TX_PAYLOAD_LEN(objects) + 4u)
+
 // A FIFOS burst that starts a transmission: it ends in TXON. A GoodCRC
 // staged in the FIFO for later ends in TXOFF, and firing it is a CONTROL0
 // write, so it never counts as a frame sent.
@@ -2162,12 +2166,11 @@ static bool test_phy_send_message_control(void) {
 
     const uint8_t* fifo = &t->data[1]; // skip reg address byte
     const size_t fifo_len = t->len - 1u;
-    // SOP tokens, PACKSYM, header, trailer.
-    TEST_ASSERT(fifo_len == 11u);
+    TEST_ASSERT(fifo_len == TEST_TX_FRAME_LEN(0u));
 
     TEST_ASSERT(check_sop_tokens(fifo, UcsiPpmPhySopTypeSop));
     // PACKSYM carries the byte count: the header only.
-    TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | 2u));
+    TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | TEST_TX_PAYLOAD_LEN(0u)));
     TEST_ASSERT(fifo[5] == 0x03u);
     TEST_ASSERT(fifo[6] == 0x03u);
     TEST_ASSERT(check_trailer(fifo, fifo_len));
@@ -2193,11 +2196,10 @@ static bool test_phy_send_message_one_object(void) {
     TEST_ASSERT(idx >= 0);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const size_t fifo_len = g_mock_txns[idx].len - 1u;
-    // SOP tokens, PACKSYM, header, one object, trailer.
-    TEST_ASSERT(fifo_len == 15u);
+    TEST_ASSERT(fifo_len == TEST_TX_FRAME_LEN(1u));
 
     TEST_ASSERT(check_sop_tokens(fifo, UcsiPpmPhySopTypeSop));
-    TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | 6u));
+    TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | TEST_TX_PAYLOAD_LEN(1u)));
     const uint16_t expected_hdr = (uint16_t)(0x0042u | (1u << 12));
     TEST_ASSERT(fifo[5] == (uint8_t)(expected_hdr & 0xFFu));
     TEST_ASSERT(fifo[6] == (uint8_t)((expected_hdr >> 8) & 0xFFu));
@@ -2227,9 +2229,8 @@ static bool test_phy_send_message_three_objects(void) {
     const int idx = mock_find_fifo_burst();
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const size_t fifo_len = g_mock_txns[idx].len - 1u;
-    // SOP tokens, PACKSYM, header, three objects, trailer.
-    TEST_ASSERT(fifo_len == 23u);
-    TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | 14u));
+    TEST_ASSERT(fifo_len == TEST_TX_FRAME_LEN(3u));
+    TEST_ASSERT(fifo[4] == (uint8_t)(FUSB302_TX_TOKEN_PACKSYM | TEST_TX_PAYLOAD_LEN(3u)));
 
     const uint16_t expected_hdr = (uint16_t)(0x0001u | (3u << 12));
     TEST_ASSERT(fifo[5] == (uint8_t)(expected_hdr & 0xFFu));
@@ -2387,7 +2388,7 @@ static bool test_phy_recv_sop_control(void) {
     TEST_ASSERT(msg.header == header);
     TEST_ASSERT(msg.object_count == 0u);
     // Token, header and CRC all consumed.
-    TEST_ASSERT(g_mock_fifo_pos == 7u);
+    TEST_ASSERT(g_mock_fifo_pos == n);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -2413,7 +2414,7 @@ static bool test_phy_recv_sop_one_object(void) {
     TEST_ASSERT(msg.header == header);
     TEST_ASSERT(msg.object_count == 1u);
     TEST_ASSERT(msg.objects[0] == 0x12345678u);
-    TEST_ASSERT(g_mock_fifo_pos == 11u);
+    TEST_ASSERT(g_mock_fifo_pos == n);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -2439,7 +2440,7 @@ static bool test_phy_recv_sop_three_objects(void) {
     TEST_ASSERT(msg.objects[0] == 0xAABBCCDDu);
     TEST_ASSERT(msg.objects[1] == 0x11223344u);
     TEST_ASSERT(msg.objects[2] == 0xDEADBEEFu);
-    TEST_ASSERT(g_mock_fifo_pos == 19u);
+    TEST_ASSERT(g_mock_fifo_pos == n);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -2635,8 +2636,7 @@ static bool test_wireup_init_calls_phy_init(void) {
     return true;
 }
 
-static bool test_wireup_init_phy_failure_propagates(void) {
-    // A config without i2c_write is refused before the phy is touched.
+static bool test_wireup_init_refuses_a_config_without_i2c_write(void) {
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
@@ -3441,7 +3441,7 @@ static bool test_tc_snk_vbus_returns_within_recover_no_detach(void) {
     simulate_vbus_changed(ppm, false);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
 
-    g_mock_time_ms = 800; // still inside tSrcRecover
+    g_mock_time_ms = 800; // still inside the wait
     simulate_vbus_changed(ppm, true);
 
     g_mock_time_ms = 4000; // well past it: the deadline was cancelled
@@ -3458,11 +3458,13 @@ static bool test_tc_snk_detach_when_vbus_never_returns(void) {
 
     g_mock_time_ms = 300;
     simulate_vbus_changed(ppm, false);
-    g_mock_time_ms = 1000; // inside tSrcRecover
+    // A source that uses all of tSafe0V, tSrcRecover and tSrcTurnOn is
+    // still inside the wait.
+    g_mock_time_ms = 300 + 650 + 1000 + 275 - 1;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
 
-    g_mock_time_ms = 1400; // past it
+    g_mock_time_ms += 1;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
 
@@ -3489,7 +3491,7 @@ static bool test_tc_snk_cc_busy_reading_ignored(void) {
     ucsi_ppm_notify_fusb302_irq(ppm);
     ucsi_ppm_tick(ppm);
 
-    g_mock_time_ms = 600; // long past tPDDebounce, still inside tSrcRecover
+    g_mock_time_ms = 600; // long past tPDDebounce, still inside the wait
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
 
@@ -5279,7 +5281,7 @@ static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
     // the reset would fire a second Hard Reset into a source doing its job.
     UcsiPpm* ppm = mock_attach(false);
     // The source's Rp has to be visible, or TC reads the VBUS drop below as
-    // "vbus and Rp both gone" and detaches instead of waiting tSrcRecover.
+    // "vbus and Rp both gone" and detaches instead of waiting for VBUS.
     simulate_bc_lvl_changed(ppm, 0b10u);
     g_mock_time_ms += 20; // past tPDDebounce
     ucsi_ppm_tick(ppm);
@@ -5294,7 +5296,7 @@ static bool test_pe_snk_wait_cap_timer_waits_for_vbus_after_hard_reset(void) {
     simulate_vbus_changed(ppm, false);
     TEST_ASSERT(ppm->tc_vbus_lost);
 
-    // PE has no deadline of its own here: TC's tSrcRecover is the one running.
+    // PE has no deadline of its own here: TC's wait for VBUS is the one running.
     g_mock_time_ms += 600;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
@@ -7411,8 +7413,7 @@ static bool test_prl_spec_rev_restored_on_detach(void) {
     return true;
 }
 
-// ucsi_ppm_reset ends the session as a detach does.
-static bool test_prl_spec_rev_restored_by_ppm_reset(void) {
+static bool test_prl_spec_rev_restored_by_library_reset(void) {
     UcsiPpm* ppm = mock_snk_ready_rev(UCSI_PPM_SPEC_REV_2_0);
     TEST_ASSERT(ppm->prl_our_spec_rev == UCSI_PPM_SPEC_REV_2_0);
 
@@ -11166,7 +11167,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_get_cable_property_needs_a_partner),
     TEST_ENTRY(test_cmd_not_supported_in_scope),
     TEST_ENTRY(test_cmd_ack_cc_ci_clears_cci),
-    TEST_ENTRY(test_cmd_ack_cc_ci_in_idle_ignored),
+    TEST_ENTRY(test_cmd_ack_cc_ci_in_idle_completes),
 
     TEST_ENTRY(test_cmd_set_ccom_picks_drp),
     TEST_ENTRY(test_cmd_set_ccom_rejects_empty),
@@ -11239,7 +11240,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_phy_tx_rx_roundtrip),
 
     TEST_ENTRY(test_wireup_init_calls_phy_init),
-    TEST_ENTRY(test_wireup_init_phy_failure_propagates),
+    TEST_ENTRY(test_wireup_init_refuses_a_config_without_i2c_write),
     TEST_ENTRY(test_wireup_deinit_drops_terminations),
     TEST_ENTRY(test_wireup_reset_re_inits_phy),
     TEST_ENTRY(test_wireup_notify_irq_sets_flag_no_i2c),
@@ -11423,7 +11424,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_spec_rev_survives_soft_reset),
     TEST_ENTRY(test_prl_hard_reset_restarts_the_revision_detection),
     TEST_ENTRY(test_prl_spec_rev_restored_on_detach),
-    TEST_ENTRY(test_prl_spec_rev_restored_by_ppm_reset),
+    TEST_ENTRY(test_prl_spec_rev_restored_by_library_reset),
     TEST_ENTRY(test_phy_hard_reset_in_the_burst_leaves_no_rx_hint),
     TEST_ENTRY(test_phy_hard_reset_burst_delivers_no_verdict),
     TEST_ENTRY(test_pe_structured_vdm_gets_nak),

@@ -601,10 +601,8 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     }
     uint16_t request_ma = op_current_ma;
     if(op_current_ma == 0u) {
-        // Our choice, the spec leaves 0 undefined: the contract PDO's maximum,
-        // Fixed Supply bits 9:0 in 10 mA units (PD R3.2 Table 6.8).
-        const uint32_t pdo = ppm->pe_received_pdos[ppm->pe_contract_pdo_index - 1u];
-        request_ma = (uint16_t)((pdo & 0x3FFu) * 10u);
+        // Our choice, the spec leaves 0 undefined: the contract PDO's maximum.
+        request_ma = ucsi_ppm_pdo_fixed_current_ma(ppm->pe_received_pdos[ppm->pe_contract_pdo_index - 1u]);
     }
     switch(ucsi_ppm_pe_request_renegotiate(ppm, request_ma)) {
     case UcsiPpmStatusOk:

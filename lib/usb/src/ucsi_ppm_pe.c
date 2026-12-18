@@ -25,12 +25,6 @@
 #define PD_HDR_NUM_OBJ_SHIFT  12u
 #define PD_HDR_NUM_OBJ_MASK   (0x07u << PD_HDR_NUM_OBJ_SHIFT)
 
-#define PDO_TYPE_SHIFT            30u
-#define PDO_TYPE_MASK             (0x3u << PDO_TYPE_SHIFT)
-#define PDO_TYPE_FIXED            0x0u
-#define PDO_FIXED_VOLTAGE_SHIFT   10u
-#define PDO_FIXED_VOLTAGE_MASK    (0x3FFu << PDO_FIXED_VOLTAGE_SHIFT)
-#define PDO_FIXED_VOLTAGE_UNIT_MV 50u
 #define PDO_FIXED_CURRENT_MASK    0x3FFu
 #define PDO_FIXED_CURRENT_UNIT_MA 10u
 // Fixed 5V Sink PDO (PD R3.2 Table 6.9).
@@ -142,20 +136,6 @@ static uint16_t pe_build_header(uint8_t msg_type, uint8_t num_objects, bool powe
     if(power_role_src) hdr |= PD_HDR_POWER_ROLE_BIT;
     hdr |= (uint16_t)(((uint32_t)num_objects & 0x07u) << PD_HDR_NUM_OBJ_SHIFT);
     return hdr;
-}
-
-static bool pdo_is_fixed(uint32_t pdo) {
-    return ((pdo & PDO_TYPE_MASK) >> PDO_TYPE_SHIFT) == PDO_TYPE_FIXED;
-}
-
-static uint16_t pdo_fixed_voltage_mv(uint32_t pdo) {
-    const uint32_t units = (pdo & PDO_FIXED_VOLTAGE_MASK) >> PDO_FIXED_VOLTAGE_SHIFT;
-    return (uint16_t)(units * PDO_FIXED_VOLTAGE_UNIT_MV);
-}
-
-static uint16_t pdo_fixed_current_ma(uint32_t pdo) {
-    const uint32_t units = pdo & PDO_FIXED_CURRENT_MASK;
-    return (uint16_t)(units * PDO_FIXED_CURRENT_UNIT_MA);
 }
 
 static uint32_t pe_build_rdo(uint8_t obj_position, uint16_t operating_current_ma, bool usb_comms) {
@@ -329,12 +309,12 @@ static bool pe_src_advertised_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
     out->count = 0u;
     for(uint8_t i = 0; i < list->count; ++i) {
         uint32_t pdo = list->pdos[i];
-        if(pdo_is_fixed(pdo)) {
-            if(ppm->pe_src_max_current_ma && pdo_fixed_current_ma(pdo) > ppm->pe_src_max_current_ma) {
+        if(ucsi_ppm_pdo_is_fixed(pdo)) {
+            if(ppm->pe_src_max_current_ma && ucsi_ppm_pdo_fixed_current_ma(pdo) > ppm->pe_src_max_current_ma) {
                 pdo &= ~(uint32_t)PDO_FIXED_CURRENT_MASK;
                 pdo |= (uint32_t)(ppm->pe_src_max_current_ma / PDO_FIXED_CURRENT_UNIT_MA) & PDO_FIXED_CURRENT_MASK;
             }
-            const uint32_t mw = ((uint32_t)pdo_fixed_voltage_mv(pdo) * pdo_fixed_current_ma(pdo)) / 1000u;
+            const uint32_t mw = ((uint32_t)ucsi_ppm_pdo_fixed_voltage_mv(pdo) * ucsi_ppm_pdo_fixed_current_ma(pdo)) / 1000u;
             if(ppm->pe_src_max_power_mw && mw > ppm->pe_src_max_power_mw) {
                 if(i == 0u) {
                     return false;
@@ -350,7 +330,7 @@ static bool pe_src_advertised_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
 // The Device Flags (bits 29..22) belong to the 5 V PDO alone; in every later
 // Fixed PDO they are reserved (PD R3.2 Table 6.10), whatever the list holds.
 static uint32_t pe_pdo_on_wire(uint32_t pdo, uint8_t position) {
-    if(position == 0u || !pdo_is_fixed(pdo)) {
+    if(position == 0u || !ucsi_ppm_pdo_is_fixed(pdo)) {
         return pdo;
     }
     return pdo & ~(0xFFu << 22);
@@ -467,9 +447,10 @@ static uint8_t scedb_spr_pdp_watts(const UcsiPpm* ppm) {
     uint32_t best_mw = 0u;
     for(uint8_t i = 0; i < ppm->config.source_caps.count; ++i) {
         const uint32_t pdo = ppm->config.source_caps.pdos[i];
-        if(!pdo_is_fixed(pdo)) continue;
-        const uint32_t mw =
-            ((uint32_t)pdo_fixed_voltage_mv(pdo) * pdo_fixed_current_ma(pdo)) / 1000u;
+        if(!ucsi_ppm_pdo_is_fixed(pdo)) {
+            continue;
+        }
+        const uint32_t mw = ((uint32_t)ucsi_ppm_pdo_fixed_voltage_mv(pdo) * ucsi_ppm_pdo_fixed_current_ma(pdo)) / 1000u;
         if(mw > best_mw) best_mw = mw;
     }
     const uint32_t watts = (best_mw + 500u) / 1000u;
@@ -555,9 +536,13 @@ static bool pe_send_status(UcsiPpm* ppm) {
 static uint16_t pe_sink_allowance_ma(const UcsiPpm* ppm, uint16_t voltage_mv) {
     for(uint8_t i = 0; i < ppm->config.sink_caps.count; ++i) {
         const uint32_t snk = ppm->config.sink_caps.pdos[i];
-        if(!pdo_is_fixed(snk)) continue;
-        if(pdo_fixed_voltage_mv(snk) != voltage_mv) continue;
-        return pdo_fixed_current_ma(snk);
+        if(!ucsi_ppm_pdo_is_fixed(snk)) {
+            continue;
+        }
+        if(ucsi_ppm_pdo_fixed_voltage_mv(snk) != voltage_mv) {
+            continue;
+        }
+        return ucsi_ppm_pdo_fixed_current_ma(snk);
     }
     return 0u;
 }
@@ -573,13 +558,15 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
 
     for(uint8_t i = 0; i < ppm->pe_received_pdo_count; ++i) {
         const uint32_t pdo = ppm->pe_received_pdos[i];
-        if(!pdo_is_fixed(pdo)) continue;
+        if(!ucsi_ppm_pdo_is_fixed(pdo)) {
+            continue;
+        }
 
-        const uint16_t voltage_mv = pdo_fixed_voltage_mv(pdo);
+        const uint16_t voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
         const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, voltage_mv);
         if(allowed_ma == 0u) continue;
 
-        const uint16_t offered_ma = pdo_fixed_current_ma(pdo);
+        const uint16_t offered_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
         const uint16_t current_ma = offered_ma < allowed_ma ? offered_ma : allowed_ma;
         const uint32_t power_mw = ((uint32_t)voltage_mv * current_ma) / 1000u;
 
@@ -599,9 +586,9 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
         }
     }
 
-    if(best_pos == 0u && pdo_is_fixed(ppm->pe_received_pdos[0])) {
+    if(best_pos == 0u && ucsi_ppm_pdo_is_fixed(ppm->pe_received_pdos[0])) {
         best_pos = 1u;
-        *out_current_ma = pdo_fixed_current_ma(ppm->pe_received_pdos[0]);
+        *out_current_ma = ucsi_ppm_pdo_fixed_current_ma(ppm->pe_received_pdos[0]);
     }
     return best_pos;
 }
@@ -649,7 +636,7 @@ static void pe_send_request(UcsiPpm* ppm) {
         ppm,
         "request pdo%u %u mV %u mA (pdo=%08lX rdo=%08lX)",
         (unsigned)pos,
-        (unsigned)pdo_fixed_voltage_mv(pdo),
+        (unsigned)ucsi_ppm_pdo_fixed_voltage_mv(pdo),
         (unsigned)max_current_ma,
         (unsigned long)pdo,
         (unsigned long)rdo);
@@ -716,14 +703,14 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     }
 
     const uint32_t pdo = caps.pdos[obj_pos - 1u];
-    if(!pdo_is_fixed(pdo)) {
+    if(!ucsi_ppm_pdo_is_fixed(pdo)) {
         // We advertise Fixed PDOs only; anything else is a bug.
         (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
         pe_to_error(ppm);
         return;
     }
-    const uint16_t voltage_mv = pdo_fixed_voltage_mv(pdo);
-    const uint16_t current_ma = pdo_fixed_current_ma(pdo);
+    const uint16_t voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
+    const uint16_t current_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
     // The operating current is what the sink will draw; the maximum current
     // is a wish, flagged as a capability mismatch, not a demand.
     const uint16_t op_current_ma = (uint16_t)(((rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu) * PDO_FIXED_CURRENT_UNIT_MA);
@@ -815,7 +802,7 @@ static void pe_commit_contract(UcsiPpm* ppm) {
         return;
     }
     const uint32_t pdo = ppm->pe_received_pdos[idx - 1u];
-    ppm->pe_negotiated_voltage_mv = pdo_fixed_voltage_mv(pdo);
+    ppm->pe_negotiated_voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
     const uint16_t op_units = (uint16_t)((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu);
     ppm->pe_negotiated_current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
     ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
@@ -986,13 +973,9 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         for(uint8_t i = 0; i < ppm->pe_received_pdo_count; ++i) {
             ppm->pe_received_pdos[i] = msg->objects[i];
             const uint32_t p = msg->objects[i];
-            if(pdo_is_fixed(p)) {
+            if(ucsi_ppm_pdo_is_fixed(p)) {
                 UCSI_LOG_I(
-                    ppm,
-                    "src pdo%u: %u mV %u mA",
-                    (unsigned)(i + 1u),
-                    (unsigned)pdo_fixed_voltage_mv(p),
-                    (unsigned)pdo_fixed_current_ma(p));
+                    ppm, "src pdo%u: %u mV %u mA", (unsigned)(i + 1u), (unsigned)ucsi_ppm_pdo_fixed_voltage_mv(p), (unsigned)ucsi_ppm_pdo_fixed_current_ma(p));
             } else {
                 UCSI_LOG_I(ppm, "src pdo%u: non-fixed (%08lX)", (unsigned)(i + 1u), (unsigned long)p);
             }
@@ -1995,14 +1978,16 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     if(pos > ppm->pe_received_pdo_count) return UcsiPpmStatusInvalidArg;
 
     const uint32_t pdo = ppm->pe_received_pdos[pos - 1u];
-    if(!pdo_is_fixed(pdo)) return UcsiPpmStatusInvalidArg;
+    if(!ucsi_ppm_pdo_is_fixed(pdo)) {
+        return UcsiPpmStatusInvalidArg;
+    }
 
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsRenegotiate, operating_current_ma, false);
     }
     ppm->pe_ams_opm = true;
 
-    const uint16_t max_ma = pdo_fixed_current_ma(pdo);
+    const uint16_t max_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
     const uint16_t req_ma = operating_current_ma > max_ma ? max_ma : operating_current_ma;
 
     const uint32_t rdo = pe_build_rdo(pos, req_ma, true);

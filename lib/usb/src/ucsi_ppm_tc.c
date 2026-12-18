@@ -23,8 +23,10 @@
 // tPDDebounce (Type-C R2.5 Table 4-34, 10..20 ms).
 #define UCSI_PPM_TC_PD_DEBOUNCE_MS 15u
 
-// tSrcRecover upper bound (PD R3.2 Table 4.6, 0.66..1.0 s).
-#define UCSI_PPM_TC_SRC_RECOVER_MS 1000u
+// The longest a source may keep VBUS away in a Hard Reset (PD R3.2 §7.1.3):
+// the fall, tSafe0V, then tSrcRecover, then the rise, tSrcTurnOn, each at
+// its maximum (Tables 4.6, 4.8).
+#define UCSI_PPM_TC_VBUS_RETURN_MS (650u + 1000u + 275u)
 
 // tErrorRecovery: 25 ms minimum, no maximum (Type-C R2.5 Table 4-34). Why
 // 100 ms: docs/type-c.md §10.
@@ -466,7 +468,7 @@ static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         }
     } else {
         // Not a detach on its own: a Hard Reset has the source drop VBUS and
-        // bring it back within tSrcRecover (PD R3.2 §4.4, §7.1.3), and a
+        // bring it back (PD R3.2 §4.4, §7.1.3), and a
         // PR_Swap drops it on purpose. ucsi_ppm_tc_tick decides
         // (docs/type-c.md §4).
         if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return;
@@ -475,7 +477,7 @@ static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
 
         ppm->tc_vbus_lost = true;
         ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-        UCSI_LOG_I(ppm, "vbus lost, waiting %u ms for it to return", (unsigned)UCSI_PPM_TC_SRC_RECOVER_MS);
+        UCSI_LOG_I(ppm, "vbus lost, waiting %u ms for it to return", (unsigned)UCSI_PPM_TC_VBUS_RETURN_MS);
     }
 }
 
@@ -656,8 +658,7 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
         next = tc_remaining_ms(ppm, ppm->tc_bc_lvl_pending_ms, UCSI_PPM_TC_PD_DEBOUNCE_MS);
     }
     if(ppm->tc_vbus_lost) {
-        const uint32_t vbus =
-            tc_remaining_ms(ppm, ppm->tc_vbus_lost_at_ms, UCSI_PPM_TC_SRC_RECOVER_MS);
+        const uint32_t vbus = tc_remaining_ms(ppm, ppm->tc_vbus_lost_at_ms, UCSI_PPM_TC_VBUS_RETURN_MS);
         if(vbus < next) next = vbus;
     }
     return next;
@@ -815,7 +816,7 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     }
 
     // Sink detach (docs/type-c.md §4): VBUS lost and either the debounced Rp
-    // gone too, or tSrcRecover passed.
+    // gone too, or the wait for VBUS is over.
     if(!ppm->tc_vbus_lost) return;
 
     if(ppm->tc_last_bc_lvl == UCSI_PPM_TC_BC_LVL_SNK_NO_RP) {
@@ -824,7 +825,7 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     }
 
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-    if((uint32_t)(now - ppm->tc_vbus_lost_at_ms) >= UCSI_PPM_TC_SRC_RECOVER_MS) {
+    if((uint32_t)(now - ppm->tc_vbus_lost_at_ms) >= UCSI_PPM_TC_VBUS_RETURN_MS) {
         tc_enter_unattached(ppm, "snk detach: vbus never came back");
     }
 }

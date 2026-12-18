@@ -262,7 +262,9 @@
 // UCSI register file
 // 0x0500   UCSI register file          (read, write)
 //          Byte-addressed, unlike the 16-bit registers above. The layout
-//          inside the window is UCSI 3.0 Table 4-1.
+//          inside the window is UCSI 3.0 Table 4-1, offset and size in bytes:
+//          VERSION 0, 3; CCI 4, 4; CONTROL 8, 8; MESSAGE_IN 16, 255;
+//          MESSAGE_OUT 272, 255.
 //          Writing the last byte of CONTROL dispatches the command; write
 //          MESSAGE_OUT and the rest of CONTROL before it. Completion is
 //          reported through CCI and the UCSI interrupt above.

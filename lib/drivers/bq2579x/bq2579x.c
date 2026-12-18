@@ -12,6 +12,7 @@
 // REG05 range, BQ25798 datasheet §7.5.1.4.
 #define BQ2579X_VINDPM_MIN_MV 3600
 #define BQ2579X_VINDPM_MAX_MV 22000
+#define BQ2579X_VINDPM_STEP_MV 100u
 
 #ifdef BQ2579X_DEBUG_ENABLE
 #define BQ2579X_DEBUG(...) FURI_LOG_D(__VA_ARGS__)
@@ -426,7 +427,7 @@ Bq2579xStatus bq2579x_get_input_voltage_limit_mv(Bq2579x* instance, uint16_t* in
     uint8_t raw = 0;
     Bq2579xStatus res = bq2579x_read_reg8(instance, Bq2579xRegInputVoltageLimit, &raw);
     if(res == Bq2579xStatusOk) {
-        *input_voltage_limit = (uint16_t)raw * 100u; // 100 mV per LSB, no offset
+        *input_voltage_limit = (uint16_t)raw * BQ2579X_VINDPM_STEP_MV; // no offset
     } else {
         FURI_LOG_E(TAG, "Failed to get input voltage limit!");
     }
@@ -438,7 +439,7 @@ Bq2579xStatus bq2579x_set_input_voltage_limit_mv(Bq2579x* instance, uint16_t inp
     if(input_voltage_limit < BQ2579X_VINDPM_MIN_MV) input_voltage_limit = BQ2579X_VINDPM_MIN_MV;
     if(input_voltage_limit > BQ2579X_VINDPM_MAX_MV) input_voltage_limit = BQ2579X_VINDPM_MAX_MV;
     // Truncating keeps the threshold at or below what the caller asked for.
-    const uint8_t raw = (uint8_t)(input_voltage_limit / 100u);
+    const uint8_t raw = (uint8_t)(input_voltage_limit / BQ2579X_VINDPM_STEP_MV);
     Bq2579xStatus res = bq2579x_write_reg8(instance, Bq2579xRegInputVoltageLimit, raw);
     if(res != Bq2579xStatusOk) {
         FURI_LOG_E(TAG, "Failed to set input voltage limit!");

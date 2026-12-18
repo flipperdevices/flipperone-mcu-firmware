@@ -93,21 +93,28 @@ typedef struct {
     void* hal_ctx;
 
     UcsiPpmTimeMsFn time_ms;
+    /** Optional. */
     UcsiPpmIrqAgeUsFn irq_age_us;
     UcsiPpmAlertFn alert;
     UcsiPpmI2cReadFn i2c_read;
     UcsiPpmI2cWriteFn i2c_write;
+    /** Optional. */
     UcsiPpmI2cWriteReadFn i2c_write_read;
     UcsiPpmGpioWriteFn gpio_write_vbus_source;
     UcsiPpmPowerSupplySetFn power_supply_set;
     UcsiPpmHasAltPowerFn has_alt_power;
     /** Optional. */
     UcsiPpmSinkCurrentLimitFn sink_current_limit;
+    /** Optional. */
     UcsiPpmPdosAcceptFn pdos_accept;
+    /** Optional. */
     UcsiPpmSinkPathSetFn sink_path_set;
 
+    /** Optional. */
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
+    /** Optional. */
     UcsiPpmGpioWriteFn gpio_write_vbus_discharge;
+    /** Optional. */
     UcsiPpmLogFn log;
 
     uint8_t fusb302_i2c_addr;

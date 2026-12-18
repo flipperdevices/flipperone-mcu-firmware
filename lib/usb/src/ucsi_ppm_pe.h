@@ -25,8 +25,6 @@ typedef enum {
     UcsiPpmPePendingHardResetSent,
     UcsiPpmPeWaitForSoftResetAccept,
     UcsiPpmPeWaitForDrSwapResponse,
-    // Get_Sink_Cap or Get_Source_Cap sent inside a contract, on
-    // SenderResponseTimer (docs/policy-engine.md §5).
     UcsiPpmPeWaitForPartnerSinkCaps,
     UcsiPpmPeWaitForPartnerSourceCaps,
     // PR_Swap as a sink, ours or the partner's (PD R3.2 §9.2.20.4).

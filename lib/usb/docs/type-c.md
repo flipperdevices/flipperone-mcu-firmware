@@ -59,12 +59,12 @@ The Rp reading used here is the debounced one (§4), seeded by the raw read at c
 - BC_LVL on a CC level interrupt, busy samples dropped: "no Rd" (CC pulled up to the Rp rail) or Ra range (CC near ground: a Type-A-to-C adapter or a bare cable plug that the toggle mistook for a sink) tears the session down. Except at Rp 3 A, where a live Rd reads as "no Rd" (§2) and only Ra counts.
 - The chip's comparator: CC above a threshold tears the session down. The voltage a partner's Rd produces scales with our Rp, so the threshold is chosen per Rp and always written together with it; the chip's reset threshold would read a live partner at Rp 3 A as detached.
 
-**As a sink** VBUS alone is not the detach signal: a Hard Reset has the source drop VBUS and bring it back within tSrcRecover, and a PR_Swap has it dropped on purpose. Losing VBUS starts a clock instead, and the session is torn down when
+**As a sink** VBUS alone is not the detach signal: a Hard Reset has the source drop VBUS and bring it back, and a PR_Swap has it dropped on purpose. Losing VBUS starts a clock instead, and the session is torn down when
 
 - the debounced CC level says the source's Rp is gone too (the cable is out), or
-- VBUS has not returned within tSrcRecover (1 s, the spec's upper bound).
+- VBUS has not returned within 1925 ms, the longest a source may keep it away in a Hard Reset: tSafe0V for the fall, tSrcRecover, tSrcTurnOn for the rise, each at its maximum (PD R3.2 §7.1.3).
 
-VBUS coming back stops the clock; if the policy engine is waiting for Source_Capabilities after a Hard Reset, its timer restarts from that moment, since a source may spend the whole tSrcRecover before it advertises.
+VBUS coming back stops the clock; if the policy engine is waiting for Source_Capabilities after a Hard Reset, its timer restarts from that moment, since a source may spend all of that before it advertises.
 
 The CC level on the sink side is debounced before it is acted on: a busy sample is discarded, and an idle one must hold for tPDDebounce (15 ms) before it replaces the last trusted value. Without this a reading taken mid-frame says "no Rp" and would tear down a healthy connection in the middle of a negotiation.
 
@@ -104,7 +104,7 @@ Every register write this layer makes to configure the chip goes through `tc_phy
 | tVBUSOFF | 650 ms | 650 ms maximum | a source gives up waiting for vSafe0V |
 | VBUS poll in AttachWait.SRC | 10 ms | none | |
 | tPDDebounce | 15 ms | 10..20 ms | middle of the window |
-| tSrcRecover | 1 s | 0.66..1 s | the upper bound: a source may use all of it |
+| wait for VBUS to return (sink) | 1925 ms | tSafe0V 650 ms + tSrcRecover 0.66..1 s + tSrcTurnOn 275 ms | the upper bounds: a source may use all of each |
 | tErrorRecovery | 100 ms | 25 ms minimum | the Linux tcpm value, with its field experience |
 | configuration retry | 10 ms | none | |
 

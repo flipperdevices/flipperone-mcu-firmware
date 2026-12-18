@@ -23,6 +23,8 @@ Terms, beyond those of the two sibling documents: **AMS** is an Atomic Message S
 | PendingHardResetSent | the chip to confirm our Hard Reset went out | 20 ms, then treated as sent |
 | WaitForSoftResetAccept | Accept to our Soft_Reset | SenderResponse 30 ms, then Hard Reset |
 | WaitForDrSwapResponse | the answer to our DR_Swap | SenderResponse 30 ms, then Hard Reset |
+| WaitForPartnerSinkCaps | the answer to our Get_Sink_Cap (§5) | SenderResponse 30 ms, then back to Ready with the list empty |
+| WaitForPartnerSourceCaps | the answer to our Get_Source_Cap as a source (§5) | SenderResponse 30 ms, then back to Ready with the list empty |
 | PrSwapSnkSendSwap | the answer to our PR_Swap as a sink | SenderResponse 30 ms, then Hard Reset |
 | PrSwapSnkWaitForSourceOff | the partner's PS_RDY saying its VBUS is off | PSSourceOff 800 ms, then Error Recovery |
 | PrSwapSnkSourceOn | our VBUS up, then we send PS_RDY | PSSourceOn 480 ms, then Error Recovery |
@@ -81,7 +83,7 @@ Extended messages are sent only when they fit one chunk (26 bytes), which everyt
 
 **PR_Swap sink to source** (SET_PDR Initiate Source): PR_Swap from SnkReady; Accept, then the partner's PS_RDY saying its VBUS is off. At that PS_RDY the Type-C role flips to source before the chip reports VBUS gone, the old sink contract is dropped so Rp means Type-C Current again, Rp goes on the pin, our VBUS is switched on, and once VBUS-OK is seen and a 50 ms settle has passed (the chip's TX path is not trusted right after a termination flip) our PS_RDY goes out. Source_Capabilities follow on the normal 150 ms cadence, not back to back with PS_RDY.
 
-**PR_Swap source to sink** (SET_PDR Initiate Sink, or the partner's PR_Swap accepted): Accept is sent before the supply goes off, so a sink that loses VBUS before it hears Accept has no reason to wait. Then our VBUS is switched off and the discharge path on, VBUS is polled until it is below vSafe0V (0.8 V) within tSafe0V (650 ms), Rd is asserted with the Type-C role flipped to sink and Type-C's VBUS-loss clock (tSrcRecover, type-c.md §4) started, and after the settle our PS_RDY goes out and the partner's is awaited. The partner's PS_RDY starts a fresh sink negotiation with a fresh Hard Reset budget. A VBUS that will not drain puts the supply back on and Hard Resets.
+**PR_Swap source to sink** (SET_PDR Initiate Sink, or the partner's PR_Swap accepted): Accept is sent before the supply goes off, so a sink that loses VBUS before it hears Accept has no reason to wait. Then our VBUS is switched off and the discharge path on, VBUS is polled until it is below vSafe0V (0.8 V) within tSafe0V (650 ms), Rd is asserted with the Type-C role flipped to sink and Type-C's VBUS-loss clock (type-c.md §4) started, and after the settle our PS_RDY goes out and the partner's is awaited. The partner's PS_RDY starts a fresh sink negotiation with a fresh Hard Reset budget. A VBUS that will not drain puts the supply back on and Hard Resets.
 
 In either direction, from the Accept on, what else goes wrong is Type-C Error Recovery (type-c.md §5), as PD R3.2 §9.2.20 has it, never a Soft_Reset: the partner's PS_RDY not coming within PSSourceOff or PSSourceOn, our VBUS not coming up within PSSourceOn, our PS_RDY never acknowledged, a message with no place in the swap (§7). The OPM hears of a swap it started as CC Communication Error (ucsi-commands.md §4).
 

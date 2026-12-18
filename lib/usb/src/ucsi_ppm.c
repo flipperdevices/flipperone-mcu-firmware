@@ -44,16 +44,8 @@ static bool range_touches_readonly(uint16_t offset, uint16_t length) {
     return false;
 }
 
-// Fixed Supply PDO at 5 V, voltage in 50 mV units (PD R3.2 Tables 6.8, 6.9).
-#define PDO_TYPE_MASK             0xC0000000u
-#define PDO_TYPE_FIXED            0x00000000u
-#define PDO_FIXED_VOLTAGE_FIELD   0x000FFC00u
-#define PDO_FIXED_VOLTAGE_5V_BITS (100u << 10)
-
 static bool pdo_is_fixed_5v(UcsiPpmPdo pdo) {
-    if((pdo & PDO_TYPE_MASK) != PDO_TYPE_FIXED) return false;
-    if((pdo & PDO_FIXED_VOLTAGE_FIELD) != PDO_FIXED_VOLTAGE_5V_BITS) return false;
-    return true;
+    return ucsi_ppm_pdo_is_fixed(pdo) && ucsi_ppm_pdo_fixed_voltage_mv(pdo) == 5000u;
 }
 
 static bool config_is_valid(const UcsiPpmConfig* c) {
