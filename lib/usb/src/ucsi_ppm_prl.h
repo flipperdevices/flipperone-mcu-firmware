@@ -28,6 +28,11 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm);
 // comes.
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm);
 
+// True once every frame handed to ucsi_ppm_prl_send_message has been written
+// to the chip, `at_ms` then the time of the last write. False while one is
+// queued, refused by the chip or parked after a collision.
+bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms);
+
 // Drops a parked retry the message that just arrived made obsolete: a Source
 // that re-advertised gets a fresh Request, not the one that collided. No-op
 // with no retry parked.

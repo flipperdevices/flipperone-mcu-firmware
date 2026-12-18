@@ -764,22 +764,30 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     pe_arm_timer(ppm); // PSTransitionTimer
 }
 
-// The supply moves tSrcTransition after the Accept's GoodCRC, or after the
-// verdict window when the chip reports none (docs/policy-engine.md §3).
+// Milliseconds until the supply may move: tSrcTransition after the Accept's
+// GoodCRC, or, when the chip reports no verdict, after the verdict window that
+// opens with the write of the Accept (docs/policy-engine.md §3).
+// UCSI_PPM_NO_TIMEOUT while the Accept is unwritten: the send point has its
+// own deadline. One time read, so no stamp is ahead of it.
+static uint32_t pe_src_transition_remaining_ms(const UcsiPpm* ppm) {
+    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+    uint32_t from = ppm->pe_src_accept_acked_at_ms;
+    uint32_t wait = UCSI_PPM_PE_SRC_TRANSITION_MS;
+    if(!ppm->pe_src_accept_acked) {
+        if(!ucsi_ppm_prl_tx_written(ppm, &from)) {
+            return UCSI_PPM_NO_TIMEOUT;
+        }
+        wait += UCSI_PPM_PE_TX_VERDICT_MS;
+    }
+    const uint32_t since = (uint32_t)(now - from);
+    return since >= wait ? 0u : wait - since;
+}
+
 static void pe_src_command_supply(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply || ppm->pe_src_supply_commanded) {
         return;
     }
-    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-    if(!ppm->pe_src_accept_acked) {
-        if(!pe_timer_expired(ppm, UCSI_PPM_PE_TX_VERDICT_MS)) {
-            return;
-        }
-        ppm->pe_src_accept_acked = true;
-        // From the end of the window, not from the tick that noticed it.
-        ppm->pe_src_accept_acked_at_ms = ppm->pe_timer_start_ms + UCSI_PPM_PE_TX_VERDICT_MS;
-    }
-    if((uint32_t)(now - ppm->pe_src_accept_acked_at_ms) < UCSI_PPM_PE_SRC_TRANSITION_MS) {
+    if(pe_src_transition_remaining_ms(ppm) != 0u) {
         return;
     }
     ppm->pe_src_supply_commanded = true;
@@ -1107,7 +1115,6 @@ static void pe_pr_swap_src_begin_transition_to_off(UcsiPpm* ppm, bool accept_is_
     ppm->pe_src_accept_acked = !accept_is_ours;
     ppm->pe_src_accept_acked_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     pe_set_state(ppm, (int)UcsiPpmPePrSwapSrcTransitionToOff);
-    pe_arm_timer(ppm); // the Accept's verdict window
 }
 
 // True once the supply is off and VBUS is draining.
@@ -1115,15 +1122,7 @@ static bool pe_pr_swap_src_supply_off(UcsiPpm* ppm) {
     if(ppm->pe_src_supply_commanded) {
         return true;
     }
-    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-    if(!ppm->pe_src_accept_acked) {
-        if(!pe_timer_expired(ppm, UCSI_PPM_PE_TX_VERDICT_MS)) {
-            return false;
-        }
-        ppm->pe_src_accept_acked = true;
-        ppm->pe_src_accept_acked_at_ms = ppm->pe_timer_start_ms + UCSI_PPM_PE_TX_VERDICT_MS;
-    }
-    if((uint32_t)(now - ppm->pe_src_accept_acked_at_ms) < UCSI_PPM_PE_SRC_TRANSITION_MS) {
+    if(pe_src_transition_remaining_ms(ppm) != 0u) {
         return false;
     }
     ppm->pe_src_supply_commanded = true;
@@ -2648,12 +2647,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
     case(int)UcsiPpmPePrSwapSrcTransitionToOff: {
         if(!ppm->pe_src_supply_commanded) {
-            // As for a Request: the verdict window, then tSrcTransition.
-            if(!ppm->pe_src_accept_acked) {
-                return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_TX_VERDICT_MS);
-            }
-            const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_src_accept_acked_at_ms);
-            return since >= UCSI_PPM_PE_SRC_TRANSITION_MS ? 0u : UCSI_PPM_PE_SRC_TRANSITION_MS - since;
+            return pe_src_transition_remaining_ms(ppm);
         }
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS);
         return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
@@ -2665,13 +2659,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeSrcTransitionSupply: {
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
         if(!ppm->pe_src_supply_commanded) {
-            // The verdict window on the Accept, then tSrcTransition from it.
-            uint32_t wait = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_TX_VERDICT_MS);
-            if(ppm->pe_src_accept_acked) {
-                const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-                const uint32_t since = (uint32_t)(now - ppm->pe_src_accept_acked_at_ms);
-                wait = since >= UCSI_PPM_PE_SRC_TRANSITION_MS ? 0u : UCSI_PPM_PE_SRC_TRANSITION_MS - since;
-            }
+            const uint32_t wait = pe_src_transition_remaining_ms(ppm);
             return wait < give_up ? wait : give_up;
         }
         if(!ppm->pe_src_supply_ready) return give_up;

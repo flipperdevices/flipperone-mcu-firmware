@@ -267,6 +267,14 @@ UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     return UcsiPpmStatusOk;
 }
 
+bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms) {
+    if(ppm->prl_tx_queue_count > 0u || ppm->prl_tx_retry_pending || ppm->prl_tx_give_up_pending) {
+        return false;
+    }
+    *at_ms = ppm->prl_tx_inflight_at_ms;
+    return true;
+}
+
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
     if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         return UCSI_PPM_NO_TIMEOUT;

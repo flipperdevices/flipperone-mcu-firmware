@@ -51,20 +51,31 @@ static MockI2cTxn g_mock_txns[MOCK_I2C_MAX_TXNS];
 static size_t g_mock_txn_count;
 static uint8_t g_mock_regs[256];
 
+// ucsi_ppm_pe.c keeps its own: the verdict window and tSrcTransition.
+#define TEST_PE_TX_VERDICT_MS     15u
+#define TEST_PE_SRC_TRANSITION_MS 27u
+
 static uint32_t g_mock_time_ms = 0;
+// Added to the clock after every read: the system tick changing between two
+// reads of one function.
+static uint32_t g_mock_time_step_ms = 0;
 static uint32_t mock_time_ms(void* ctx) {
     (void)ctx;
-    return g_mock_time_ms;
+    const uint32_t now = g_mock_time_ms;
+    g_mock_time_ms += g_mock_time_step_ms;
+    return now;
 }
 
 static int g_mock_vbus_source_calls = 0;
 static bool g_mock_vbus_source_last = false;
+static uint32_t g_mock_vbus_source_at_ms = 0;
 // VBUS as the comparator sees it with MEASURE.MEAS_VBUS set.
 static uint16_t g_mock_vbus_mv;
 static void mock_gpio_write_vbus_source(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_source_calls++;
     g_mock_vbus_source_last = value;
+    g_mock_vbus_source_at_ms = g_mock_time_ms;
     if(value) {
         g_mock_vbus_mv = 5000u;
     }
@@ -79,6 +90,7 @@ static void mock_gpio_write_vbus_discharge(void* ctx, bool value) {
 }
 
 static int g_mock_psu_calls = 0;
+static uint32_t g_mock_psu_at_ms = 0;
 static uint16_t g_mock_psu_last_voltage_mv = 0;
 static uint16_t g_mock_psu_last_current_ma = 0;
 static bool g_mock_psu_rail_lags = false;
@@ -87,6 +99,7 @@ static UcsiPpmStatus
     mock_power_supply_set(void* ctx, uint16_t voltage_mv, uint16_t current_limit_ma) {
     (void)ctx;
     g_mock_psu_calls++;
+    g_mock_psu_at_ms = g_mock_time_ms;
     g_mock_psu_last_voltage_mv = voltage_mv;
     g_mock_psu_last_current_ma = current_limit_ma;
     if(g_mock_psu_refuses) return UcsiPpmStatusHalError;
@@ -144,6 +157,7 @@ static void mock_i2c_reset(void) {
     g_mock_fifo_len = 0;
     g_mock_fifo_pos = 0;
     g_mock_time_ms = 0;
+    g_mock_time_step_ms = 0;
     g_mock_vbus_source_calls = 0;
     g_mock_vbus_source_last = false;
     g_mock_psu_calls = 0;
@@ -9137,6 +9151,89 @@ static bool test_pe_pr_swap_received_as_source_accepted(void) {
     return true;
 }
 
+// The verdict window opens with the write of the Accept, not with its
+// queueing: the chip may refuse the write for longer than the window.
+static bool test_pe_pr_swap_supply_stays_on_while_the_accept_is_unwritten(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    mock_txns_reset();
+    g_mock_vbus_source_calls = 0;
+    g_mock_fifos_nack_count = 100;
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    for(unsigned i = 0; i < 9u; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ppm->prl_tx_refused);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+
+    g_mock_fifos_nack_count = 0;
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == TEST_PE_TX_VERDICT_MS + TEST_PE_SRC_TRANSITION_MS);
+    g_mock_time_ms += TEST_PE_TX_VERDICT_MS + TEST_PE_SRC_TRANSITION_MS - 1u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+    g_mock_time_ms += 1;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_source_calls >= 1);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A parked retry of the Accept is not on the wire either.
+static bool test_pe_pr_swap_supply_stays_on_while_the_accept_awaits_a_retry(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    mock_txns_reset();
+    g_mock_vbus_source_calls = 0;
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    ppm->prl_tx_retry_msg = ppm->prl_tx_inflight_msg;
+    ppm->prl_tx_retry_pending = true;
+    ppm->prl_tx_inflight_valid = false;
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+    g_mock_int_n_low = true; // the send point stays shut
+    g_mock_time_ms += TEST_PE_TX_VERDICT_MS + TEST_PE_SRC_TRANSITION_MS;
+    ucsi_ppm_pe_tick(ppm);
+    TEST_ASSERT(ppm->prl_tx_retry_pending);
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The clock moving between two reads of one tick never shortens
+// tSrcTransition, wherever in the wait the tick lands.
+static bool test_pe_pr_swap_supply_off_survives_a_clock_step_inside_the_tick(void) {
+    const uint32_t wait_ms = TEST_PE_TX_VERDICT_MS + TEST_PE_SRC_TRANSITION_MS;
+    for(uint32_t at = 0u; at < wait_ms; at++) {
+        UcsiPpm* ppm = mock_src_ready_rp_1a5();
+        mock_set_vbus_above_safe0v(true);
+        g_mock_vbus_source_calls = 0;
+        simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+        const uint32_t written_at = ppm->prl_tx_inflight_at_ms;
+
+        g_mock_time_ms += at;
+        g_mock_time_step_ms = 1;
+        ucsi_ppm_pe_tick(ppm);
+        g_mock_time_step_ms = 0;
+        if(g_mock_vbus_source_calls > 0) {
+            TEST_ASSERT((uint32_t)(g_mock_vbus_source_at_ms - written_at) >= wait_ms);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 static bool test_pe_pr_swap_received_as_source_rejected_by_policy(void) {
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     ppm->accept_pr_swap = false;
@@ -11160,6 +11257,56 @@ static bool test_pe_src_supply_moves_after_tsrctransition_without_a_verdict(void
     return true;
 }
 
+static bool test_pe_src_supply_waits_while_the_accept_is_unwritten(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    mock_txns_reset();
+    g_mock_fifos_nack_count = 100;
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    for(unsigned i = 0; i < 9u; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ppm->prl_tx_refused);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
+    TEST_ASSERT(g_mock_psu_calls == 0);
+
+    g_mock_fifos_nack_count = 0;
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    g_mock_time_ms += TEST_PE_TX_VERDICT_MS + TEST_PE_SRC_TRANSITION_MS - 1u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_psu_calls == 0);
+    g_mock_time_ms += 1;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_psu_calls == 1);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_supply_survives_a_clock_step_inside_the_tick(void) {
+    const uint32_t wait_ms = TEST_PE_TX_VERDICT_MS + TEST_PE_SRC_TRANSITION_MS;
+    for(uint32_t at = 0u; at < wait_ms; at++) {
+        UcsiPpm* ppm = mock_attach(true);
+        const uint32_t rdo = make_request_rdo(1u, 3000u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+        const uint32_t written_at = ppm->prl_tx_inflight_at_ms;
+
+        g_mock_time_ms += at;
+        g_mock_time_step_ms = 1;
+        ucsi_ppm_pe_tick(ppm);
+        g_mock_time_step_ms = 0;
+        if(g_mock_psu_calls > 0) {
+            TEST_ASSERT((uint32_t)(g_mock_psu_at_ms - written_at) >= wait_ms);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // The product reporting its supply ready before it was told to move is not
 // a PS_RDY: the report belongs to a transition that has not started.
 static bool test_pe_src_supply_ready_before_the_command_is_ignored(void) {
@@ -11745,6 +11892,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_vbus_look_gives_the_comparator_back),
     TEST_ENTRY(test_pe_pr_swap_src_reject_keeps_source),
     TEST_ENTRY(test_pe_pr_swap_received_as_source_accepted),
+    TEST_ENTRY(test_pe_pr_swap_supply_stays_on_while_the_accept_is_unwritten),
+    TEST_ENTRY(test_pe_pr_swap_supply_stays_on_while_the_accept_awaits_a_retry),
+    TEST_ENTRY(test_pe_pr_swap_supply_off_survives_a_clock_step_inside_the_tick),
     TEST_ENTRY(test_pe_pr_swap_received_as_source_rejected_by_policy),
     TEST_ENTRY(test_pe_pr_swap_src_vbus_never_drains_hard_resets),
     TEST_ENTRY(test_pe_pr_swap_src_source_on_timeout_is_error_recovery),
@@ -11840,6 +11990,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_chunked_message_refused_after_tchunkingnotsupported),
     TEST_ENTRY(test_pe_unstructured_vdm_ignored_at_rev2),
     TEST_ENTRY(test_pe_src_supply_moves_after_tsrctransition_without_a_verdict),
+    TEST_ENTRY(test_pe_src_supply_waits_while_the_accept_is_unwritten),
+    TEST_ENTRY(test_pe_src_supply_survives_a_clock_step_inside_the_tick),
     TEST_ENTRY(test_pe_src_supply_ready_before_the_command_is_ignored),
     TEST_ENTRY(test_prl_answer_spoken_over_is_a_soft_reset),
     TEST_ENTRY(test_phy_enable_pd_stops_the_toggle_last),
