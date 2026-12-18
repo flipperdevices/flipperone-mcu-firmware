@@ -87,8 +87,9 @@ static void pd_vbus_source_set(void* context, bool enable) {
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus source %s", enable ? "on" : "off");
     if(enable) {
         // The partner's Request retunes it via pd_power_supply_set.
-        if(!power_bq2579x_set_otg_params(instance->power, 5000, 1500)) {
-            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/1.5A failed");
+        // 3 A, what our Rp advertises to a partner that never Requests.
+        if(!power_bq2579x_set_otg_params(instance->power, 5000, 3000)) {
+            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/3A failed");
         }
         if(!power_bq2579x_otg_enable(instance->power, true)) {
             usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg enable failed");
