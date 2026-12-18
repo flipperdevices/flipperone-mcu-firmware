@@ -7,6 +7,12 @@
 
 #define TAG "Drv2605l"
 
+// Datasheet: LRA_RES_PERIOD step; LRA drive time = DRIVE_TIME * step + offset
+#define DRV2605L_LRA_PERIOD_STEP_NS   (98460)
+#define DRV2605L_DRIVE_TIME_STEP_NS   (100000)
+#define DRV2605L_DRIVE_TIME_OFFSET_NS (500000)
+#define DRV2605L_DRIVE_TIME_MAX       (31)
+
 #ifdef DRV2605L_DEBUG_ENABLE
 #define DRV2605L_DEBUG(...) FURI_LOG_D(__VA_ARGS__)
 #else
@@ -26,6 +32,7 @@ struct Drv2605lCalibrationData {
     uint8_t auto_cal_comp_reg;
     uint8_t auto_cal_bemf_reg;
     uint8_t feedback_reg;
+    uint8_t control1_reg;
 };
 
 static int drv2605l_write_reg(Drv2605l* instance, Drv2605lReg reg, uint8_t* data) {
@@ -77,19 +84,8 @@ FURI_ALWAYS_INLINE void drv2605l_disable(Drv2605l* instance) {
     furi_hal_gpio_write(instance->pin_en, false);
 }
 
-//https://www.ti.com/lit/an/sloa189/sloa189.pdf?ts=1763909348509&ref_url=https%253A%252F%252Fwww.google.com%252F
-bool drv2605l_auto_calibration(Drv2605l* instance) {
-    furi_check(instance);
-
-    uint8_t rated_voltage_reg = 0x53; //Vrms = 2 <--Setting
-    uint8_t overdrive_clamp_reg = 0xA0; //Vmax = 3 <--Setting
-    Drv2605lFeedback feedback_reg = {
-        .n_erm_lra = 1, //LRA
-        .brake_factor = 3, //4x
-        .loop_gain = 1, //Medium
-        .bemf_gain = 2, //LRA: 15x (default)
-    };
-    
+// Rated voltage, overdrive clamp and feedback must be written first
+static bool drv2605l_auto_calibration_pass(Drv2605l* instance) {
     Drv2605lMode mode_reg = {
         .device_reset = 0, //Normal operation
         .standby = 0, //Active mode
@@ -100,36 +96,12 @@ bool drv2605l_auto_calibration(Drv2605l* instance) {
         .go_bit = 1, //Start auto-calibration
     };
 
-    int ret = 0;
-    do {
-        ret = drv2605l_write_reg(instance, Drv2605lRegRatedVoltage, &rated_voltage_reg);
-        if(ret < PICO_OK) {
-            FURI_LOG_E(TAG, "Failed to write Rated Voltage reg for auto-calibration");
-            break;
-        }
-        ret = drv2605l_write_reg(instance, Drv2605lRegOverdriveClamp, &overdrive_clamp_reg);
-        if(ret < PICO_OK) {
-            FURI_LOG_E(TAG, "Failed to write Overdrive Clamp reg for auto-calibration");
-            break;
-        }
-        ret = drv2605l_write_reg(instance, Drv2605lRegFeedback, (uint8_t*)&feedback_reg);
-        if(ret < PICO_OK) {
-            FURI_LOG_E(TAG, "Failed to write Feedback reg for auto-calibration");
-            break;
-        }
-        ret = drv2605l_write_reg(instance, Drv2605lRegMode, (uint8_t*)&mode_reg);
-        if(ret < PICO_OK) {
-            FURI_LOG_E(TAG, "Failed to write Mode reg for auto-calibration");
-            break;
-        }
-        ret = drv2605l_write_reg(instance, Drv2605lRegGo, (uint8_t*)&go_reg);
-        if(ret < PICO_OK) {
-            FURI_LOG_E(TAG, "Failed to start auto-calibration");
-            break;
-        }
-    } while(0);
-
-    if(ret < PICO_OK) {
+    if(drv2605l_write_reg(instance, Drv2605lRegMode, (uint8_t*)&mode_reg) < PICO_OK) {
+        FURI_LOG_E(TAG, "Failed to write Mode reg for auto-calibration");
+        return false;
+    }
+    if(drv2605l_write_reg(instance, Drv2605lRegGo, (uint8_t*)&go_reg) < PICO_OK) {
+        FURI_LOG_E(TAG, "Failed to start auto-calibration");
         return false;
     }
 
@@ -174,6 +146,86 @@ bool drv2605l_auto_calibration(Drv2605l* instance) {
 
     if(status_reg->over_temperature_flag) {
         FURI_LOG_E(TAG, "Auto-calibration failed: over-temperature flag set");
+        return false;
+    }
+
+    return true;
+}
+
+// Sets DRIVE_TIME to half the measured LRA period, so effects start at the resonance
+static bool drv2605l_tune_drive_time(Drv2605l* instance) {
+    uint8_t period = 0;
+    if(drv2605l_read_reg(instance, Drv2605lRegLraResPeriod, &period) < PICO_OK) {
+        FURI_LOG_E(TAG, "Failed to read LRA resonance period");
+        return false;
+    }
+    if(period == 0) {
+        FURI_LOG_E(TAG, "LRA resonance period not measured");
+        return false;
+    }
+
+    int32_t half_period_ns = (int32_t)period * DRV2605L_LRA_PERIOD_STEP_NS / 2;
+    int32_t drive_time = (half_period_ns - DRV2605L_DRIVE_TIME_OFFSET_NS + DRV2605L_DRIVE_TIME_STEP_NS / 2) / DRV2605L_DRIVE_TIME_STEP_NS;
+    if(drive_time < 0) {
+        drive_time = 0;
+    } else if(drive_time > DRV2605L_DRIVE_TIME_MAX) {
+        drive_time = DRV2605L_DRIVE_TIME_MAX;
+    }
+
+    uint8_t control1 = 0;
+    if(drv2605l_read_reg(instance, Drv2605lRegControl1, &control1) < PICO_OK) {
+        FURI_LOG_E(TAG, "Failed to read Control1 reg");
+        return false;
+    }
+    Drv2605lControl1* control1_reg = (Drv2605lControl1*)&control1;
+    control1_reg->drive_time = (uint8_t)drive_time;
+    if(drv2605l_write_reg(instance, Drv2605lRegControl1, &control1) < PICO_OK) {
+        FURI_LOG_E(TAG, "Failed to write Control1 reg");
+        return false;
+    }
+
+    FURI_LOG_I(TAG, "LRA resonance %lu Hz (period %u), drive time %ld", 1000000000UL / ((uint32_t)period * DRV2605L_LRA_PERIOD_STEP_NS), period, drive_time);
+    return true;
+}
+
+//https://www.ti.com/lit/an/sloa189/sloa189.pdf?ts=1763909348509&ref_url=https%253A%252F%252Fwww.google.com%252F
+bool drv2605l_auto_calibration(Drv2605l* instance) {
+    furi_check(instance);
+
+    uint8_t rated_voltage_reg = 0x53; //Vrms = 2 <--Setting
+    uint8_t overdrive_clamp_reg = 0xA0; //Vmax = 3 <--Setting
+    Drv2605lFeedback feedback_reg = {
+        .n_erm_lra = 1, //LRA
+        .brake_factor = 3, //4x
+        .loop_gain = 1, //Medium
+        .bemf_gain = 2, //LRA: 15x (default)
+    };
+
+    int ret = 0;
+    do {
+        ret = drv2605l_write_reg(instance, Drv2605lRegRatedVoltage, &rated_voltage_reg);
+        if(ret < PICO_OK) {
+            FURI_LOG_E(TAG, "Failed to write Rated Voltage reg for auto-calibration");
+            break;
+        }
+        ret = drv2605l_write_reg(instance, Drv2605lRegOverdriveClamp, &overdrive_clamp_reg);
+        if(ret < PICO_OK) {
+            FURI_LOG_E(TAG, "Failed to write Overdrive Clamp reg for auto-calibration");
+            break;
+        }
+        ret = drv2605l_write_reg(instance, Drv2605lRegFeedback, (uint8_t*)&feedback_reg);
+        if(ret < PICO_OK) {
+            FURI_LOG_E(TAG, "Failed to write Feedback reg for auto-calibration");
+            break;
+        }
+    } while(0);
+
+    if(ret < PICO_OK) {
+        return false;
+    }
+
+    // Calibration depends on DRIVE_TIME: measure the resonance, retune, calibrate again
+    if(!drv2605l_auto_calibration_pass(instance) || !drv2605l_tune_drive_time(instance) || !drv2605l_auto_calibration_pass(instance)) {
         return false;
     }
 
@@ -222,6 +274,11 @@ bool drv2605l_get_calibration_data(Drv2605l* instance, Drv2605lCalibrationData* 
             FURI_LOG_E(TAG, "Failed to read Feedback reg");
             break;
         }
+        ret = drv2605l_read_reg(instance, Drv2605lRegControl1, (uint8_t*)&calib_data->control1_reg);
+        if(ret < PICO_OK) {
+            FURI_LOG_E(TAG, "Failed to read Control1 reg");
+            break;
+        }
     } while(0);
     return ret >= PICO_OK;
 }
@@ -256,6 +313,11 @@ bool drv2605l_set_calibration_data(Drv2605l* instance, const Drv2605lCalibration
             FURI_LOG_E(TAG, "Failed to write Feedback reg");
             break;
         }
+        ret = drv2605l_write_reg(instance, Drv2605lRegControl1, (uint8_t*)&calib_data->control1_reg);
+        if(ret < PICO_OK) {
+            FURI_LOG_E(TAG, "Failed to write Control1 reg");
+            break;
+        }
     } while(0);
 
     return ret >= PICO_OK;
@@ -278,7 +340,7 @@ static bool drv2605l_load_settings(Drv2605l* instance) {
     Drv2605lControl1 control1_reg = {
         .startup_boost = 1, //enabled
         .ac_couple = 0, //DC coupled
-        .drive_time = 19, // <--Setting
+        .drive_time = 16, // Half period measured on the fitted LRA; auto-calibration retunes it
     };
     Drv2605lControl2 control2_reg = {
         .bidir_input = 1, //Bidir input
@@ -376,7 +438,7 @@ Drv2605l* drv2605l_init(const FuriHalI2cBusHandle* i2c_handle, const GpioPin* pi
         if(!drv2605l_load_settings(instance)) {
             FURI_LOG_E(TAG, "Failed to load settings");
         }
-        
+
         drv2605l_disable(instance);
     } else {
         FURI_LOG_E(TAG, "DRV2605L device not ready at address 0x%02X", instance->address);
