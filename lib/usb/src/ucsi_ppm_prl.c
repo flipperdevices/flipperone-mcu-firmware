@@ -247,6 +247,16 @@ void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm) {
     ppm->prl_tx_collisions = 0u;
 }
 
+bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm) {
+    const bool any = ppm->prl_tx_queue_count > 0u || ppm->prl_tx_retry_pending || ppm->prl_tx_give_up_pending;
+    ppm->prl_tx_queue_count = 0u;
+    ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_give_up_pending = false;
+    ppm->prl_tx_refused = false;
+    ppm->prl_tx_collisions = 0u;
+    return any;
+}
+
 // Queued, not sent: PE answers from inside the drain, and transmitting there
 // drives CC while frames are still being read out (docs/protocol.md §5).
 UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {

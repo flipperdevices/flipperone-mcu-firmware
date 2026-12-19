@@ -606,8 +606,12 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
     }
 
     if(best_pos == 0u && ucsi_ppm_pdo_is_fixed(ppm->pe_received_pdos[0])) {
+        // vSafe5V is always requested; no more of it than our own list holds.
+        const uint32_t pdo = ppm->pe_received_pdos[0];
+        const uint16_t offered_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
+        const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, ucsi_ppm_pdo_fixed_voltage_mv(pdo));
         best_pos = 1u;
-        *out_current_ma = ucsi_ppm_pdo_fixed_current_ma(ppm->pe_received_pdos[0]);
+        *out_current_ma = offered_ma < allowed_ma ? offered_ma : allowed_ma;
     }
     return best_pos;
 }
@@ -704,11 +708,41 @@ static void pe_src_after_reject(UcsiPpm* ppm) {
     }
 }
 
+// A transmit verdict is about one frame, the last written to the chip, and
+// the state alone does not say which: an answer may sit in the queue behind
+// an earlier frame of ours.
+static bool pe_tx_verdict_is_for(const UcsiPpm* ppm, uint8_t msg_type, bool data) {
+    const uint16_t header = ppm->prl_tx_inflight_msg.header;
+    return (header & 0x1Fu) == msg_type && (((header >> 12) & 0x07u) != 0u) == data;
+}
+
+// Whether the verdict is for the message the state waits for an answer to.
+static bool pe_tx_verdict_is_for_the_awaited(const UcsiPpm* ppm) {
+    switch(ppm->pe_state) {
+    case(int)UcsiPpmPeSnkWaitForAccept:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_REQUEST_DATA, true);
+    case(int)UcsiPpmPeWaitForSoftResetAccept:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_SOFT_RESET, false);
+    case(int)UcsiPpmPeWaitForDrSwapResponse:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_DR_SWAP, false);
+    case(int)UcsiPpmPePrSwapSnkSendSwap:
+    case(int)UcsiPpmPePrSwapSrcSendSwap:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_PR_SWAP, false);
+    case(int)UcsiPpmPeSrcReadvertise:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, true);
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_GET_SINK_CAP, false);
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        return pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, false);
+    default:
+        return false;
+    }
+}
+
 // An acknowledged advertisement is the list the partner holds; with no
 // verdict from the chip the Request settles it (pe_src_handle_request).
 static void pe_src_caps_acknowledged(UcsiPpm* ppm) {
-    const uint16_t header = ppm->prl_tx_inflight_msg.header;
-    const bool caps = (header & 0x1Fu) == PD_MSG_TYPE_SOURCE_CAPS_DATA && ((header >> 12) & 0x07u) != 0u;
+    const bool caps = pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, true);
     if(caps && ppm->pe_src_caps_sent_unseen) {
         ppm->pe_src_caps_seen = ppm->pe_src_caps_sent;
         ppm->pe_src_caps_sent_unseen = false;
@@ -772,6 +806,16 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // The Request the acknowledged advertisement was waiting for.
     ppm->pe_src_caps_acked = false;
 
+    // An advertisement the partner has not seen, queued or parked for a retry,
+    // would go out in the middle of the transition and draw a second Request:
+    // it is taken back and advertised again from Ready.
+    if(ppm->pe_src_caps_sent_unseen) {
+        ppm->pe_src_caps_sent_unseen = false;
+        (void)ucsi_ppm_prl_drop_unsent(ppm);
+        UCSI_LOG_I(ppm, "request for the list before the last: that advertisement waits for ready");
+        (void)pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
+    }
+
     if(!pe_send_control(ppm, PD_MSG_TYPE_ACCEPT)) {
         pe_to_error(ppm);
         return;
@@ -782,6 +826,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     ppm->pe_src_supply_ready = false;
     ppm->pe_src_supply_commanded = false;
     ppm->pe_src_accept_acked = false;
+    ppm->pe_src_ps_rdy_sent = false;
     pe_set_state(ppm, (int)UcsiPpmPeSrcTransitionSupply);
     pe_arm_timer(ppm); // PSTransitionTimer
 }
@@ -825,7 +870,7 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
 // comparator: it is a statement about the wire.
 static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
-    if(!ppm->pe_src_supply_commanded || !ppm->pe_src_supply_ready) {
+    if(!ppm->pe_src_supply_commanded || !ppm->pe_src_supply_ready || ppm->pe_src_ps_rdy_sent) {
         return;
     }
     if(!ucsi_ppm_tc_src_vbus_at(ppm, ppm->pe_src_pending_voltage_mv)) {
@@ -835,6 +880,26 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
         pe_to_error(ppm);
         return;
     }
+    ppm->pe_src_ps_rdy_sent = true;
+}
+
+// Milliseconds until a PS_RDY with no verdict from the chip counts as
+// delivered: the verdict window from its write. UCSI_PPM_NO_TIMEOUT while it
+// is unwritten, or not sent at all.
+static uint32_t pe_src_ps_rdy_remaining_ms(const UcsiPpm* ppm) {
+    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+    uint32_t written_at;
+    if(!ppm->pe_src_ps_rdy_sent || !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    const uint32_t since = (uint32_t)(now - written_at);
+    return since >= UCSI_PPM_PE_TX_VERDICT_MS ? 0u : UCSI_PPM_PE_TX_VERDICT_MS - since;
+}
+
+// The contract is in place once the partner has PS_RDY, not once it is
+// queued: until then the OPM and the product are shown the old terms.
+static void pe_src_contract_in_place(UcsiPpm* ppm) {
+    ppm->pe_src_ps_rdy_sent = false;
     ppm->pe_negotiated_voltage_mv = ppm->pe_src_pending_voltage_mv;
     ppm->pe_negotiated_current_ma = ppm->pe_src_pending_current_ma;
     ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
@@ -1825,6 +1890,12 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         return;
     }
 
+    // A PS_RDY past its verdict window is delivered whether or not the tick
+    // has said so yet.
+    if(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply && pe_src_ps_rdy_remaining_ms(ppm) == 0u) {
+        pe_src_contract_in_place(ppm);
+    }
+
     if(pe_unexpected_message(ppm, msg)) {
         return;
     }
@@ -2330,26 +2401,31 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeSrcReadvertise:
         case(int)UcsiPpmPeWaitForPartnerSinkCaps:
         case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+            if(!pe_tx_verdict_is_for_the_awaited(ppm)) {
+                break;
+            }
             // The partner has our message: the AMS is under way.
             ppm->pe_ams_started = true;
             pe_arm_timer(ppm);
             break;
-        case(int)UcsiPpmPePrSwapSnkWaitForSourceOff: {
+        case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
             // PSSourceOff runs from the GoodCRC of the Accept we sent (PD R3.2
             // §7.31.5.2); after an Accept we received it was armed on the
             // reception.
-            const uint16_t header = ppm->prl_tx_inflight_msg.header;
-            const bool accept = (header & 0x1Fu) == PD_MSG_TYPE_ACCEPT && ((header >> 12) & 0x07u) == 0u;
-            if(accept) {
+            if(pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_ACCEPT, false)) {
                 pe_arm_timer(ppm);
             }
             break;
-        }
         case(int)UcsiPpmPeSrcTransitionSupply:
+            if(ppm->pe_src_ps_rdy_sent && pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_PS_RDY, false)) {
+                pe_src_contract_in_place(ppm);
+                break;
+            }
+            // fallthrough
         case(int)UcsiPpmPePrSwapSrcTransitionToOff:
             // The Accept's GoodCRC starts tSrcTransition (pe_src_command_supply,
             // pe_pr_swap_src_supply_off).
-            if(!ppm->pe_src_accept_acked) {
+            if(!ppm->pe_src_accept_acked && pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_ACCEPT, false)) {
                 ppm->pe_src_accept_acked = true;
                 ppm->pe_src_accept_acked_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
             }
@@ -2358,9 +2434,9 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             // An acknowledged advertisement starts SenderResponse
             // (docs/policy-engine.md §3). The PS_RDY that ended a PR_Swap into
             // this state gets its GoodCRC here too.
-            const uint16_t header = ppm->prl_tx_inflight_msg.header;
-            const bool caps = (header & 0x1Fu) == PD_MSG_TYPE_SOURCE_CAPS_DATA && ((header >> 12) & 0x07u) != 0u;
-            if(!caps) break;
+            if(!pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, true)) {
+                break;
+            }
             ppm->pe_src_caps_acked = true;
             pe_arm_timer(ppm);
             break;
@@ -2385,8 +2461,7 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPeSrcSendCapabilities: {
             // Our PS_RDY that ended a PR_Swap into this state, unacknowledged:
             // Error Recovery (PD R3.2 §9.2.20.4.6).
-            const uint16_t header = ppm->prl_tx_inflight_msg.header;
-            if((header & 0x1Fu) == PD_MSG_TYPE_PS_RDY && ((header >> 12) & 0x07u) == 0u) {
+            if(pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_PS_RDY, false)) {
                 pe_error_recovery(ppm, "ps_rdy not acknowledged");
                 break;
             }
@@ -2618,6 +2693,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPeSrcTransitionSupply:
         pe_src_command_supply(ppm);
         pe_src_try_ps_rdy(ppm);
+        if(pe_src_ps_rdy_remaining_ms(ppm) == 0u) {
+            pe_src_contract_in_place(ppm);
+        }
         if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) break;
         if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
         break;
@@ -2734,6 +2812,10 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
         if(!ppm->pe_src_supply_commanded) {
             const uint32_t wait = pe_src_transition_remaining_ms(ppm);
+            return wait < give_up ? wait : give_up;
+        }
+        if(ppm->pe_src_ps_rdy_sent) {
+            const uint32_t wait = pe_src_ps_rdy_remaining_ms(ppm);
             return wait < give_up ? wait : give_up;
         }
         if(!ppm->pe_src_supply_ready) return give_up;

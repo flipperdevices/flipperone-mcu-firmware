@@ -454,6 +454,9 @@ struct UcsiPpm {
     bool pe_src_accept_acked;
     uint32_t pe_src_accept_acked_at_ms;
     bool pe_src_supply_commanded;
+    // SrcTransitionSupply: PS_RDY is queued; the contract waits for it to
+    // reach the partner.
+    bool pe_src_ps_rdy_sent;
     // The first message of the AMS this state waits on has been acknowledged.
     // From then on a message the state does not expect is a Protocol Error;
     // before, the partner never saw ours and its message is handled as from

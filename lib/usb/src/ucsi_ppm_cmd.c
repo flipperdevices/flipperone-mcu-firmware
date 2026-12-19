@@ -729,13 +729,18 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
     }
     for(uint8_t i = 0; i < list->count; ++i) {
         const bool fixed = ucsi_ppm_pdo_is_fixed(list->pdos[i]);
-        if(!fixed || (i == 0u && ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[0]) != 5000u)) {
+        // A PDO with no current offers or asks nothing, and a sink list of
+        // them leaves PDO selection nothing to bound a Request by.
+        const bool empty = fixed && ucsi_ppm_pdo_fixed_current_ma(list->pdos[i]) == 0u;
+        if(!fixed || empty || (i == 0u && ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[0]) != 5000u)) {
             UCSI_LOG_W(
                 ppm,
                 "set_pdos pdo%u %08lX refused: %s",
                 (unsigned)(i + 1u),
                 (unsigned long)list->pdos[i],
-                fixed ? "the first must be 5 V" : "not a fixed supply");
+                !fixed ? "not a fixed supply" :
+                empty  ? "no current" :
+                         "the first must be 5 V");
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
     }
