@@ -266,6 +266,10 @@ struct UcsiPpm {
     // A fall of VBUS went unheeded because a PR_Swap had it coming; looked
     // at again once the swap no longer explains it.
     bool tc_vbus_fall_unheeded;
+    // Its VBUSOK read failed at tc_vbus_fall_read_at_ms: tried again a poll
+    // period later.
+    bool tc_vbus_fall_read_failed;
+    uint32_t tc_vbus_fall_read_at_ms;
     // AttachWait.SRC has the product's discharge path on while VBUS is
     // above vSafe0V.
     bool tc_attach_wait_discharging;

@@ -428,9 +428,7 @@ static void pd_apply_input_limits(Pd* instance) {
         instance->input_limits_dirty |= failed;
         FURI_CRITICAL_EXIT();
         furi_event_loop_timer_start(instance->input_limits_retry_timer, instance->input_limits_retry_ms);
-        if(instance->input_limits_retry_ms < PD_INPUT_LIMITS_RETRY_MAX_MS) {
-            instance->input_limits_retry_ms *= 2u;
-        }
+        instance->input_limits_retry_ms = MIN(instance->input_limits_retry_ms * 2u, PD_INPUT_LIMITS_RETRY_MAX_MS);
     }
 }
 

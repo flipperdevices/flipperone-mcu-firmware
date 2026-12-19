@@ -499,6 +499,7 @@ static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             // The edge will not come again: the tick looks once the swap is
             // over, however it ends.
             ppm->tc_vbus_fall_unheeded = true;
+            ppm->tc_vbus_fall_read_failed = false;
             return;
         }
         tc_snk_vbus_lost(ppm);
@@ -695,7 +696,7 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
         return UCSI_PPM_NO_TIMEOUT;
     }
     if(ppm->tc_vbus_fall_unheeded) {
-        return 0u;
+        return ppm->tc_vbus_fall_read_failed ? tc_remaining_ms(ppm, ppm->tc_vbus_fall_read_at_ms, UCSI_PPM_TC_VBUS_POLL_MS) : 0u;
     }
 
     uint32_t next = UCSI_PPM_NO_TIMEOUT;
@@ -859,11 +860,17 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
 
     // A swap that ended some other way than with the partner's VBUS back:
     // the fall it explained is a fall after all.
-    if(ppm->tc_vbus_fall_unheeded) {
-        ppm->tc_vbus_fall_unheeded = false;
+    // A failed read keeps the fall pending, read again a poll period later.
+    if(ppm->tc_vbus_fall_unheeded && (!ppm->tc_vbus_fall_read_failed || tc_remaining_ms(ppm, ppm->tc_vbus_fall_read_at_ms, UCSI_PPM_TC_VBUS_POLL_MS) == 0u)) {
         bool vbus_ok = false;
-        if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk && !vbus_ok) {
-            tc_snk_vbus_lost(ppm);
+        if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk) {
+            ppm->tc_vbus_fall_unheeded = false;
+            if(!vbus_ok) {
+                tc_snk_vbus_lost(ppm);
+            }
+        } else {
+            ppm->tc_vbus_fall_read_failed = true;
+            ppm->tc_vbus_fall_read_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
         }
     }
 

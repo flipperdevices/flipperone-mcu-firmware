@@ -9185,6 +9185,90 @@ static bool test_pe_snk_wait_retry_does_not_outlive_its_sink_caps(void) {
     return true;
 }
 
+// A list cut while our Request is out binds whatever the partner answers:
+// after a Wait the retry does not go, the contract stays, and the OPM that
+// asked for more hears it did not get it.
+static bool test_pe_snk_caps_cut_before_a_wait_drop_the_retry(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+
+    const uint32_t snk = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &snk, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    ppm->connector_status_change = 0u;
+    ppm->error_info = 0u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    mock_txns_reset();
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same list cut, answered with Accept: the contract the partner grants
+// on the old list is asked down to the new one once it is in place.
+static bool test_pe_snk_caps_cut_before_an_accept_ask_again(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
+
+    const uint32_t snk = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &snk, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(((ppm->pe_current_rdo >> 10) & 0x3FFu) == 100u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The fall looked at after the swap survives a failed VBUSOK read: read
+// again a poll period later, not forgotten.
+static bool test_tc_snk_vbus_gone_after_a_failed_pr_swap_survives_a_failed_read(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_snk_rp_settled(ppm);
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_vbus_changed(ppm, false);
+    TEST_ASSERT(!ppm->tc_vbus_lost);
+
+    g_mock_read_fail_reg = Fusb302RegStatus0;
+    g_mock_read_fail_count = 1;
+    simulate_hard_reset_rx(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_read_fail_count == 0u);
+    TEST_ASSERT(ppm->tc_vbus_fall_unheeded);
+    TEST_ASSERT(ucsi_ppm_tc_next_timeout_ms(ppm) > 0u);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
+    TEST_ASSERT(ppm->tc_vbus_lost);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The verdict PE hears names the frame it is about: a PS_RDY the chip never
 // took is not the frame written before it.
 static bool test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery(void) {
@@ -12444,6 +12528,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_snk_vbus_gone_is_noticed_after_a_failed_pr_swap),
     TEST_ENTRY(test_prl_repeated_request_over_our_accept_is_a_duplicate),
     TEST_ENTRY(test_pe_snk_wait_retry_does_not_outlive_its_sink_caps),
+    TEST_ENTRY(test_pe_snk_caps_cut_before_a_wait_drop_the_retry),
+    TEST_ENTRY(test_pe_snk_caps_cut_before_an_accept_ask_again),
+    TEST_ENTRY(test_tc_snk_vbus_gone_after_a_failed_pr_swap_survives_a_failed_read),
     TEST_ENTRY(test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery),
     TEST_ENTRY(test_set_power_level_refuses_a_position_that_changed_voltage),
     TEST_ENTRY(test_pe_snk_wait_cap_timeout_triggers_hard_reset),

@@ -1173,6 +1173,10 @@ static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return;
     UCSI_LOG_W(ppm, "parked %s dropped: %s", pe_deferred_ams_name((PeDeferredAms)ppm->pe_deferred_ams), why);
     const bool ours = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsPartnerCaps;
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsSnkReselect) {
+        // A retry held back for it names the list it replaced.
+        ppm->pe_snk_request_retry_pending = false;
+    }
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
     if(ours) {
         // A query of our own: its list stays empty, not asked again.
@@ -2366,14 +2370,22 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
-    if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) {
+    if(ppm->tc_role_is_src) {
         return UcsiPpmStatusOk;
     }
-    if(ppm->pe_received_pdo_count == 0u) {
+    // A Request of ours in flight was cut to the old list, and whatever the
+    // partner answers, Accept or Wait, would bind us to it: the selection
+    // runs again from Ready, against the contract that answer leaves.
+    if(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept || ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy) {
+        return pe_defer_ams(ppm, PeDeferredAmsSnkReselect, 0u, false);
+    }
+    if(!ppm->pe_explicit_contract || ppm->pe_received_pdo_count == 0u) {
         return UcsiPpmStatusOk;
     }
     // A Request waiting out a Wait was cut to the old list. The selection
-    // below asks again if the new one still wants more than the contract.
+    // below asks again if the new one still wants more than the contract;
+    // if not, the AMS that Request served ends without what it asked for.
+    const bool retry_cut = ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
     ppm->pe_snk_request_retry_pending = false;
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry) {
         ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
@@ -2382,11 +2394,17 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     uint16_t current_ma = 0u;
     const uint8_t pos = pe_select_pdo(ppm, &current_ma);
     if(pos == 0u) {
+        if(retry_cut) {
+            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+        }
         return UcsiPpmStatusOk;
     }
     const uint32_t rdo = pe_build_rdo(pos, current_ma, true);
     if(rdo == ppm->pe_contract_rdo) {
         UCSI_LOG_I(ppm, "sink caps replaced, the contract still fits");
+        if(retry_cut) {
+            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+        }
         return UcsiPpmStatusOk;
     }
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
@@ -2616,7 +2634,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         }
         break;
     case(int)UcsiPpmPeSnkReady:
-        if(ppm->pe_snk_request_retry_pending && pe_timer_expired(ppm, UCSI_PPM_PE_SINK_REQUEST_MS)) {
+        // A re-selection parked meanwhile decides instead: the retry names
+        // the list it replaced.
+        if(ppm->pe_snk_request_retry_pending && pe_timer_expired(ppm, UCSI_PPM_PE_SINK_REQUEST_MS) &&
+           ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsSnkReselect) {
             ppm->pe_snk_request_retry_pending = false;
             (void)pe_snk_retry_request(ppm);
         }
@@ -2834,7 +2855,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
     case(int)UcsiPpmPeSnkReady:
-        if(!ppm->pe_snk_request_retry_pending) {
+        if(!ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsSnkReselect) {
             return UCSI_PPM_NO_TIMEOUT;
         }
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
