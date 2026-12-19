@@ -79,5 +79,11 @@ bool power_consumption_cli(PipeSide* pipe, FuriString* args) {
         }
         furi_delay_ms(500);
     }
+
+    for(uint32_t ina = 0; ina < 5; ina++) {
+        if(ina4230_add[ina]) {
+            ina4230_deinit(ina4230_add[ina]);
+        }
+    }
     return true;
 }
