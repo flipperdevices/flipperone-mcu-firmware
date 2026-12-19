@@ -50,8 +50,10 @@ typedef struct {
     UcsiPpmContractInfo contract;
 } UsbPdEvent;
 
-/** Start or stop sourcing VBUS. Worker thread. */
-typedef void (*UsbPdVbusSourceFn)(void* context, bool enable);
+/** Start or stop sourcing VBUS. Worker thread. Return false when the supply
+ * could not be started, leaving it off: the port then goes through Error
+ * Recovery. The result of a stop is not looked at. */
+typedef bool (*UsbPdVbusSourceFn)(void* context, bool enable);
 
 /** Switch the VBUS discharge path. On while VBUS drains to vSafe0V after
  * vbus_source_set(false) in a source-to-sink PR_Swap or a Hard Reset as

@@ -363,10 +363,14 @@ struct UcsiPpm {
     bool pe_partner_src_known;
     // 1-based.
     uint8_t pe_requested_pdo_index;
-    // As a sink set at PS_RDY, current from our RDO; as a source set at the
-    // Accept, current from the PDO.
+    // The contract in place, set at PS_RDY: as a sink with the current of our
+    // RDO, as a source with the PDO's.
     uint16_t pe_negotiated_voltage_mv;
     uint16_t pe_negotiated_current_ma;
+    // What the Request we Accepted as a source asks of the supply, the
+    // contract once PS_RDY is out. Read in SrcTransitionSupply only.
+    uint16_t pe_src_pending_voltage_mv;
+    uint16_t pe_src_pending_current_ma;
     // The Request behind the contract in place, as PS_RDY sealed it.
     // pe_requested_pdo_index and pe_current_rdo run ahead of it while a
     // renegotiation is out, and are restored from it when the Source Rejects
@@ -392,12 +396,19 @@ struct UcsiPpm {
     bool pe_src_recover_vbus_off;
     // SrcRecover: VBUS has drained to vSafe0V and tSrcRecover is running.
     bool pe_src_recover_drained;
-    // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none. Every
-    // Source_Capabilities we send and every Request we judge goes through
-    // pe_src_advertised_caps, which applies them. Cleared on detach, reset
-    // and SET_PDOS, kept across a Hard Reset.
+    // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none,
+    // applied by pe_src_build_caps to every Source_Capabilities we send.
+    // Cleared on detach, reset and SET_PDOS, kept across a Hard Reset.
     uint32_t pe_src_max_power_mw;
     uint16_t pe_src_max_current_ma;
+    // The list a Request is judged by is the one the partner holds, not
+    // config.source_caps: SET_PDOS, SET_POWER_LEVEL and PPM_RESET change that
+    // at once, while the advertisement may wait for tSinkTx. `sent` is the
+    // last one handed to the protocol layer; it becomes `seen` at the first
+    // Request that finds it written to the chip.
+    UcsiPpmPdoList pe_src_caps_sent;
+    UcsiPpmPdoList pe_src_caps_seen;
+    bool pe_src_caps_sent_unseen;
     // The RDO of the Request last made: ours as a sink, the partner's as a
     // source.
     uint32_t pe_current_rdo;

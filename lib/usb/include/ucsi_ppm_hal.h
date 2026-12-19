@@ -51,6 +51,11 @@ typedef bool (*UcsiPpmGpioReadFn)(void* ctx);
 
 typedef void (*UcsiPpmGpioWriteFn)(void* ctx, bool value);
 
+/** Starts or stops sourcing VBUS. Return false when the supply could not be
+ * started, leaving it off: the port then goes through Error Recovery. The
+ * result of a stop is not looked at. */
+typedef bool (*UcsiPpmVbusSourceFn)(void* ctx, bool enable);
+
 typedef UcsiPpmStatus (*UcsiPpmPowerSupplySetFn)(
     void* ctx,
     uint16_t voltage_mv,

@@ -318,7 +318,7 @@ static bool pe_send_control_first(UcsiPpm* ppm, uint8_t msg_type) {
 // config.source_caps under the SET_POWER_LEVEL caps. False when the list is
 // empty or the power cap would drop the vSafe5V PDO, which must come first
 // (PD R3.2 §6.4.1.1).
-static bool pe_src_advertised_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
+static bool pe_src_build_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
     const UcsiPpmPdoList* list = &ppm->config.source_caps;
     out->count = 0u;
     for(uint8_t i = 0; i < list->count; ++i) {
@@ -354,7 +354,7 @@ static uint32_t pe_pdo_on_wire(uint32_t pdo, uint8_t position) {
 // Get_Source_Cap is inside the partner's.
 static bool pe_src_send_caps(UcsiPpm* ppm, bool ams_first) {
     UcsiPpmPdoList caps;
-    if(!pe_src_advertised_caps(ppm, &caps)) {
+    if(!pe_src_build_caps(ppm, &caps)) {
         return false;
     }
     const UcsiPpmPdoList* list = &caps;
@@ -370,7 +370,12 @@ static bool pe_src_send_caps(UcsiPpm* ppm, bool ams_first) {
     }
     // Any advertisement ends PE_SRC_Wait_New_Capabilities.
     ppm->pe_src_wait_new_caps = false;
-    return ucsi_ppm_prl_send_message(ppm, &msg) == UcsiPpmStatusOk;
+    if(ucsi_ppm_prl_send_message(ppm, &msg) != UcsiPpmStatusOk) {
+        return false;
+    }
+    ppm->pe_src_caps_sent = caps;
+    ppm->pe_src_caps_sent_unseen = true;
+    return true;
 }
 
 static bool pe_send_sink_caps(UcsiPpm* ppm) {
@@ -699,6 +704,17 @@ static void pe_src_after_reject(UcsiPpm* ppm) {
     }
 }
 
+// An acknowledged advertisement is the list the partner holds; with no
+// verdict from the chip the Request settles it (pe_src_handle_request).
+static void pe_src_caps_acknowledged(UcsiPpm* ppm) {
+    const uint16_t header = ppm->prl_tx_inflight_msg.header;
+    const bool caps = (header & 0x1Fu) == PD_MSG_TYPE_SOURCE_CAPS_DATA && ((header >> 12) & 0x07u) != 0u;
+    if(caps && ppm->pe_src_caps_sent_unseen) {
+        ppm->pe_src_caps_seen = ppm->pe_src_caps_sent;
+        ppm->pe_src_caps_sent_unseen = false;
+    }
+}
+
 // PE_SRC_Negotiate_Capability. A Request we cannot serve gets Reject and
 // leaves the state as it was (docs/policy-engine.md §3): a partner must not
 // be able to park the port with one bad message.
@@ -709,10 +725,16 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 
     const uint32_t rdo = msg->objects[0];
     const uint8_t obj_pos = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
-    UcsiPpmPdoList caps;
-    (void)pe_src_advertised_caps(ppm, &caps);
-    if(obj_pos == 0u || obj_pos > caps.count) {
-        UCSI_LOG_W(ppm, "request for pdo%u, we advertise %u: reject", (unsigned)obj_pos, (unsigned)caps.count);
+    // An advertisement still queued or parked for a retry is not what this
+    // Request answers.
+    uint32_t written_at;
+    if(ppm->pe_src_caps_sent_unseen && ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+        ppm->pe_src_caps_seen = ppm->pe_src_caps_sent;
+        ppm->pe_src_caps_sent_unseen = false;
+    }
+    const UcsiPpmPdoList* caps = &ppm->pe_src_caps_seen;
+    if(obj_pos == 0u || obj_pos > caps->count) {
+        UCSI_LOG_W(ppm, "request for pdo%u, the partner holds %u: reject", (unsigned)obj_pos, (unsigned)caps->count);
         if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
             pe_to_error(ppm);
             return;
@@ -721,7 +743,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         return;
     }
 
-    const uint32_t pdo = caps.pdos[obj_pos - 1u];
+    const uint32_t pdo = caps->pdos[obj_pos - 1u];
     if(!ucsi_ppm_pdo_is_fixed(pdo)) {
         // We advertise Fixed PDOs only; anything else is a bug.
         (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
@@ -745,8 +767,8 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 
     ppm->pe_requested_pdo_index = obj_pos;
     ppm->pe_current_rdo = rdo;
-    ppm->pe_negotiated_voltage_mv = voltage_mv;
-    ppm->pe_negotiated_current_ma = current_ma;
+    ppm->pe_src_pending_voltage_mv = voltage_mv;
+    ppm->pe_src_pending_current_ma = current_ma;
     // The Request the acknowledged advertisement was waiting for.
     ppm->pe_src_caps_acked = false;
 
@@ -791,8 +813,8 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
         return;
     }
     ppm->pe_src_supply_commanded = true;
-    const uint16_t voltage_mv = ppm->pe_negotiated_voltage_mv;
-    const uint16_t current_ma = ppm->pe_negotiated_current_ma;
+    const uint16_t voltage_mv = ppm->pe_src_pending_voltage_mv;
+    const uint16_t current_ma = ppm->pe_src_pending_current_ma;
     if(ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma) != UcsiPpmStatusOk) {
         UCSI_LOG_W(ppm, "supply refused %u mV %u mA", (unsigned)voltage_mv, (unsigned)current_ma);
         pe_request_hard_reset(ppm);
@@ -806,11 +828,15 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     if(!ppm->pe_src_supply_commanded || !ppm->pe_src_supply_ready) {
         return;
     }
-    if(!ucsi_ppm_tc_src_vbus_at(ppm, ppm->pe_negotiated_voltage_mv)) return;
+    if(!ucsi_ppm_tc_src_vbus_at(ppm, ppm->pe_src_pending_voltage_mv)) {
+        return;
+    }
     if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
         pe_to_error(ppm);
         return;
     }
+    ppm->pe_negotiated_voltage_mv = ppm->pe_src_pending_voltage_mv;
+    ppm->pe_negotiated_current_ma = ppm->pe_src_pending_current_ma;
     ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
     ppm->pe_contract_rdo = ppm->pe_current_rdo;
     ppm->pe_explicit_contract = true;
@@ -1126,7 +1152,7 @@ static bool pe_pr_swap_src_supply_off(UcsiPpm* ppm) {
         return false;
     }
     ppm->pe_src_supply_commanded = true;
-    ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+    (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
     // Nothing else of ours pulls VBUS down once the supply is off.
     if(ppm->config.gpio_write_vbus_discharge) {
         ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, true);
@@ -1149,8 +1175,18 @@ static void pe_src_begin_recover(UcsiPpm* ppm) {
     pe_arm_timer(ppm); // tPSHardReset, then tSafe0V, then tSrcRecover
 }
 
+// False with the port already in Error Recovery: a source with no supply
+// has nothing to offer the partner.
+static bool pe_vbus_source_on(UcsiPpm* ppm) {
+    if(ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
+        return true;
+    }
+    pe_error_recovery(ppm, "the supply did not start");
+    return false;
+}
+
 static void pe_src_recover_vbus_off(UcsiPpm* ppm) {
-    ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+    (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
     if(ppm->config.gpio_write_vbus_discharge) {
         ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, true);
     }
@@ -1167,7 +1203,9 @@ static void pe_src_recover_drained(UcsiPpm* ppm) {
 // The advertising starts with the first SourceCapability tick that finds the
 // supply up (PE_SRC_Startup).
 static void pe_src_recover_done(UcsiPpm* ppm) {
-    ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true);
+    if(!pe_vbus_source_on(ppm)) {
+        return;
+    }
     pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
     ppm->pe_caps_counter = 0u;
     ppm->pe_src_caps_acked = false;
@@ -1417,7 +1455,12 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             ppm->pe_explicit_contract = false;
             ucsi_ppm_tc_apply_source_rp(ppm);
             (void)ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false);
-            ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true);
+            // The partner knew another list, if any, in an earlier role.
+            ppm->pe_src_caps_seen.count = 0u;
+            ppm->pe_src_caps_sent_unseen = false;
+            if(!pe_vbus_source_on(ppm)) {
+                break;
+            }
             pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSourceOn);
             pe_arm_timer(ppm);
         }
@@ -1469,6 +1512,8 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_caps_counter = 0u;
     ppm->pe_src_max_power_mw = 0u;
     ppm->pe_src_max_current_ma = 0u;
+    ppm->pe_src_caps_seen.count = 0u;
+    ppm->pe_src_caps_sent_unseen = false;
     ppm->pe_current_rdo = 0u;
     ppm->pe_contract_pdo_index = 0u;
     ppm->pe_contract_rdo = 0u;
@@ -1972,6 +2017,14 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
         status = ucsi_ppm_pe_request_dr_swap(ppm, ppm->pe_deferred_ams_to_dfp);
         break;
     case PeDeferredAmsPrSwapToSource:
+        // SET_PDR checked this when it parked the swap; the battery may have
+        // run down since.
+        if(!ppm->config.has_alt_power(ppm->config.hal_ctx)) {
+            UCSI_LOG_W(ppm, "parked pr_swap to source dropped: sink on partner VBUS with no other power");
+            ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+            pe_report_error(ppm, UCSI_PPM_ERR_DEAD_BATTERY);
+            return;
+        }
         status = ucsi_ppm_pe_request_pr_swap_to_source(ppm);
         break;
     case PeDeferredAmsPrSwapToSink:
@@ -2053,14 +2106,26 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     if(!ucsi_ppm_pdo_is_fixed(pdo)) {
         return UcsiPpmStatusInvalidArg;
     }
+    // The source's offer is not ours to take whole: our sink caps bound the
+    // Request here as they do in pe_select_pdo.
+    const uint16_t offered_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
+    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, ucsi_ppm_pdo_fixed_voltage_mv(pdo));
+    if(allowed_ma == 0u) {
+        return UcsiPpmStatusInvalidArg;
+    }
 
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsRenegotiate, operating_current_ma, false);
     }
     ppm->pe_ams_opm = true;
 
-    const uint16_t max_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
-    const uint16_t req_ma = operating_current_ma > max_ma ? max_ma : operating_current_ma;
+    uint16_t req_ma = operating_current_ma;
+    if(req_ma > offered_ma) {
+        req_ma = offered_ma;
+    }
+    if(req_ma > allowed_ma) {
+        req_ma = allowed_ma;
+    }
 
     const uint32_t rdo = pe_build_rdo(pos, req_ma, true);
     if(!pe_transmit_request(ppm, rdo)) {
@@ -2143,15 +2208,22 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
     if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
 
     UcsiPpmPdoList before;
-    (void)pe_src_advertised_caps(ppm, &before);
+    (void)pe_src_build_caps(ppm, &before);
     const uint32_t old_power_mw = ppm->pe_src_max_power_mw;
     const uint16_t old_current_ma = ppm->pe_src_max_current_ma;
     ppm->pe_src_max_power_mw = max_power_mw;
     ppm->pe_src_max_current_ma = max_current_ma;
 
     UcsiPpmPdoList after;
-    if(!pe_src_advertised_caps(ppm, &after)) {
+    if(!pe_src_build_caps(ppm, &after)) {
         UCSI_LOG_W(ppm, "power level %lu mW / %u mA leaves no 5 V pdo, refused", (unsigned long)max_power_mw, (unsigned)max_current_ma);
+        ppm->pe_src_max_power_mw = old_power_mw;
+        ppm->pe_src_max_current_ma = old_current_ma;
+        return UcsiPpmStatusInvalidConfig;
+    }
+    // A cap can cut a PDO below what the supply regulates at.
+    if(ppm->config.pdos_accept && !ppm->config.pdos_accept(ppm->config.hal_ctx, true, &after)) {
+        UCSI_LOG_W(ppm, "power level %lu mW / %u mA refused by the product", (unsigned long)max_power_mw, (unsigned)max_current_ma);
         ppm->pe_src_max_power_mw = old_power_mw;
         ppm->pe_src_max_current_ma = old_current_ma;
         return UcsiPpmStatusInvalidConfig;
@@ -2245,6 +2317,7 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         }
         break;
     case UcsiPpmPhyEventTxSuccess:
+        pe_src_caps_acknowledged(ppm);
         // SenderResponseTimer runs from the GoodCRC of our frame (PD R3.2
         // §7.31.2). Armed at the queueing too, so a frame with no verdict
         // still times out. Timers on the partner's own clock stay.
@@ -2513,8 +2586,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             // Hard Reset restarts us as one.
             UCSI_LOG_W(ppm, "pr_swap: vbus did not reach vSafe0V in time");
             pe_pr_swap_src_discharge_done(ppm);
-            ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true);
-            pe_request_hard_reset(ppm);
+            if(pe_vbus_source_on(ppm)) {
+                pe_request_hard_reset(ppm);
+            }
         }
         break;
     }

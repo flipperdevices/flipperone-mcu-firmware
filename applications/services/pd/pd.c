@@ -27,6 +27,8 @@
 #define PD_SOURCE_MAX_MV (9000u)
 #define PD_SINK_MAX_MV   (20000u)
 #define PD_PDO_MAX_MA    (3000u)
+// The charger regulates no OTG current below this (BQ2579x IOTG).
+#define PD_SOURCE_MIN_MA (120u)
 #define PD_PDO_MIN_MV    (5000u)
 #define PD_SOURCE_MAX_MW (20000u)
 #define PD_SINK_MAX_MW   (25000u)
@@ -85,7 +87,7 @@ typedef struct {
 // The hooks run on the UsbPd worker and log through usb_pd_log, which holds
 // a line until the end of the tick instead of holding PD on the UART.
 
-static void pd_vbus_source_set(void* context, bool enable) {
+static bool pd_vbus_source_set(void* context, bool enable) {
     Pd* instance = context;
     // Logged on purpose: an OTG boost that comes up while a charger holds
     // VBUS fights it, and nothing else in the trace would show who asked.
@@ -93,15 +95,21 @@ static void pd_vbus_source_set(void* context, bool enable) {
     if(enable) {
         // 3 A, what our Rp advertises; a partner's Request retunes it via
         // pd_power_supply_set.
+        // Not enabled on parameters that were not written: the register may
+        // hold the voltage of an earlier contract.
         if(!power_bq2579x_set_otg_params(instance->power, 5000, 3000)) {
-            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/3A failed");
+            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/3A failed, otg stays off");
+            return false;
         }
         if(!power_bq2579x_otg_enable(instance->power, true)) {
             usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg enable failed");
+            // The enable bit may have been written all the same.
+            (void)power_bq2579x_otg_enable(instance->power, false);
+            return false;
         }
-    } else {
-        (void)power_bq2579x_otg_enable(instance->power, false);
+        return true;
     }
+    return power_bq2579x_otg_enable(instance->power, false);
 }
 
 // A loss of VBUS is short (tErrorRecovery plus the partner's re-attach), so
@@ -160,22 +168,24 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
     Pd* instance = context;
     const uint16_t max_mv = source ? PD_SOURCE_MAX_MV : PD_SINK_MAX_MV;
     const uint32_t max_mw = source ? PD_SOURCE_MAX_MW : PD_SINK_MAX_MW;
+    const uint16_t min_ma = source ? PD_SOURCE_MIN_MA : 0u;
     for(uint8_t i = 0; i < pdos->count; ++i) {
         const uint16_t mv = ucsi_ppm_pdo_fixed_voltage_mv(pdos->pdos[i]);
         const uint16_t ma = ucsi_ppm_pdo_fixed_current_ma(pdos->pdos[i]);
         const uint32_t mw = (uint32_t)mv * ma / 1000u;
-        if(mv < PD_PDO_MIN_MV || mv > max_mv || ma > PD_PDO_MAX_MA || mw > max_mw) {
+        if(mv < PD_PDO_MIN_MV || mv > max_mv || ma < min_ma || ma > PD_PDO_MAX_MA || mw > max_mw) {
             usb_pd_log(
                 instance->usb_pd,
                 FuriLogLevelWarn,
                 TAG,
-                "%s pdo%u %u mV %u mA refused, the limits are %u..%u mV, %u mA, %lu mW",
+                "%s pdo%u %u mV %u mA refused, the limits are %u..%u mV, %u..%u mA, %lu mW",
                 source ? "source" : "sink",
                 i + 1u,
                 mv,
                 ma,
                 PD_PDO_MIN_MV,
                 max_mv,
+                min_ma,
                 PD_PDO_MAX_MA,
                 (unsigned long)max_mw);
             return false;
@@ -232,6 +242,11 @@ static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPp
     const bool probe_allowed = source == UcsiPpmSinkLimitTypeCOnly;
     static const char* const source_names[] = {"none", "type-c Rp", "type-c only", "pd contract"};
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "input limit: %u mA (%s, ico %s)", current_ma, source_names[source], probe_allowed ? "on" : "off");
+
+    // The charger driver asserts on more than its register holds.
+    if(current_ma > FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT) {
+        current_ma = FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT;
+    }
 
     // The charger is set on the service thread: the power service call
     // blocks and uses the FUSB302's I2C bus while frames may need servicing.

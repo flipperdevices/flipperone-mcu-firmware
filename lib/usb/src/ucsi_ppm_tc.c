@@ -187,7 +187,7 @@ UcsiPpmStatus ucsi_ppm_tc_init(UcsiPpm* ppm) {
 
 UcsiPpmStatus ucsi_ppm_tc_deinit(UcsiPpm* ppm) {
     (void)ucsi_ppm_phy_stop_toggle(ppm);
-    ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+    (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
     tc_set_state(ppm, (int)UcsiPpmTcStateDisabled, "deinit");
     ppm->tc_orientation = (int)UcsiPpmPhyCcNone;
     ppm->tc_role_is_src = false;
@@ -344,7 +344,11 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false));
         // Off before the supply goes on against it.
         tc_attach_wait_discharge(ppm, false);
-        ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true);
+        if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
+            UCSI_LOG_W(ppm, "src commit: the supply did not start");
+            ucsi_ppm_tc_connector_reset(ppm);
+            return;
+        }
     } else {
         // VBUS that rose before AttachWait raises no I_VBUSOK edge: read the
         // status instead.
@@ -391,7 +395,7 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     const bool was_attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc || ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
 
     if(was_src) {
-        ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+        (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
     }
     // A full re-init rather than undoing the session's writes: leftovers such
     // as PU_EN from a source attach, a sticky RXSOP1, a stale MDAC or a mask
@@ -717,14 +721,16 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm) {
     return level != UCSI_PPM_TC_BC_LVL_SINK_TX_NG;
 }
 
-// The Source's half (PD R3.2 Figure 9.8, docs/type-c.md §8). "Contract" is
-// the negotiated voltage, latched at Accept rather than PS_RDY: the few ms of
+// The Source's half (PD R3.2 Figure 9.8, docs/type-c.md §8). "Contract"
+// starts at the Accept of the first Request rather than at PS_RDY: the few ms of
 // SinkTxOk before PS_RDY reach a PD Sink mid-AMS, not a Type-C-only device
 // that would take 3 A literally.
 static UcsiPpmRpCurrent tc_desired_source_rp(const UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) return ppm->config.source_rp_current;
     if(ppm->prl_our_spec_rev < UCSI_PPM_SPEC_REV_3_0) return ppm->config.source_rp_current;
-    if(ppm->pe_negotiated_voltage_mv == 0u) return ppm->config.source_rp_current;
+    if(ppm->pe_negotiated_voltage_mv == 0u && ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) {
+        return ppm->config.source_rp_current;
+    }
     if(ucsi_ppm_pe_src_ams_in_progress(ppm)) return UcsiPpmRpCurrent1A5;
     return UcsiPpmRpCurrent3A;
 }

@@ -17,14 +17,12 @@ The integrator provides only product policy (PDO lists, CC mode, UCSI capability
 ```c
 #include <usb_pd.h>
 
-static void vbus_source_set(void* ctx, bool enable) {
+static bool vbus_source_set(void* ctx, bool enable) {
     Power* power = ctx;
     if(enable) {
-        power_bq25792_set_otg_params(power, 5000, 1500);
-        power_bq25792_otg_enable(power, true);
-    } else {
-        power_bq25792_otg_enable(power, false);
+        return power_bq25792_set_otg_params(power, 5000, 1500) && power_bq25792_otg_enable(power, true);
     }
+    return power_bq25792_otg_enable(power, false);
 }
 
 static void vbus_discharge_set(void* ctx, bool enable) {

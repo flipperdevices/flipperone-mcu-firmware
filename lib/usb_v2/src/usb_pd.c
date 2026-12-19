@@ -199,9 +199,9 @@ static UcsiPpmStatus usb_pd_hal_i2c_write_read(void* context, uint8_t addr, cons
     return UcsiPpmStatusOk;
 }
 
-static void usb_pd_hal_vbus_source(void* context, bool enable) {
+static bool usb_pd_hal_vbus_source(void* context, bool enable) {
     UsbPd* instance = context;
-    instance->config.vbus_source_set(instance->config.callback_context, enable);
+    return instance->config.vbus_source_set(instance->config.callback_context, enable);
 }
 
 static void usb_pd_hal_vbus_discharge(void* context, bool enable) {

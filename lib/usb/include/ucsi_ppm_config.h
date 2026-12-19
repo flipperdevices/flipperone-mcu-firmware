@@ -100,7 +100,7 @@ typedef struct {
     UcsiPpmI2cWriteFn i2c_write;
     /** Optional. */
     UcsiPpmI2cWriteReadFn i2c_write_read;
-    UcsiPpmGpioWriteFn gpio_write_vbus_source;
+    UcsiPpmVbusSourceFn gpio_write_vbus_source;
     UcsiPpmPowerSupplySetFn power_supply_set;
     UcsiPpmHasAltPowerFn has_alt_power;
     /** Optional. */

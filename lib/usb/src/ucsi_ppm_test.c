@@ -71,14 +71,19 @@ static bool g_mock_vbus_source_last = false;
 static uint32_t g_mock_vbus_source_at_ms = 0;
 // VBUS as the comparator sees it with MEASURE.MEAS_VBUS set.
 static uint16_t g_mock_vbus_mv;
-static void mock_gpio_write_vbus_source(void* ctx, bool value) {
+static bool g_mock_vbus_source_refuses = false;
+static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_source_calls++;
-    g_mock_vbus_source_last = value;
     g_mock_vbus_source_at_ms = g_mock_time_ms;
+    if(value && g_mock_vbus_source_refuses) {
+        return false;
+    }
+    g_mock_vbus_source_last = value;
     if(value) {
         g_mock_vbus_mv = 5000u;
     }
+    return true;
 }
 
 static int g_mock_vbus_discharge_calls = 0;
@@ -158,6 +163,7 @@ static void mock_i2c_reset(void) {
     g_mock_fifo_pos = 0;
     g_mock_time_ms = 0;
     g_mock_time_step_ms = 0;
+    g_mock_vbus_source_refuses = false;
     g_mock_vbus_source_calls = 0;
     g_mock_vbus_source_last = false;
     g_mock_psu_calls = 0;
@@ -323,9 +329,10 @@ static UcsiPpmStatus stub_i2c_write(void* ctx, uint8_t addr, const uint8_t* data
     return UcsiPpmStatusOk;
 }
 
-static void stub_gpio_write(void* ctx, bool value) {
+static bool stub_vbus_source(void* ctx, bool value) {
     (void)ctx;
     (void)value;
+    return true;
 }
 
 static UcsiPpmStatus stub_psu_set(void* ctx, uint16_t voltage_mv, uint16_t current_limit_ma) {
@@ -351,7 +358,7 @@ static void make_valid_config(UcsiPpmConfig* c) {
     c->alert = stub_alert;
     c->i2c_read = stub_i2c_read;
     c->i2c_write = stub_i2c_write;
-    c->gpio_write_vbus_source = stub_gpio_write;
+    c->gpio_write_vbus_source = stub_vbus_source;
     c->power_supply_set = stub_psu_set;
     c->has_alt_power = stub_has_alt_power;
     c->fusb302_i2c_addr = 0x22;
@@ -4536,8 +4543,8 @@ static bool test_pe_src_recv_request_sends_accept_and_drives_psu(void) {
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 1u);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_src_pending_voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_src_pending_current_ma == 3000u);
 
     // The supply moves only after the Accept's GoodCRC and tSrcTransition: a
     // sink that has not heard the Accept still draws on the old terms.
@@ -4735,6 +4742,8 @@ static UcsiPpm* mock_src_ready_two_pdos(void) {
     UcsiPpm* ppm = mock_attach(true);
     ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true);
     ppm->config.source_caps.count = 2;
+    // As if the advertisement at attach had carried both.
+    ppm->pe_src_caps_sent = ppm->config.source_caps;
     const uint32_t rdo = make_request_rdo(1u, 3000u);
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
     let_supply_move(ppm);
@@ -4743,6 +4752,79 @@ static UcsiPpm* mock_src_ready_two_pdos(void) {
     simulate_tx_success(ppm); // PS_RDY
     partner_answers_caps_query(ppm, false);
     return ppm;
+}
+
+static void simulate_hard_reset_sent(UcsiPpm* ppm);
+
+// The contract a product reads is the one on the wire: the new terms count
+// from PS_RDY, not from the Accept.
+static bool test_contract_keeps_the_old_terms_until_ps_rdy(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+
+    UcsiPpmContractInfo contract;
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &contract) == UcsiPpmStatusOk);
+    TEST_ASSERT(contract.contract_in_place);
+    TEST_ASSERT(contract.voltage_mv == 5000u);
+    TEST_ASSERT(contract.current_ma == 3000u);
+
+    let_supply_move(ppm);
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &contract) == UcsiPpmStatusOk);
+    TEST_ASSERT(contract.voltage_mv == 5000u);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &contract) == UcsiPpmStatusOk);
+    TEST_ASSERT(contract.voltage_mv == 9000u);
+    TEST_ASSERT(contract.current_ma == 3000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A source whose supply did not start has no VBUS to offer: Error Recovery,
+// not Attached.SRC.
+static bool test_tc_src_supply_that_does_not_start_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    g_mock_vbus_source_refuses = true;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_time_ms = 150;
+    ucsi_ppm_tick(ppm);
+
+    TEST_ASSERT(g_mock_vbus_source_calls >= 1);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same when the supply does not come back after a Hard Reset.
+static bool test_pe_src_supply_that_does_not_restart_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    g_mock_time_ms += 600; // PSTransition
+    ucsi_ppm_tick(ppm);
+    simulate_hard_reset_sent(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+
+    g_mock_vbus_source_refuses = true;
+    g_mock_vbus_mv = 0u;
+    for(unsigned i = 0; i < 200u && ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc; i++) {
+        g_mock_time_ms += 10;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
 }
 
 static bool test_pe_src_ready_request_renegotiates(void) {
@@ -5669,6 +5751,42 @@ static bool test_set_power_level_zero_uses_advertised_max(void) {
     return true;
 }
 
+static uint32_t fifo_burst_object(int idx, uint8_t n);
+
+// The source's offer is bounded by our own Sink_Capabilities: 0 asks for the
+// most we may draw, not the most the source has.
+static bool test_set_power_level_stays_within_our_sink_caps(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(20000, 1250, true, false, false, true, true);
+    ppm->config.sink_caps.count = 2;
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(20000, 5000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    partner_answers_caps_query(ppm, false);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 20000u);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1250u);
+
+    const uint16_t asked_ma[2] = {0u, 3000u};
+    for(unsigned i = 0; i < 2u; i++) {
+        mock_i2c_reset();
+        TEST_ASSERT(send_set_power_level(ppm, false, asked_ma[i]) == UcsiPpmStatusOk);
+        const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
+        TEST_ASSERT(idx >= 0);
+        TEST_ASSERT(((fifo_burst_object(idx, 0) >> 28) & 0x07u) == 2u);
+        TEST_ASSERT(((fifo_burst_object(idx, 0) >> 10) & 0x3FFu) == 125u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        TEST_ASSERT(ppm->pe_negotiated_current_ma == 1250u);
+    }
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_set_power_level_clamps_to_advertised_max(void) {
     UcsiPpm* ppm = mock_attach(false);
     const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
@@ -6000,6 +6118,98 @@ static bool test_cmd_set_pdos_sink_requests_again(void) {
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The partner's Request names a position of the list it holds. SET_PDOS has
+// replaced ours, but the new advertisement still waits out tSinkTx.
+static bool test_pe_src_request_is_judged_by_the_list_the_partner_holds(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(15000, 3000, true, false, true, true),
+    };
+    mock_txns_reset();
+    send_set_pdos(ppm, true, pdos, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 9000u);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+
+    // The new list still goes out, and the Request it draws is judged by it.
+    mock_txns_reset();
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT((fifo_burst_object(idx, 1) & 0x3FFFFFu) == (pdos[1] & 0x3FFFFFu));
+    simulate_tx_success(ppm);
+    rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 15000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same for a SET_POWER_LEVEL cap not yet advertised.
+static bool test_pe_src_request_ignores_a_power_level_cap_not_yet_advertised(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    mock_txns_reset();
+    TEST_ASSERT(send_set_power_level_src(ppm, 0u, 1500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) < 0);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_last_current_ma == 3000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool stub_pdos_accept_from_120ma(void* ctx, bool source, const UcsiPpmPdoList* pdos) {
+    (void)ctx;
+    (void)source;
+    for(uint8_t i = 0; i < pdos->count; ++i) {
+        if(ucsi_ppm_pdo_fixed_current_ma(pdos->pdos[i]) < 120u) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A cap can cut a PDO to a current the supply cannot regulate at: the
+// product judges the list the cap leaves as it judges one from SET_PDOS.
+static bool test_set_power_level_source_asks_the_product(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->config.pdos_accept = stub_pdos_accept_from_120ma;
+    mock_txns_reset();
+
+    (void)send_set_power_level_src(ppm, 0u, 100u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    TEST_ASSERT(ppm->pe_src_max_current_ma == 0u);
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    TEST_ASSERT(send_set_power_level_src(ppm, 0u, 1500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8335,6 +8545,27 @@ static bool test_pe_sink_tx_ng_defers_pr_swap(void) {
     simulate_source_rp(ppm, 0b11u);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PR_SWAP) >= 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// SET_PDR checked the battery when it parked the swap; by the time the source
+// lets us speak the partner's VBUS may be all we have.
+static bool test_pe_parked_pr_swap_to_source_rechecks_alt_power(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    mock_txns_reset();
+    ppm->error_info = 0u;
+
+    ppm->config.has_alt_power = stub_no_alt_power;
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PR_SWAP) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_DEAD_BATTERY);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -11746,6 +11977,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_reject_without_contract_waits_for_new_capabilities),
     TEST_ENTRY(test_pe_src_new_capabilities_end_the_wait),
     TEST_ENTRY(test_pe_src_ready_request_renegotiates),
+    TEST_ENTRY(test_contract_keeps_the_old_terms_until_ps_rdy),
+    TEST_ENTRY(test_tc_src_supply_that_does_not_start_is_error_recovery),
+    TEST_ENTRY(test_pe_src_supply_that_does_not_restart_is_error_recovery),
     TEST_ENTRY(test_pe_src_ready_bad_request_rejected_contract_stays),
     TEST_ENTRY(test_pe_src_source_cap_timer_resends),
     TEST_ENTRY(test_pe_src_ps_transition_timeout_triggers_hard_reset),
@@ -11918,6 +12152,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_sink_tx_ng_never_lifted_drops_ams),
     TEST_ENTRY(test_pe_sink_tx_ng_ignored_for_pd2_partner),
     TEST_ENTRY(test_pe_sink_tx_ng_defers_pr_swap),
+    TEST_ENTRY(test_pe_parked_pr_swap_to_source_rechecks_alt_power),
     TEST_ENTRY(test_pe_sink_tx_ng_defers_dr_swap),
     TEST_ENTRY(test_pe_sink_tx_ng_does_not_gate_answers),
     TEST_ENTRY(test_pe_sink_tx_ng_does_not_gate_soft_reset),
@@ -11955,6 +12190,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_set_power_level_renegotiates_sink_contract),
     TEST_ENTRY(test_set_power_level_zero_uses_advertised_max),
     TEST_ENTRY(test_set_power_level_clamps_to_advertised_max),
+    TEST_ENTRY(test_set_power_level_stays_within_our_sink_caps),
     TEST_ENTRY(test_set_power_level_source_trims_the_advertised_current),
     TEST_ENTRY(test_set_power_level_source_power_cap_drops_pdos),
     TEST_ENTRY(test_set_power_level_source_zero_restores_the_full_list),
@@ -11962,6 +12198,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_set_power_level_source_bad_request_keeps_the_contract),
     TEST_ENTRY(test_set_power_level_source_needs_a_source_contract),
     TEST_ENTRY(test_cmd_set_pdos_source_readvertises),
+    TEST_ENTRY(test_pe_src_request_is_judged_by_the_list_the_partner_holds),
+    TEST_ENTRY(test_pe_src_request_ignores_a_power_level_cap_not_yet_advertised),
+    TEST_ENTRY(test_set_power_level_source_asks_the_product),
     TEST_ENTRY(test_cmd_set_pdos_sink_requests_again),
     TEST_ENTRY(test_cmd_set_pdos_in_chunks),
     TEST_ENTRY(test_cmd_set_pdos_last_chunk_again_replaces_it),
