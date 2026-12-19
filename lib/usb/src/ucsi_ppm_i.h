@@ -395,6 +395,12 @@ struct UcsiPpm {
     // pe_timer_start_ms while the PE sits in SnkReady.
     bool pe_snk_request_retry_pending;
     uint32_t pe_snk_request_retry_rdo;
+    // The draw a sink contract allowed, kept past the contract when it ends
+    // with VBUS where it was (Soft_Reset, policy engine error): Rp says
+    // SinkTxOk/NG there, not a current. Until the next contract, a Hard Reset
+    // or VBUS going away.
+    bool pe_snk_held_limit_valid;
+    uint16_t pe_snk_held_limit_ma;
     // Source_Capabilities sent while waiting for a Request, bounded by
     // nCapsCount (PD R3.2 §7.32.6).
     uint8_t pe_caps_counter;

@@ -81,6 +81,8 @@ void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm) {
         if(ppm->pe_explicit_contract) {
             current_ma = ucsi_ppm_pe_sink_contract_current_ma(ppm);
             source = UcsiPpmSinkLimitPdContract;
+        } else if(ucsi_ppm_pe_sink_held_current_ma(ppm, &current_ma)) {
+            source = UcsiPpmSinkLimitPdContract;
         } else {
             current_ma = tc_rp_advertised_current_ma(ppm->tc_last_bc_lvl);
             // TypeCOnly lets the product probe for more current, which a PD
@@ -469,6 +471,7 @@ static void tc_snk_vbus_lost(UcsiPpm* ppm) {
 
     ppm->tc_vbus_lost = true;
     ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    ucsi_ppm_pe_on_vbus_lost(ppm);
     UCSI_LOG_I(ppm, "vbus lost, waiting %u ms for it to return", (unsigned)UCSI_PPM_TC_VBUS_RETURN_MS);
 }
 

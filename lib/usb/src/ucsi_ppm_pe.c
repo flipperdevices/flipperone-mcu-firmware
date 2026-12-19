@@ -223,8 +223,20 @@ static void pe_flush_pr_swap_notify(UcsiPpm* ppm) {
 
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
 
+// The contract is about to end with VBUS still at its voltage.
+static void pe_snk_hold_limit(UcsiPpm* ppm) {
+    if(ppm->tc_role_is_src || !ppm->pe_explicit_contract) {
+        return;
+    }
+    ppm->pe_snk_held_limit_ma = ucsi_ppm_pe_sink_contract_current_ma(ppm);
+    ppm->pe_snk_held_limit_valid = true;
+}
+
 static void pe_to_error(UcsiPpm* ppm) {
-    // Terminal until detach; recoverable errors go through pe_request_hard_reset.
+    // Terminal until detach for a sink; a source leaves it for Error Recovery
+    // in the next tick, its VBUS being a contract's with no contract left.
+    // Recoverable errors go through pe_request_hard_reset.
+    pe_snk_hold_limit(ppm);
     pe_set_state(ppm, (int)UcsiPpmPeStateError);
     // Ready never comes back, and a parked request waits for Ready.
     pe_drop_deferred_ams(ppm, "policy engine error");
@@ -925,6 +937,7 @@ static void pe_commit_contract(UcsiPpm* ppm) {
         return;
     }
     const uint32_t pdo = ppm->pe_received_pdos[idx - 1u];
+    ppm->pe_snk_held_limit_valid = false;
     ppm->pe_negotiated_voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
     const uint16_t op_units = (uint16_t)((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu);
     ppm->pe_negotiated_current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
@@ -1070,7 +1083,10 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if((ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities || ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept ||
         our_snk_swap_in_flight || our_snk_query_in_flight) &&
        type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
+        // What we were sending may not have left: written after the Request
+        // below, it would draw the answer that Request waits for.
         if(our_snk_query_in_flight) {
+            (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_GET_SINK_CAP, false);
             UCSI_LOG_I(ppm, "source re-advertised during our Get_Sink_Cap, asked again after the new contract");
             ppm->pe_partner_snk_known = false;
             ppm->pe_partner_snk_pdo_count = 0u;
@@ -1078,6 +1094,7 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         if(our_snk_swap_in_flight) {
             const bool dr_swap = ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse;
             UCSI_LOG_I(ppm, "source re-advertised during our %s, swap parked until the new contract", dr_swap ? "DR_Swap" : "PR_Swap");
+            (void)ucsi_ppm_prl_drop_unsent(ppm, dr_swap ? PD_MSG_TYPE_DR_SWAP : PD_MSG_TYPE_PR_SWAP, false);
             if(dr_swap) {
                 (void)pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, !ppm->pe_data_role_is_dfp);
             } else {
@@ -1305,7 +1322,11 @@ static void pe_pr_swap_src_assert_rd(UcsiPpm* ppm) {
     ppm->tc_vbus_lost = true;
     ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
 
-    (void)ucsi_ppm_phy_set_sink_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation);
+    if(ucsi_ppm_phy_set_sink_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation) != UcsiPpmStatusOk) {
+        // Our PS_RDY would call a port still showing Rp a sink.
+        pe_error_recovery(ppm, "pr_swap: Rd not asserted");
+        return;
+    }
     pe_sync_phy_header_bits(ppm);
 
     pe_set_state(ppm, (int)UcsiPpmPePrSwapSrcAssertRd);
@@ -1322,6 +1343,7 @@ static bool pe_pr_swap_snk_vbus_is_off(UcsiPpm* ppm) {
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On.
 static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     ppm->pe_pr_swap_snk_source_off = false;
+    ppm->pe_snk_held_limit_valid = false;
     // The role flips before TC's handle_vbus_changed sees the
     // partner's VBUS gone, or its AttachedSnk detach path tears us
     // down.
@@ -1346,7 +1368,11 @@ static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_explicit_contract = false;
     ucsi_ppm_tc_apply_source_rp(ppm);
-    (void)ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false);
+    if(ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false) != UcsiPpmStatusOk) {
+        // No supply from a port still showing Rd.
+        pe_error_recovery(ppm, "pr_swap: Rp not asserted");
+        return;
+    }
     // The partner knew another list, if any, in an earlier role.
     ppm->pe_src_caps_seen.count = 0u;
     ppm->pe_src_caps_sent_unseen = false;
@@ -1594,6 +1620,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
 
 UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     pe_set_state(ppm, (int)UcsiPpmPeStateIdle);
+    ppm->pe_snk_held_limit_valid = false;
     ppm->pe_timer_start_ms = 0u;
     memset(ppm->pe_received_pdos, 0, sizeof(ppm->pe_received_pdos));
     ppm->pe_received_pdo_count = 0u;
@@ -1970,6 +1997,12 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // What the OPM hears: docs/ucsi-commands.md §4.
     pe_drop_deferred_ams(ppm, hard_reset ? "hard reset" : "soft reset");
     ppm->pe_chunk_pending = false;
+    if(hard_reset) {
+        // VBUS goes to vSafe5V by way of vSafe0V: Rp is a current again.
+        ppm->pe_snk_held_limit_valid = false;
+    } else {
+        pe_snk_hold_limit(ppm);
+    }
     uint16_t change = hard_reset ? UCSI_PPM_CSC_PD_RESET_COMPLETE : 0u;
     if(ppm->pe_ams_opm) {
         ppm->pe_ams_opm = false;
@@ -2195,6 +2228,13 @@ static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
+// A Request the partner said Wait to is on its way again after tSinkRequest:
+// asking for the same thing anew does not go round the wait.
+static bool pe_snk_wait_covers(const UcsiPpm* ppm, uint32_t rdo) {
+    const bool waiting = ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
+    return waiting && rdo == ppm->pe_snk_request_retry_rdo;
+}
+
 UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_current_ma) {
     if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
     if(ppm->pe_received_pdo_count == 0u || ppm->pe_contract_pdo_index == 0u) {
@@ -2221,11 +2261,6 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
         return UcsiPpmStatusInvalidArg;
     }
 
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
-        return pe_defer_ams(ppm, PeDeferredAmsRenegotiate, operating_current_ma, false);
-    }
-    ppm->pe_ams_opm = true;
-
     uint16_t req_ma = operating_current_ma;
     if(req_ma > offered_ma) {
         req_ma = offered_ma;
@@ -2233,8 +2268,16 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     if(req_ma > allowed_ma) {
         req_ma = allowed_ma;
     }
-
     const uint32_t rdo = pe_build_rdo(pos, req_ma, true);
+    if(pe_snk_wait_covers(ppm, rdo)) {
+        return UcsiPpmStatusOk;
+    }
+
+    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+        return pe_defer_ams(ppm, PeDeferredAmsRenegotiate, operating_current_ma, false);
+    }
+    ppm->pe_ams_opm = true;
+
     if(!pe_transmit_request(ppm, rdo)) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
@@ -2389,9 +2432,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
 
     uint16_t current_ma = 0u;
     const uint8_t pos = pe_select_pdo(ppm, &current_ma);
-    // The new list asks for what the partner said Wait to: the retry stands
-    // and tSinkRequest with it.
-    if(retry_cut && pos != 0u && pe_build_rdo(pos, current_ma, true) == ppm->pe_snk_request_retry_rdo) {
+    if(pos != 0u && pe_snk_wait_covers(ppm, pe_build_rdo(pos, current_ma, true))) {
         return UcsiPpmStatusOk;
     }
     ppm->pe_snk_request_retry_pending = false;
@@ -2423,6 +2464,15 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     }
     ucsi_ppm_prl_flush_tx(ppm);
     return UcsiPpmStatusOk;
+}
+
+bool ucsi_ppm_pe_sink_held_current_ma(const UcsiPpm* ppm, uint16_t* current_ma) {
+    *current_ma = ppm->pe_snk_held_limit_ma;
+    return ppm->pe_snk_held_limit_valid;
+}
+
+void ucsi_ppm_pe_on_vbus_lost(UcsiPpm* ppm) {
+    ppm->pe_snk_held_limit_valid = false;
 }
 
 uint16_t ucsi_ppm_pe_sink_contract_current_ma(const UcsiPpm* ppm) {
@@ -2618,6 +2668,11 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         }
     }
 
+    if(ppm->pe_state == (int)UcsiPpmPeStateError && ppm->tc_role_is_src) {
+        pe_error_recovery(ppm, "policy engine error as a source");
+        return;
+    }
+
     switch(ppm->pe_state) {
     case(int)UcsiPpmPeSnkWaitForCapabilities:
         if(ppm->pe_typec_only) break;
@@ -2740,13 +2795,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             pe_pr_swap_src_discharge_done(ppm);
             pe_pr_swap_src_assert_rd(ppm);
         } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
-            // Still the source on paper: the supply goes back on before the
-            // Hard Reset restarts us as one.
-            UCSI_LOG_W(ppm, "pr_swap: vbus did not reach vSafe0V in time");
-            pe_pr_swap_src_discharge_done(ppm);
-            if(pe_vbus_source_on(ppm)) {
-                pe_request_hard_reset(ppm);
-            }
+            // Not a Hard Reset: that would put our supply back on a VBUS
+            // nobody has seen at vSafe0V.
+            pe_error_recovery(ppm, "pr_swap: vbus did not reach vSafe0V in time");
         }
         break;
     }
@@ -2836,9 +2887,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             if(drained) {
                 pe_src_recover_drained(ppm);
             } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
-                // The partner's own recovery clock runs regardless.
-                UCSI_LOG_W(ppm, "hard reset: vbus did not reach vSafe0V in time");
-                pe_src_recover_drained(ppm);
+                pe_error_recovery(ppm, "hard reset: vbus did not reach vSafe0V in time");
             }
         } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MS)) {
             pe_src_recover_done(ppm);
@@ -2852,6 +2901,8 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
 // Mirrors the ucsi_ppm_pe_tick switch: keep the two in sync.
 static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     switch(ppm->pe_state) {
+    case(int)UcsiPpmPeStateError:
+        return ppm->tc_role_is_src ? 0u : UCSI_PPM_NO_TIMEOUT;
     case(int)UcsiPpmPeSnkWaitForCapabilities:
         if(ppm->pe_typec_only) return UCSI_PPM_NO_TIMEOUT;
         // Suspended while VBUS is down: TC's tSrcRecover is the deadline then.
