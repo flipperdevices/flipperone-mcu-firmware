@@ -6314,6 +6314,33 @@ static bool test_contract_waits_for_ps_rdy_to_be_delivered(void) {
 
 static UcsiPpm* mock_snk_ready(void);
 
+// The same when the partner speaks before any tick has noticed the window
+// was over: its message is not one spoken over our PS_RDY.
+static bool test_contract_in_place_when_the_partner_speaks_past_the_ps_rdy_window(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    mock_txns_reset();
+
+    g_mock_time_ms += TEST_PE_TX_VERDICT_MS + 1u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+    UcsiPpmContractInfo contract;
+    TEST_ASSERT(ucsi_ppm_get_contract(ppm, &contract) == UcsiPpmStatusOk);
+    TEST_ASSERT(contract.voltage_mv == 9000u);
+    let_goodcrc_clear(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A PDO with no current is no PDO: as a sink one it would leave the first
 // Request nothing of ours to be bounded by.
 static bool test_cmd_set_pdos_refuses_a_pdo_without_current(void) {
@@ -12389,6 +12416,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_supply_waits_for_the_accept_behind_a_refused_advertisement),
     TEST_ENTRY(test_pe_src_collided_advertisement_waits_for_ready),
     TEST_ENTRY(test_contract_waits_for_ps_rdy_to_be_delivered),
+    TEST_ENTRY(test_contract_in_place_when_the_partner_speaks_past_the_ps_rdy_window),
     TEST_ENTRY(test_cmd_set_pdos_refuses_a_pdo_without_current),
     TEST_ENTRY(test_pe_snk_fallback_request_stays_within_our_sink_caps),
     TEST_ENTRY(test_set_power_level_source_asks_the_product),

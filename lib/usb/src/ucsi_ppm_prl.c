@@ -557,7 +557,10 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         // Half duplex: a frame from the partner means ours is off the wire
         // (docs/protocol.md §4 step 2). A collision would already have been
         // reported: the pump's events come before its received frames.
-        if(ppm->prl_tx_inflight_valid) {
+        // Past its verdict window our frame is presumed sent, as the send
+        // point presumes: what the partner says then is no answer in its
+        // place.
+        if(prl_frame_in_flight(ppm)) {
             const bool goodcrc_or_soft_reset = plain_control && (msg_type == PD_MSG_TYPE_GOODCRC || msg_type == PD_MSG_TYPE_SOFT_RESET);
             if(goodcrc_or_soft_reset || ucsi_ppm_pe_tx_answered_by(ppm, &msg)) {
                 UCSI_LOG_D(
