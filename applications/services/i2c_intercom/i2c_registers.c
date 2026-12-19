@@ -109,6 +109,12 @@ typedef struct {
     uint16_t read_latch_address;
     uint8_t read_latch_value;
     bool read_latch_valid;
+    // I2C ISR only: the region of the read transaction under way, copied at
+    // its first byte (i2c_register_read_start), NULL between transactions.
+    // The buffer is sized at registration to the longest readable region.
+    const I2CRegion* read_snapshot_region;
+    uint8_t* read_snapshot;
+    uint16_t read_snapshot_size;
 
     // Pin numbers copied out of the flash-resident GpioPin constants
     uint32_t cpu_int_pin;
@@ -185,6 +191,9 @@ void i2c_registers_init(void) {
 
     i2c.reg_count = 0;
     i2c.region_count = 0;
+    i2c.read_snapshot_region = NULL;
+    i2c.read_snapshot = NULL;
+    i2c.read_snapshot_size = 0;
     i2c.started = false;
     i2c_register_add_readable(I2C_STATUS_REG_ADDRESS, 0);
     i2c.status_register = i2c_register_get(I2C_STATUS_REG_ADDRESS);
@@ -236,6 +245,14 @@ void i2c_register_add_region(uint16_t base, uint16_t length, const volatile uint
     furi_check(i2c.region_count < I2C_REGISTERS_MAX_REGIONS);
     // The I2C ISR reads it while flash may be busy: it must not be in flash
     furi_check(!read_buffer || ((uintptr_t)read_buffer >= SRAM_BASE && (uintptr_t)read_buffer + length <= SRAM_END));
+    // The slave is not started yet, so nothing reads the old snapshot buffer
+    // while it is replaced.
+    if(read_buffer && length > i2c.read_snapshot_size) {
+        uint8_t* snapshot = malloc(length);
+        free(i2c.read_snapshot);
+        i2c.read_snapshot = snapshot;
+        i2c.read_snapshot_size = length;
+    }
 
     // Validation is O(region length), too long to hold interrupts off, and
     // registration is startup-only, before the I2C slave is enabled.
@@ -294,7 +311,17 @@ I2C_ISR_FUNC(bool, i2c_register_read_start)(uint16_t address, uint8_t* value) {
     const I2CRegion* region = i2c_region_find(address);
     if(region) {
         if(!region->read_buffer) return false;
-        *value = region->read_buffer[address - region->base];
+        if(i2c.read_snapshot_region != region) {
+            // First byte of the transaction: copy from here to the region's
+            // end, so the whole transaction reads one image. Byte by byte:
+            // memcpy lives in flash, which may be busy.
+            const uint16_t from = address - region->base;
+            for(uint16_t i = from; i < region->length; ++i) {
+                i2c.read_snapshot[i] = region->read_buffer[i];
+            }
+            i2c.read_snapshot_region = region;
+        }
+        *value = i2c.read_snapshot[address - region->base];
         return true;
     }
 
@@ -330,6 +357,7 @@ I2C_ISR_FUNC(bool, i2c_register_read_start)(uint16_t address, uint8_t* value) {
 
 I2C_ISR_FUNC(void, i2c_register_read_reset)(void) {
     i2c.read_latch_valid = false;
+    i2c.read_snapshot_region = NULL;
 }
 
 I2C_ISR_FUNC(bool, i2c_register_read_commit)(uint16_t address) {

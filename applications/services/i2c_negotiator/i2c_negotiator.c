@@ -6,6 +6,7 @@
 #include <i2c_intercom/i2c_registers_map.h>
 #include <led/led.h>
 #include <haptic/haptic.h>
+#include <pd/pd.h>
 #include <drivers/drv2605l/drv2605l.h>
 
 #define TAG "I2CNegotiator"
@@ -18,6 +19,7 @@ typedef struct {
     FuriMessageQueue* negotiator_queue;
     Led* led;
     Haptic* haptic;
+    Pd* pd;
     uint32_t dropped_messages_logged;
 } I2CNegotiator;
 
@@ -310,12 +312,41 @@ static void i2c_negotiator_setup_backlight(I2CNegotiator* instance) {
     furi_state_subscribe(led_get_backlight_time_state(instance->led), i2c_negotiator_backlight_timeout_callback, NULL);
 }
 
+static_assert(I2C_UCSI_REG_UCSI_LENGTH == USB_PD_UCSI_REGFILE_SIZE, "UCSI window size mismatch");
+
+// The UCSI window: lib/usb/docs/integration.md §5.
+static bool i2c_negotiator_ucsi_write(void* context, uint16_t offset, const uint8_t* data, size_t length) {
+    UsbPd* usb_pd = context;
+    return usb_pd_ucsi_write(usb_pd, offset, length, data);
+}
+
+// PD worker thread, after the image is refreshed: the host may read CCI as
+// soon as the line drops.
+static void i2c_negotiator_ucsi_alert(void* context) {
+    UNUSED(context);
+    with_i2c_register({ i2c_register_set_interrupt(I2C_UCSI_INTERRUPT_REG_ADDRESS, 1 << I2C_UCSI_INTERRUPT_REG_BIT_UCSI); });
+}
+
+// With no window mapped the host reads VERSION as 0, which tells the UCSI
+// driver there is no PPM.
+static void i2c_negotiator_setup_ucsi(I2CNegotiator* instance) {
+    UsbPd* usb_pd = pd_get_usb_pd(instance->pd);
+    if(!usb_pd) {
+        FURI_LOG_W(TAG, "PD stack is down, UCSI not exposed");
+        return;
+    }
+    i2c_register_add_interrupt(I2C_UCSI_INTERRUPT_REG_ADDRESS, I2C_UCSI_INTERRUPT_MASK_REG_ADDRESS, I2C_STATUS_REG_BIT_UCSI);
+    i2c_register_add_region(I2C_UCSI_REG_UCSI, I2C_UCSI_REG_UCSI_LENGTH, usb_pd_ucsi_image(usb_pd), i2c_negotiator_ucsi_write, usb_pd);
+    pd_set_ucsi_alert_callback(instance->pd, i2c_negotiator_ucsi_alert, NULL);
+}
+
 I2CNegotiator* i2c_negotiator_alloc() {
     I2CNegotiator* instance = malloc(sizeof(I2CNegotiator));
     instance->gui = furi_record_open(RECORD_GUI);
     i2c_registers_owner_begin(RECORD_I2C_NEGOTIATOR);
     instance->led = furi_record_open(RECORD_LEDS);
     instance->haptic = furi_record_open(RECORD_HAPTIC);
+    instance->pd = furi_record_open(RECORD_PD);
     instance->event_loop = furi_event_loop_alloc();
 
     instance->negotiator_queue = furi_message_queue_alloc(I2C_NEGOTIATOR_QUEUE_SIZE, sizeof(I2CNegotiatorI2CMessage));
@@ -343,6 +374,8 @@ I2CNegotiator* i2c_negotiator_alloc() {
 
         // Haptic
         i2c_register_add_writable(I2C_HAPTIC_PLAY_EFFECT_REG_ADDRESS, 0, i2c_negotiator_haptic_play_effect_message, instance->negotiator_queue);
+
+        i2c_negotiator_setup_ucsi(instance);
     }
 
     furi_event_loop_subscribe_message_queue(instance->event_loop, instance->negotiator_queue, FuriEventLoopEventIn, i2c_negotiator_queue_worker, instance);

@@ -1,0 +1,104 @@
+/** @file
+ * Callbacks the UCSI PPM core needs from its host: time, I2C, GPIO, power path and log.
+ */
+#pragma once
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdarg.h>
+
+#include "ucsi_ppm_errors.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uint32_t (*UcsiPpmTimeMsFn)(void* ctx);
+
+/** Microseconds since the INT_N edge that woke the caller for the pass in
+ * progress, or 0 when the edge landed while a pass was already running.
+ * Optional; only read for the log line of a GoodCRC the core sends itself. */
+typedef uint32_t (*UcsiPpmIrqAgeUsFn)(void* ctx);
+
+typedef void (*UcsiPpmAlertFn)(void* ctx);
+
+typedef UcsiPpmStatus (*UcsiPpmI2cReadFn)(
+    void* ctx,
+    uint8_t i2c_addr,
+    uint8_t* data,
+    size_t len);
+
+typedef UcsiPpmStatus (*UcsiPpmI2cWriteFn)(
+    void* ctx,
+    uint8_t i2c_addr,
+    const uint8_t* data,
+    size_t len);
+
+/** Optional write-then-read with a repeated start, no STOP between. Needed
+ * when another driver shares the bus: one that takes it between the register
+ * write and the read leaves the FUSB302 reading the wrong register. NULL:
+ * separate i2c_write and i2c_read calls. */
+typedef UcsiPpmStatus (*UcsiPpmI2cWriteReadFn)(
+    void* ctx,
+    uint8_t i2c_addr,
+    const uint8_t* tx,
+    size_t tx_len,
+    uint8_t* rx,
+    size_t rx_len);
+
+typedef bool (*UcsiPpmGpioReadFn)(void* ctx);
+
+typedef void (*UcsiPpmGpioWriteFn)(void* ctx, bool value);
+
+/** Starts or stops sourcing VBUS. Return false when the supply could not be
+ * started, leaving it off: the port then goes through Error Recovery. The
+ * result of a stop is not looked at. */
+typedef bool (*UcsiPpmVbusSourceFn)(void* ctx, bool enable);
+
+typedef UcsiPpmStatus (*UcsiPpmPowerSupplySetFn)(
+    void* ctx,
+    uint16_t voltage_mv,
+    uint16_t current_limit_ma);
+
+typedef bool (*UcsiPpmHasAltPowerFn)(void* ctx);
+
+/** Where the sink current limit came from (docs/type-c.md §3). Only
+ * TypeCOnly means no better number is coming from this partner. */
+typedef enum {
+    /** Nothing to draw: detached, sourcing, or no Rp on CC. */
+    UcsiPpmSinkLimitNone,
+    /** The source's Rp advertisement, with PD still possible or in flight. A
+     * hard ceiling: a PD source overdrawn mid-negotiation Hard Resets. */
+    UcsiPpmSinkLimitTypeC,
+    /** The same advertisement from a partner that does not speak PD. Probing
+     * for the real capability is safe here: nobody is negotiating. */
+    UcsiPpmSinkLimitTypeCOnly,
+    /** An explicit PD contract: do not exceed it, do not probe for more. */
+    UcsiPpmSinkLimitPdContract,
+} UcsiPpmSinkLimitSource;
+
+/** How much current we may draw from the partner while attached as a sink.
+ * Called when the answer changes, and only then. Apply a lower number at
+ * once: a sink must not exceed the Rp advertisement before a contract
+ * (Type-C R2.5 §4.6.2.1). */
+typedef void (*UcsiPpmSinkCurrentLimitFn)(void* ctx, uint16_t current_ma, UcsiPpmSinkLimitSource source);
+
+typedef enum {
+    UcsiPpmLogLevelTrace,
+    UcsiPpmLogLevelDebug,
+    UcsiPpmLogLevelInfo,
+    UcsiPpmLogLevelWarn,
+    UcsiPpmLogLevelError,
+} UcsiPpmLogLevel;
+
+typedef void (*UcsiPpmLogFn)(
+    void* ctx,
+    UcsiPpmLogLevel level,
+    const char* module,
+    const char* fmt,
+    va_list args);
+
+#ifdef __cplusplus
+}
+#endif

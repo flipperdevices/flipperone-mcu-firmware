@@ -84,6 +84,13 @@ bool power_bq2579x_set_otg_params(Power* instance, uint16_t voltage_mv, uint16_t
 bool power_bq2579x_otg_enable(Power* instance, bool enable);
 bool power_bq2579x_usb_is_connected(Power* instance, bool* usb_connected);
 
+bool power_bq2579x_get_input_voltage_limit_mv(Power* instance, uint16_t* input_voltage_limit);
+bool power_bq2579x_set_input_voltage_limit_mv(Power* instance, uint16_t input_voltage_limit);
+
+bool power_bq2579x_ico_enable(Power* instance, bool enable);
+
+bool power_bq2579x_vbus_pulldown_enable(Power* instance, bool enable);
+
 /** OTG overcurrent (IINDPM/IOTG) callback. Runs in the BQ2579X IRQ worker thread — keep it short. */
 void power_bq2579x_set_otg_overcurrent_callback(Power* instance, FuriCallback callback, void* context);
 

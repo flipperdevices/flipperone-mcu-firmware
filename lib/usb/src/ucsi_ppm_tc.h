@@ -1,0 +1,103 @@
+#pragma once
+
+// Type-C connector state machine, internal to ucsi_ppm. Behaviour:
+// docs/type-c.md.
+
+#include "ucsi_ppm.h"
+#include "ucsi_ppm_i.h"
+#include "ucsi_ppm_phy.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    UcsiPpmTcStateDisabled,
+    UcsiPpmTcStateUnattached,
+    UcsiPpmTcStateAttachWait,
+    UcsiPpmTcStateAttachedSrc,
+    UcsiPpmTcStateAttachedSnk,
+    UcsiPpmTcStateErrorRecovery,
+} UcsiPpmTcState;
+
+// Starts detection in current_cc_operation_mode, or opens the terminations
+// in Disabled. Returns the chip write's status.
+UcsiPpmStatus ucsi_ppm_tc_init(UcsiPpm* ppm);
+
+// Stops the toggle and our VBUS source. Best-effort, always Ok.
+UcsiPpmStatus ucsi_ppm_tc_deinit(UcsiPpm* ppm);
+
+// PPM_RESET: tears the session down as a detach would, then init.
+UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm);
+
+// UCSI CONNECTOR_RESET (Hard): Type-C ErrorRecovery (R2.5 §4.5.2.2.2), see
+// docs/type-c.md §5. The dead-battery check is the caller's: this does not
+// look at who powers us.
+void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm);
+
+// SET_CCOM stored a new CC operation mode. In Unattached or Disabled detection
+// restarts in it at once; AttachWait and the attached states read it when
+// detection next starts (docs/type-c.md §1).
+void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm);
+
+// Takes every PHY event; PRL and PE get the same event after it.
+void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
+
+// Timed transitions and the retry of a failed chip configuration. Call from
+// ucsi_ppm_tick after the PHY pump.
+void ucsi_ppm_tc_tick(UcsiPpm* ppm);
+
+// Reports through config.sink_current_limit, when it changed, how much we
+// may draw as a sink (docs/type-c.md §3). No I2C: the Rp reading is cached.
+// Called at the end of every ucsi_ppm_tick, after TC and PE.
+void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm);
+
+// The Type-C Current the port runs at outside a contract: the partner's Rp
+// as a sink (the debounced level), our own as a source. GET_CONNECTOR_STATUS
+// reports it as the Power Operation Mode (docs/ucsi-commands.md §7).
+UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm);
+
+// A chip that stays silent is not worth 100 attempts a second.
+#define UCSI_PPM_TC_PHY_CONFIG_FAST_RETRIES  10u
+#define UCSI_PPM_TC_PHY_CONFIG_SLOW_RETRY_MS 1000u
+
+// STATUS0.BC_LVL as a sink reads the source's Rp: 1.5 A is SinkTxNG, 3 A is
+// SinkTxOk (PD R3.2 Table 5.1).
+#define UCSI_PPM_TC_BC_LVL_SINK_TX_NG 0b10u
+#define UCSI_PPM_TC_BC_LVL_SINK_TX_OK 0b11u
+
+// True when we may start an AMS of our own (PD R3.2 §7.2, docs/type-c.md §8).
+// False only as Attached.SNK, with an R3.x partner and a contract, while Rp
+// reads SinkTxNG. Answers inside the partner's AMS, Soft_Reset and Hard Reset
+// are not gated.
+bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm);
+
+// The Source's half of collision avoidance (PD R3.2 Figure 9.8,
+// docs/type-c.md §8): as Attached.SRC sets Rp to what the contract and our
+// pending AMS call for. Change-gated, so no I2C when nothing moved; safe to
+// call from every ucsi_ppm_tick.
+void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm);
+
+// Same policy, written unconditionally: for the paths that have just
+// re-initialised the chip, where the cache ucsi_ppm_tc_update_source_rp keeps
+// would skip the write.
+void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
+
+// Whether VBUS, read through the chip's comparator, is within a volt of
+// `voltage_mv` (docs/protocol.md §2). False unless Attached.SRC, and on a read
+// failure. The comparator is borrowed from the CC detach threshold and given
+// back here, so a COMP edge this raises carries the CC level by the time the
+// pump reads it.
+bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
+
+// One look at VBUS through the comparator: whether it is above `voltage_mv`.
+// As a source the comparator goes back to the CC detach threshold after it.
+// False when the read failed.
+bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
+
+// Milliseconds until the next TC deadline, or UCSI_PPM_NO_TIMEOUT.
+uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm);
+
+#ifdef __cplusplus
+}
+#endif
