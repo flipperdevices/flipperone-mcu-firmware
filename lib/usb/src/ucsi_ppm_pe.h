@@ -78,6 +78,18 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm);
 
 // True while a PR_Swap is mid-flight: TC must not take the partner's VBUS
 // going off for a detach.
+/**
+ * @brief Current we may draw under the sink contract.
+ *
+ * The contract's current, or our own sink list's at the contract voltage when
+ * that is lower: a list replaced since binds us whether or not the partner
+ * has granted the Request that follows it.
+ *
+ * @param ppm PPM instance.
+ * @return Current in mA.
+ */
+uint16_t ucsi_ppm_pe_sink_contract_current_ma(const UcsiPpm* ppm);
+
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm);
 
 // True in the stages of a PR_Swap where VBUS is off by agreement: from the

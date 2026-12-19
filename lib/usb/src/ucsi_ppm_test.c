@@ -9243,6 +9243,34 @@ static bool test_pe_snk_caps_cut_before_an_accept_ask_again(void) {
     return true;
 }
 
+// A list set again while our Request is out selects the same Request: the
+// partner's Wait to it still holds the retry back for tSinkRequest.
+static bool test_pe_snk_same_caps_set_again_keep_the_wait(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
+    const uint32_t asked_rdo = ppm->pe_current_rdo;
+
+    const uint32_t snk = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &snk, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 50;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    g_mock_time_ms += 60;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
+    TEST_ASSERT(ppm->pe_current_rdo == asked_rdo);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The fall looked at after the swap survives a failed VBUSOK read: read
 // again a poll period later, not forgotten.
 static bool test_tc_snk_vbus_gone_after_a_failed_pr_swap_survives_a_failed_read(void) {
@@ -11239,6 +11267,32 @@ static void stub_sink_current_limit(void* ctx, uint16_t current_ma, UcsiPpmSinkL
     g_stub_sink_limit_source = source;
 }
 
+// Our own sink list binds the charger whether or not the partner grants the
+// Request that follows it: a Reject leaves the contract, not the draw.
+static bool test_sink_limit_follows_our_sink_caps_under_a_larger_contract(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_current_limit = stub_sink_current_limit;
+    ppm->sink_current_limit_valid = false;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+
+    const uint32_t snk = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &snk, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
     // docs/type-c.md §3: the negotiated current is the sink's limit while a
     // contract exists, AMS in flight or not. policy-engine.md §4: Get_Status
@@ -12530,6 +12584,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_wait_retry_does_not_outlive_its_sink_caps),
     TEST_ENTRY(test_pe_snk_caps_cut_before_a_wait_drop_the_retry),
     TEST_ENTRY(test_pe_snk_caps_cut_before_an_accept_ask_again),
+    TEST_ENTRY(test_sink_limit_follows_our_sink_caps_under_a_larger_contract),
+    TEST_ENTRY(test_pe_snk_same_caps_set_again_keep_the_wait),
     TEST_ENTRY(test_tc_snk_vbus_gone_after_a_failed_pr_swap_survives_a_failed_read),
     TEST_ENTRY(test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery),
     TEST_ENTRY(test_set_power_level_refuses_a_position_that_changed_voltage),

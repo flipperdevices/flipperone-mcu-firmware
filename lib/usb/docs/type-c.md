@@ -41,7 +41,7 @@ While Attached.SNK the stack tells the product how much it may draw, through `si
 
 | Situation | Limit | Source tag |
 |---|---|---|
-| a contract exists, whether or not an AMS is in flight | the negotiated operating current | PdContract |
+| a contract exists, whether or not an AMS is in flight | the negotiated operating current, or our own sink list's current at the contract voltage when that is lower: a list replaced since binds the draw even if the partner refuses the Request that follows it | PdContract |
 | no contract, PD may still be negotiated | from the Rp advertisement: 500 mA for USB default, 1.5 A, 3 A | TypeC |
 | the policy engine has given up on PD | the same Rp number | TypeCOnly |
 | not attached as a sink | 0 | None |

@@ -2386,13 +2386,18 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     // below asks again if the new one still wants more than the contract;
     // if not, the AMS that Request served ends without what it asked for.
     const bool retry_cut = ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
+
+    uint16_t current_ma = 0u;
+    const uint8_t pos = pe_select_pdo(ppm, &current_ma);
+    // The new list asks for what the partner said Wait to: the retry stands
+    // and tSinkRequest with it.
+    if(retry_cut && pos != 0u && pe_build_rdo(pos, current_ma, true) == ppm->pe_snk_request_retry_rdo) {
+        return UcsiPpmStatusOk;
+    }
     ppm->pe_snk_request_retry_pending = false;
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry) {
         ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
     }
-
-    uint16_t current_ma = 0u;
-    const uint8_t pos = pe_select_pdo(ppm, &current_ma);
     if(pos == 0u) {
         if(retry_cut) {
             pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
@@ -2418,6 +2423,11 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     }
     ucsi_ppm_prl_flush_tx(ppm);
     return UcsiPpmStatusOk;
+}
+
+uint16_t ucsi_ppm_pe_sink_contract_current_ma(const UcsiPpm* ppm) {
+    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, ppm->pe_negotiated_voltage_mv);
+    return ppm->pe_negotiated_current_ma < allowed_ma ? ppm->pe_negotiated_current_ma : allowed_ma;
 }
 
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm) {

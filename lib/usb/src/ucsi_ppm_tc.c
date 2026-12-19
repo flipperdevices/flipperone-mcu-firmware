@@ -79,7 +79,7 @@ void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm) {
 
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk) {
         if(ppm->pe_explicit_contract) {
-            current_ma = ppm->pe_negotiated_current_ma;
+            current_ma = ucsi_ppm_pe_sink_contract_current_ma(ppm);
             source = UcsiPpmSinkLimitPdContract;
         } else {
             current_ma = tc_rp_advertised_current_ma(ppm->tc_last_bc_lvl);
