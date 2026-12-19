@@ -68,7 +68,7 @@ The drain reads frames until the FIFO is empty. For each, in order:
 3. **A GoodCRC in the FIFO** is a stray the chip left there, dropped: its MessageID is the partner's and would poison duplicate detection.
 4. **The partner's revision** is observed (§7), on duplicates too; as a source only from a Request.
 5. **A Soft_Reset** resets the protocol layer's state before duplicate detection: the partner's counter has just restarted at zero (§7).
-6. **Duplicate detection** for SOP: a MessageID equal to the last accepted one is a retransmission the chip has already acknowledged, logged and dropped.
+6. **Duplicate detection** for SOP: a MessageID equal to the last accepted one is a retransmission the chip has already acknowledged, logged and dropped. It runs before the frame is weighed against one of ours in flight (§6): a repeat of the Request we are answering is not the partner interrupting our Accept.
 7. **Delivery** to the policy engine.
 
 **The one message the chip does not acknowledge** is Get_Source_Cap_Extended: measured, and the datasheet documents no such filter. Without the acknowledgement the partner retries, reports a failure to its policy engine and Soft_Resets, in a loop. So the protocol layer acknowledges it itself, inside the receive, before the objects and CRC are read, since the partner's tReceive runs from the end of the frame. To make that fast, the GoodCRC for the partner's *next* MessageID is **staged**: written into the transmit FIFO without the start token at an idle send point, while attached, so that when the frame arrives with the expected ID one write of the start bit sends it; otherwise the whole GoodCRC is written. Its header carries our power role, the policy engine's data role, the frame's MessageID and revision R2.0, like the chip's own, and is staged again after a role change. Anything we send flushes the staged frame first and the next idle send point stages it again. A software GoodCRC draws no verdict, so its time on the wire, 2 ms, is waited out before the next frame.
@@ -76,6 +76,8 @@ The drain reads frames until the FIFO is empty. For each, in order:
 ## 5. Transmitting
 
 A frame is one burst write into the transmit FIFO: SOP tokens, a length token, the header with its object count patched to match the objects, the objects, then the CRC, end-of-packet, transmitter-off and transmitter-on tokens. The FIFO is flushed before every write, so a staged GoodCRC or the remains of a collided frame cannot go out in front of the new one as one corrupt transmission.
+
+**A verdict names its frame.** Each verdict handed to the policy engine, the chip's or a give-up of our own, comes with the header of the frame it is about, and the policy engine acts on it only in the state that waits for that message: a failure of something else that was still queued does not end the AMS in progress.
 
 **The queue.** The policy engine does not write to the chip; it queues a frame, and the protocol layer puts it on the wire at a send point. The bus is half duplex and the policy engine builds its answers from inside the drain: transmitting there drives CC while frames are still being read out, which a long extended answer does not survive. Frames leave in the order they were queued, one at a time, each at the first send point after the previous one has its verdict. The send points are after each pump of the tick, at the end of every tick, right after a UCSI command queued a message, and the few places where the policy engine needs a frame out before it goes on.
 

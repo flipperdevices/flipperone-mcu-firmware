@@ -263,6 +263,9 @@ struct UcsiPpm {
     uint32_t tc_attach_wait_start_ms;
     // AttachWait.SNK saw VBUS; the commit to Attached.SNK waits for it.
     bool tc_vbus_seen;
+    // A fall of VBUS went unheeded because a PR_Swap had it coming; looked
+    // at again once the swap no longer explains it.
+    bool tc_vbus_fall_unheeded;
     // AttachWait.SRC has the product's discharge path on while VBUS is
     // above vSafe0V.
     bool tc_attach_wait_discharging;
@@ -335,6 +338,12 @@ struct UcsiPpm {
     // chip holds, which came before anything PE would send in answer, are
     // delivered.
     bool prl_tx_give_up_pending;
+    uint16_t prl_tx_give_up_header;
+    // The header of the frame the transmit verdict being delivered to PE is
+    // about: the one in flight for the chip's verdicts, the one given up on
+    // for ours. Not the last frame written: a frame the chip never took has
+    // a verdict too.
+    uint16_t prl_tx_verdict_header;
     // The chip NACKed the FIFO write of the next frame due out, the queue's
     // head or prl_tx_retry_msg (docs/protocol.md §5). The frame stays where it
     // is; prl_tx_refused_at_ms bounds the whole wait, prl_tx_write_at_ms
@@ -396,6 +405,9 @@ struct UcsiPpm {
     bool pe_src_recover_vbus_off;
     // SrcRecover: VBUS has drained to vSafe0V and tSrcRecover is running.
     bool pe_src_recover_drained;
+    // PrSwapSnkWaitForSourceOff: the partner's PS_RDY is in, and VBUS is
+    // watched down to vSafe0V before our supply goes on.
+    bool pe_pr_swap_snk_source_off;
     // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none,
     // applied by pe_src_build_caps to every Source_Capabilities we send.
     // Cleared on detach, reset and SET_PDOS, kept across a Hard Reset.

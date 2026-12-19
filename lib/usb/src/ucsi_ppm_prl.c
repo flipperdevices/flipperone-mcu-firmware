@@ -224,6 +224,7 @@ static void prl_give_up_refused(UcsiPpm* ppm) {
         "type=0x%02X refused by the chip for %lu ms, giving up",
         (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
         (unsigned long)(prl_now_ms(ppm) - ppm->prl_tx_refused_at_ms));
+    const uint16_t header = msg->header;
     if(ppm->prl_tx_queue_count > 0u) {
         prl_queue_pop(ppm);
     } else {
@@ -231,6 +232,7 @@ static void prl_give_up_refused(UcsiPpm* ppm) {
         ppm->prl_tx_collisions = 0u;
     }
     ppm->prl_tx_refused = false;
+    ppm->prl_tx_verdict_header = header;
     const UcsiPpmPhyEvent fail = {.kind = UcsiPpmPhyEventTxRetryFail};
     ucsi_ppm_pe_handle_phy_event(ppm, &fail);
 }
@@ -247,13 +249,48 @@ void ucsi_ppm_prl_discard_retry(UcsiPpm* ppm) {
     ppm->prl_tx_collisions = 0u;
 }
 
-bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm) {
-    const bool any = ppm->prl_tx_queue_count > 0u || ppm->prl_tx_retry_pending || ppm->prl_tx_give_up_pending;
-    ppm->prl_tx_queue_count = 0u;
-    ppm->prl_tx_retry_pending = false;
-    ppm->prl_tx_give_up_pending = false;
-    ppm->prl_tx_refused = false;
-    ppm->prl_tx_collisions = 0u;
+static bool prl_header_is(uint16_t header, uint8_t msg_type, bool data) {
+    const bool extended = (header & MSG_HDR_EXTENDED_MASK) != 0u;
+    const bool has_objects = (header & MSG_HDR_NUM_OBJ_MASK) != 0u;
+    return !extended && (header & MSG_HDR_MSG_TYPE_MASK) == msg_type && has_objects == data;
+}
+
+bool ucsi_ppm_prl_tx_verdict_is_for(const UcsiPpm* ppm, uint8_t msg_type, bool data) {
+    return prl_header_is(ppm->prl_tx_verdict_header, msg_type, data);
+}
+
+bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
+    bool any = false;
+    // The queue is rebuilt in place, the frames that stay keeping their order.
+    const uint8_t count = ppm->prl_tx_queue_count;
+    const uint8_t head = ppm->prl_tx_queue_head;
+    uint8_t kept = 0u;
+    for(uint8_t i = 0; i < count; ++i) {
+        const UcsiPpmPhyPdMsg* msg = &ppm->prl_tx_queue[(head + i) % UCSI_PPM_PRL_TX_QUEUE_LEN];
+        if(prl_header_is(msg->header, msg_type, data)) {
+            any = true;
+            // The refusal was of the head: the next one starts its own count.
+            if(i == 0u) {
+                ppm->prl_tx_refused = false;
+            }
+            continue;
+        }
+        ppm->prl_tx_queue[(head + kept) % UCSI_PPM_PRL_TX_QUEUE_LEN] = *msg;
+        kept++;
+    }
+    ppm->prl_tx_queue_count = kept;
+    if(ppm->prl_tx_retry_pending && prl_header_is(ppm->prl_tx_retry_msg.header, msg_type, data)) {
+        any = true;
+        ppm->prl_tx_retry_pending = false;
+        ppm->prl_tx_collisions = 0u;
+        if(kept == 0u) {
+            ppm->prl_tx_refused = false;
+        }
+    }
+    if(ppm->prl_tx_give_up_pending && prl_header_is(ppm->prl_tx_give_up_header, msg_type, data)) {
+        any = true;
+        ppm->prl_tx_give_up_pending = false;
+    }
     return any;
 }
 
@@ -384,6 +421,7 @@ static void prl_deliver_give_up(UcsiPpm* ppm) {
         return;
     }
     ppm->prl_tx_give_up_pending = false;
+    ppm->prl_tx_verdict_header = ppm->prl_tx_give_up_header;
     const UcsiPpmPhyEvent fail = {.kind = UcsiPpmPhyEventTxRetryFail};
     ucsi_ppm_pe_handle_phy_event(ppm, &fail);
 }
@@ -417,6 +455,7 @@ static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
         // A TxRetryFail to PE, but only after the drain: the partner's frame
         // that won the bus came before anything PE sends about the failure.
         ppm->prl_tx_give_up_pending = true;
+        ppm->prl_tx_give_up_header = ppm->prl_tx_inflight_msg.header;
         return;
     }
 
@@ -554,6 +593,24 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         const uint8_t num_obj = (uint8_t)((msg.header & MSG_HDR_NUM_OBJ_MASK) >> MSG_HDR_NUM_OBJ_SHIFT);
         const bool plain_control = num_obj == 0u && (msg.header & MSG_HDR_EXTENDED_MASK) == 0u;
 
+        // A frame the partner repeats, its GoodCRC from us lost, says nothing
+        // new about ours in flight: dropped before it can pass for a message
+        // spoken over our frame. Soft_Reset restarts the numbering and is
+        // never a duplicate; the revision is read off a duplicate too.
+        const bool sop = msg.sop_type == UcsiPpmPhySopTypeSop;
+        const bool goodcrc = plain_control && msg_type == PD_MSG_TYPE_GOODCRC;
+        const bool soft_reset = plain_control && msg_type == PD_MSG_TYPE_SOFT_RESET;
+        const uint8_t rx_id = (uint8_t)((msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u);
+        if(sop && !goodcrc && !soft_reset && ppm->prl_last_rx_valid && ppm->prl_last_rx_msg_id == rx_id) {
+            if(!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST_DATA && num_obj != 0u)) {
+                prl_observe_spec_rev(ppm, msg.header);
+            }
+            // Already acknowledged. Logged: the one place a frame vanishes
+            // before PE, which otherwise looks like a partner gone quiet.
+            UCSI_LOG_I(ppm, "rx dup type=0x%02X id=%u ext=%u dropped", (unsigned)msg_type, (unsigned)rx_id, (msg.header & MSG_HDR_EXTENDED_MASK) ? 1u : 0u);
+            continue;
+        }
+
         // Half duplex: a frame from the partner means ours is off the wire
         // (docs/protocol.md §4 step 2). A collision would already have been
         // reported: the pump's events come before its received frames.
@@ -600,17 +657,14 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
             continue;
         }
 
-        // Before dedup: a duplicate carries the revision too. As a source only
-        // the Request counts (PD R3.2 §6.1.3.1); a Get_Sink_Cap in its place
-        // is answered at our highest.
-        if(msg.sop_type == UcsiPpmPhySopTypeSop && (!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST_DATA && num_obj != 0u))) {
+        // As a source only the Request counts (PD R3.2 §6.1.3.1); a
+        // Get_Sink_Cap in its place is answered at our highest.
+        if(sop && (!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST_DATA && num_obj != 0u))) {
             prl_observe_spec_rev(ppm, msg.header);
         }
 
-        // Before dedup: the partner's counter restarted at 0 and the stored
-        // MessageID would drop the Soft_Reset (PD R3.2 §7.32.2, §7.32.3).
-        const bool is_soft_reset = (msg_type == PD_MSG_TYPE_SOFT_RESET && num_obj == 0u);
-        if(is_soft_reset && msg.sop_type == UcsiPpmPhySopTypeSop) {
+        // The partner's counter restarted at 0 (PD R3.2 §7.32.2, §7.32.3).
+        if(soft_reset && sop) {
             ppm->prl_next_tx_msg_id = 0u;
             ppm->prl_last_rx_valid = false;
             // The parked retry carries a MessageID from the old numbering.
@@ -626,21 +680,10 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
             ppm->prl_tx_refused = false;
         }
 
-        // Duplicate detection, SOP only (PD R3.2 §7.32.3). SOP'/SOP'' are
-        // never enabled in the chip; one that arrives anyway goes up as is.
-        if(msg.sop_type == UcsiPpmPhySopTypeSop) {
-            const uint8_t rx_id = (uint8_t)((msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u);
-            if(ppm->prl_last_rx_valid && ppm->prl_last_rx_msg_id == rx_id) {
-                // Already acknowledged. Logged: the one place a frame vanishes
-                // before PE, which otherwise looks like a partner gone quiet.
-                UCSI_LOG_I(
-                    ppm,
-                    "rx dup type=0x%02X id=%u ext=%u dropped",
-                    (unsigned)msg_type,
-                    (unsigned)rx_id,
-                    (msg.header & MSG_HDR_EXTENDED_MASK) ? 1u : 0u);
-                continue;
-            }
+        // The MessageID duplicates are told by (PD R3.2 §7.32.3), SOP only.
+        // SOP'/SOP'' are never enabled in the chip; one that arrives anyway
+        // goes up as is.
+        if(sop) {
             ppm->prl_last_rx_msg_id = rx_id;
             ppm->prl_last_rx_valid = true;
         }
@@ -684,6 +727,7 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             ppm,
             "tx outcome: %s",
             event->kind == UcsiPpmPhyEventTxSuccess ? "goodcrc received" : "retries exhausted");
+        ppm->prl_tx_verdict_header = ppm->prl_tx_inflight_msg.header;
         // A retry parked meanwhile stays parked: this verdict is for an answer
         // that went ahead of it, and the collision count stays with the retry.
         ppm->prl_tx_inflight_valid = false;

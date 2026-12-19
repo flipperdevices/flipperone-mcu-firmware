@@ -33,10 +33,14 @@ uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm);
 // queued, refused by the chip or parked after a collision.
 bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms);
 
-// Takes back every frame not yet written to the chip, queued or parked for a
-// retry, with a collision give-up still owed to PE. The frame in flight
-// stays. True when there was one to take back.
-bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm);
+// Takes back the frames of one Message Type, Data or Control, not yet written
+// to the chip: queued, parked for a retry, or given up on after collisions
+// with PE not yet told. The frame in flight stays. True when there was one.
+bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data);
+
+// Whether the transmit verdict PE is being handed is about a frame of this
+// Message Type, Data or Control. Valid inside a TxSuccess or TxRetryFail.
+bool ucsi_ppm_prl_tx_verdict_is_for(const UcsiPpm* ppm, uint8_t msg_type, bool data);
 
 // Drops a parked retry the message that just arrived made obsolete: a Source
 // that re-advertised gets a fresh Request, not the one that collided. No-op

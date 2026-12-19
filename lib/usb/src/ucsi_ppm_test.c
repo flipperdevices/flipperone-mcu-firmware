@@ -8985,6 +8985,268 @@ static bool test_pe_snk_wait_retry_waits_for_sink_tx_ok(void) {
     return true;
 }
 
+// A Request the chip has not taken is not left in the queue for a later one
+// to follow: the source would answer the first, and the contract be made on
+// the RDO of the second.
+static bool test_pe_snk_one_request_is_out_at_a_time(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(12000, 1800, true, false, false, true, true);
+    ppm->config.sink_caps.count = 2;
+    mock_txns_reset();
+    g_mock_fifos_nack_count = 100;
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->prl_tx_refused);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 1u);
+
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 1u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+
+    g_mock_fifos_nack_count = 0;
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_object(idx, 0) == ppm->pe_current_rdo);
+    TEST_ASSERT(((fifo_burst_object(idx, 0) >> 28) & 0x07u) == 2u);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 12000u);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1800u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The partner's PS_RDY says its VBUS is off; our supply goes on only once
+// the comparator says so too.
+static bool test_pe_pr_swap_snk_waits_for_vbus_off_before_sourcing(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 9000u;
+    g_mock_vbus_source_calls = 0;
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+    TEST_ASSERT(!ppm->tc_role_is_src);
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) <= 10u);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+
+    g_mock_vbus_mv = 0u;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
+    TEST_ASSERT(g_mock_vbus_source_calls == 1);
+    TEST_ASSERT(g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_pr_swap_snk_vbus_that_stays_up_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 9000u;
+    g_mock_vbus_source_calls = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+
+    for(unsigned i = 0; i < 16u; i++) {
+        g_mock_time_ms += 10;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// VBUS that came and went inside the debounce is no source: the commit goes
+// by the status, not by the edge it once saw.
+static bool test_tc_snk_vbus_blip_in_attach_wait_is_no_attach(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
+    g_mock_time_ms = 10;
+    simulate_vbus_changed(ppm, true);
+    g_mock_time_ms = 30;
+    simulate_vbus_changed(ppm, false);
+    g_mock_time_ms = 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) != UcsiPpmStateAttachedSnk);
+    g_mock_time_ms = 400;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) != UcsiPpmStateAttachedSnk);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The source's Rp at SinkTxOk, past tPDDebounce.
+static void mock_snk_rp_settled(UcsiPpm* ppm) {
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+}
+
+// Before the partner's Accept nothing has agreed to VBUS going off: a cable
+// pulled then is a detach.
+static bool test_tc_snk_detach_with_a_pr_swap_unanswered(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_snk_rp_settled(ppm);
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
+
+    simulate_vbus_changed(ppm, false);
+    TEST_ASSERT(ppm->tc_vbus_lost);
+    simulate_source_rp(ppm, 0b00u); // no Rp
+    g_mock_time_ms += 20; // tPDDebounce
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A fall of VBUS the swap had coming is looked at again when the swap ends
+// without the partner's VBUS back: its edge will not come twice.
+static bool test_tc_snk_vbus_gone_is_noticed_after_a_failed_pr_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_snk_rp_settled(ppm);
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_vbus_changed(ppm, false);
+    TEST_ASSERT(!ppm->tc_vbus_lost);
+
+    simulate_hard_reset_rx(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
+    TEST_ASSERT(ppm->tc_vbus_lost);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Request the partner repeats, our GoodCRC lost, is dropped as the
+// duplicate it is, not taken for a message spoken over our Accept.
+static bool test_prl_repeated_request_over_our_accept_is_a_duplicate(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    TEST_ASSERT(ppm->prl_tx_inflight_valid);
+
+    g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 7u) & 0x07u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_calls == 1);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Request waiting out a Wait was cut to the sink list of its time: a list
+// that asks for less since takes it back.
+static bool test_pe_snk_wait_retry_does_not_outlive_its_sink_caps(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    TEST_ASSERT(ppm->pe_snk_request_retry_pending);
+
+    const uint32_t snk = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &snk, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    mock_txns_reset();
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The verdict PE hears names the frame it is about: a PS_RDY the chip never
+// took is not the frame written before it.
+static bool test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
+    Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
+    s0.vbusok = 1u;
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    mock_txns_reset();
+
+    g_mock_fifos_nack_count = 1000;
+    for(unsigned i = 0; i < 80u && ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The contract's position may name another voltage after new
+// Source_Capabilities whose Request was refused: SET_POWER_LEVEL changes the
+// current, never the voltage.
+static bool test_set_power_level_refuses_a_position_that_changed_voltage(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.count = 3;
+    uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    partner_answers_caps_query(ppm, false);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+
+    pdos[1] = ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    mock_txns_reset();
+    ppm->error_info = 0u;
+
+    (void)send_set_power_level(ppm, false, 1000u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_snk_new_capabilities_cancel_wait_retry(void) {
     UcsiPpm* ppm = mock_snk_ready();
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
@@ -9256,6 +9518,7 @@ static bool test_pe_pr_swap_full_snk_to_src_flow(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
 
+    g_mock_vbus_mv = 0u; // the partner's supply is off
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     TEST_ASSERT(ppm->tc_role_is_src);
@@ -9301,6 +9564,7 @@ static bool test_pe_pr_swap_back_to_source_starts_unacknowledged(void) {
     ppm->pe_src_caps_acked = true; // as the earlier source session left it
     TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u; // the partner's supply is off
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
@@ -11599,6 +11863,7 @@ static bool test_pe_pr_swap_snk_source_on_timeout_is_error_recovery(void) {
     UcsiPpm* ppm = mock_snk_ready();
     ucsi_ppm_pe_request_pr_swap_to_source(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u; // the partner's supply is off
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
 
@@ -12171,6 +12436,16 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmd_completion_carries_an_unread_connector_change),
     TEST_ENTRY(test_pe_snk_wait_retry_waits_for_sink_tx_ok),
     TEST_ENTRY(test_pe_snk_new_capabilities_cancel_wait_retry),
+    TEST_ENTRY(test_pe_snk_one_request_is_out_at_a_time),
+    TEST_ENTRY(test_pe_pr_swap_snk_waits_for_vbus_off_before_sourcing),
+    TEST_ENTRY(test_pe_pr_swap_snk_vbus_that_stays_up_is_error_recovery),
+    TEST_ENTRY(test_tc_snk_vbus_blip_in_attach_wait_is_no_attach),
+    TEST_ENTRY(test_tc_snk_detach_with_a_pr_swap_unanswered),
+    TEST_ENTRY(test_tc_snk_vbus_gone_is_noticed_after_a_failed_pr_swap),
+    TEST_ENTRY(test_prl_repeated_request_over_our_accept_is_a_duplicate),
+    TEST_ENTRY(test_pe_snk_wait_retry_does_not_outlive_its_sink_caps),
+    TEST_ENTRY(test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery),
+    TEST_ENTRY(test_set_power_level_refuses_a_position_that_changed_voltage),
     TEST_ENTRY(test_pe_snk_wait_cap_timeout_triggers_hard_reset),
     TEST_ENTRY(test_pe_snk_sender_response_timeout_triggers_hard_reset),
     TEST_ENTRY(test_pe_snk_accept_at_20ms_is_in_time),

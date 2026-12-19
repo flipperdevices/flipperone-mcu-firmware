@@ -55,7 +55,7 @@ A failed command stores one bit of the 16-bit Error Information (UCSI 3.0 Table 
 |   6 | Contract Negotiation Failure | the partner refused a Request that SET_POWER_LEVEL or SET_PDOS started (raised with the Error change, §4)                              |
 |   9 | Partner Rejected Swap       | the partner refused a swap that SET_UOR or SET_PDR started (raised with the Error change, §4)                                            |
 |  10 | Hard Reset                  | a Hard Reset ended an AMS the OPM started (raised with the Error change, §4)                                                             |
-|  11 | PPM Policy Conflict         | SET_UOR/SET_PDR without a contract in the role the swap starts from; SET_POWER_LEVEL as a source whose cap drops the 5 V PDO, or as a sink whose contract PDO is no longer in the offer; the product refused a PDO list |
+|  11 | PPM Policy Conflict         | SET_UOR/SET_PDR without a contract in the role the swap starts from; SET_POWER_LEVEL as a source whose cap drops the 5 V PDO, or as a sink whose contract PDO is no longer in the offer or no longer at the contract's voltage; the product refused a PDO list |
 |  14 | Set Sink Path Rejected      | SET_SINK_PATH while not sinking, off without other power, or refused by the product                                                      |
 
 Unrecognized Command is never stored: an unknown opcode answers Not Supported, not Error.

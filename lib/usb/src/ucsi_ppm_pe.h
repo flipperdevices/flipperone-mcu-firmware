@@ -80,6 +80,11 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm);
 // going off for a detach.
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm);
 
+// True in the stages of a PR_Swap where VBUS is off by agreement: from the
+// Accept to the new source's PS_RDY. Before the Accept a loss of VBUS is a
+// loss.
+bool ucsi_ppm_pe_pr_swap_vbus_off_expected(const UcsiPpm* ppm);
+
 // True while an explicit contract is in force (docs/ucsi-commands.md,
 // Terms), an AMS in flight inside it included.
 bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm);

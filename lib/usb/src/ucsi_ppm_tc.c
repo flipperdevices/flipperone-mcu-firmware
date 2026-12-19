@@ -351,7 +351,8 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         }
     } else {
         // VBUS that rose before AttachWait raises no I_VBUSOK edge: read the
-        // status instead.
+        // status instead. A source may speak a millisecond after VBUS, so
+        // the edge commits without another read; a fall takes the flag back.
         if(!ppm->tc_vbus_seen) {
             bool vbus_ok = false;
             if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) != UcsiPpmStatusOk || !vbus_ok) {
@@ -368,6 +369,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         }
         ppm->tc_bc_lvl_pending_valid = false;
         ppm->tc_vbus_lost = false;
+        ppm->tc_vbus_fall_unheeded = false;
     }
 
     tc_set_state(
@@ -408,6 +410,7 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     ppm->tc_last_bc_lvl = 0u;
     ppm->tc_bc_lvl_pending_valid = false;
     ppm->tc_vbus_lost = false;
+    ppm->tc_vbus_fall_unheeded = false;
 
     // The revision holds only until a Detach (PD R3.2 §6.1.3); the next
     // partner is met at R3.0.
@@ -459,12 +462,23 @@ void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm) {
     ppm->tc_error_recovery_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
 }
 
+static void tc_snk_vbus_lost(UcsiPpm* ppm) {
+    if(ppm->tc_vbus_lost) {
+        return;
+    }
+
+    ppm->tc_vbus_lost = true;
+    ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    UCSI_LOG_I(ppm, "vbus lost, waiting %u ms for it to return", (unsigned)UCSI_PPM_TC_VBUS_RETURN_MS);
+}
+
 static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     if(event->u.vbus_ok) {
         if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
             ppm->tc_vbus_seen = true;
             tc_try_commit_attached(ppm);
         }
+        ppm->tc_vbus_fall_unheeded = false;
         if(ppm->tc_vbus_lost) {
             ppm->tc_vbus_lost = false;
             UCSI_LOG_I(ppm, "vbus recovered");
@@ -473,17 +487,21 @@ static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             ucsi_ppm_pe_on_vbus_recovered(ppm);
         }
     } else {
+        if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
+            ppm->tc_vbus_seen = false;
+        }
         // Not a detach on its own: a Hard Reset has the source drop VBUS and
-        // bring it back (PD R3.2 §4.4, §7.1.3), and a
-        // PR_Swap drops it on purpose. ucsi_ppm_tc_tick decides
+        // bring it back (PD R3.2 §4.4, §7.1.3), and a PR_Swap drops it on
+        // purpose once it is accepted. ucsi_ppm_tc_tick decides
         // (docs/type-c.md §4).
         if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return;
-        if(ucsi_ppm_pe_pr_swap_in_progress(ppm)) return;
-        if(ppm->tc_vbus_lost) return;
-
-        ppm->tc_vbus_lost = true;
-        ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-        UCSI_LOG_I(ppm, "vbus lost, waiting %u ms for it to return", (unsigned)UCSI_PPM_TC_VBUS_RETURN_MS);
+        if(ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
+            // The edge will not come again: the tick looks once the swap is
+            // over, however it ends.
+            ppm->tc_vbus_fall_unheeded = true;
+            return;
+        }
+        tc_snk_vbus_lost(ppm);
     }
 }
 
@@ -672,9 +690,12 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
     }
 
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return UCSI_PPM_NO_TIMEOUT;
-    // ucsi_ppm_tc_tick serves neither deadline through a swap.
-    if(ucsi_ppm_pe_pr_swap_in_progress(ppm)) {
+    // ucsi_ppm_tc_tick serves neither deadline while a swap has VBUS off.
+    if(ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
         return UCSI_PPM_NO_TIMEOUT;
+    }
+    if(ppm->tc_vbus_fall_unheeded) {
+        return 0u;
     }
 
     uint32_t next = UCSI_PPM_NO_TIMEOUT;
@@ -832,7 +853,19 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     }
 
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return;
-    if(ucsi_ppm_pe_pr_swap_in_progress(ppm)) return;
+    if(ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
+        return;
+    }
+
+    // A swap that ended some other way than with the partner's VBUS back:
+    // the fall it explained is a fall after all.
+    if(ppm->tc_vbus_fall_unheeded) {
+        ppm->tc_vbus_fall_unheeded = false;
+        bool vbus_ok = false;
+        if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk && !vbus_ok) {
+            tc_snk_vbus_lost(ppm);
+        }
+    }
 
     // Outside a contract the debounced level is also the Power Operation Mode
     // the OPM sees (docs/ucsi-commands.md §7).

@@ -62,6 +62,9 @@
 #define UCSI_PPM_PE_SAFE0V_MS          650u
 #define UCSI_PPM_PE_VSAFE0V_MV         800u
 #define UCSI_PPM_PE_SOURCE_OFF_POLL_MS 10u
+// How long the partner's VBUS may stay above vSafe0V after its PS_RDY said it
+// was off. Inside tNewSRC (275 ms), which also has to hold our supply's start.
+#define UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS       150u
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
 #define UCSI_PPM_PE_SRC_RECOVER_MS 760u
 // tPSHardReset (PD R3.2 Table 7.9, §4.4.1), from the Hard Reset signalling to
@@ -627,6 +630,9 @@ static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo) {
         .ams_first = ppm->pe_state == (int)UcsiPpmPeSnkReady,
     };
     msg.objects[0] = rdo;
+    // One Request is out at a time, and the contract is made on its RDO: an
+    // earlier one the chip has not taken would be answered in its place.
+    (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_REQUEST_DATA, true);
     if(ucsi_ppm_prl_send_message(ppm, &msg) != UcsiPpmStatusOk) {
         return false;
     }
@@ -708,12 +714,11 @@ static void pe_src_after_reject(UcsiPpm* ppm) {
     }
 }
 
-// A transmit verdict is about one frame, the last written to the chip, and
-// the state alone does not say which: an answer may sit in the queue behind
-// an earlier frame of ours.
+// A transmit verdict is about one frame, and the state alone does not say
+// which: an answer may sit in the queue behind an earlier frame of ours, and
+// a frame the chip never took has a verdict too.
 static bool pe_tx_verdict_is_for(const UcsiPpm* ppm, uint8_t msg_type, bool data) {
-    const uint16_t header = ppm->prl_tx_inflight_msg.header;
-    return (header & 0x1Fu) == msg_type && (((header >> 12) & 0x07u) != 0u) == data;
+    return ucsi_ppm_prl_tx_verdict_is_for(ppm, msg_type, data);
 }
 
 // Whether the verdict is for the message the state waits for an answer to.
@@ -811,7 +816,7 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // it is taken back and advertised again from Ready.
     if(ppm->pe_src_caps_sent_unseen) {
         ppm->pe_src_caps_sent_unseen = false;
-        (void)ucsi_ppm_prl_drop_unsent(ppm);
+        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, true);
         UCSI_LOG_I(ppm, "request for the list before the last: that advertisement waits for ready");
         (void)pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
     }
@@ -1303,6 +1308,51 @@ static void pe_pr_swap_src_assert_rd(UcsiPpm* ppm) {
     pe_arm_timer(ppm); // UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS
 }
 
+// The partner's word that its VBUS is off is checked on the wire before our
+// supply goes on against it, as at a source attach (Type-C R2.5 §4.5.2.2.8.2).
+static bool pe_pr_swap_snk_vbus_is_off(UcsiPpm* ppm) {
+    bool above = true;
+    return ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PE_VSAFE0V_MV, &above) && !above;
+}
+
+// PE_PRS_SNK_SRC_Assert_Rp and Source_On.
+static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
+    ppm->pe_pr_swap_snk_source_off = false;
+    // The role flips before TC's handle_vbus_changed sees the
+    // partner's VBUS gone, or its AttachedSnk detach path tears us
+    // down.
+    ppm->tc_role_is_src = true;
+    // tc_set_state is private to TC; logged here so the trace shows
+    // every Type-C change.
+    UCSI_LOG_I(ppm, "Attached.SNK -> Attached.SRC (pr_swap)");
+    ppm->tc_state = (int)UcsiPpmTcStateAttachedSrc;
+    // The partner's Source_Capabilities were ours to evaluate as a
+    // sink; as a source they are asked for (docs/policy-engine.md §5).
+    ppm->pe_partner_src_known = false;
+    ppm->pe_partner_src_pdo_count = 0u;
+    // The old sink contract goes before the Rp below: with a contract
+    // on record that would be SinkTxOk (3.0 A) instead of the Type-C
+    // Current owed a partner we have no contract with.
+    ppm->pe_received_pdo_count = 0u;
+    ppm->pe_requested_pdo_index = 0u;
+    ppm->pe_current_rdo = 0u;
+    ppm->pe_contract_pdo_index = 0u;
+    ppm->pe_contract_rdo = 0u;
+    ppm->pe_negotiated_voltage_mv = 0u;
+    ppm->pe_negotiated_current_ma = 0u;
+    ppm->pe_explicit_contract = false;
+    ucsi_ppm_tc_apply_source_rp(ppm);
+    (void)ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false);
+    // The partner knew another list, if any, in an earlier role.
+    ppm->pe_src_caps_seen.count = 0u;
+    ppm->pe_src_caps_sent_unseen = false;
+    if(!pe_vbus_source_on(ppm)) {
+        return;
+    }
+    pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSourceOn);
+    pe_arm_timer(ppm);
+}
+
 static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
     // PRL has already reset its MessageID counters on this frame (PD R3.2 §7.7).
     if(type == PD_MSG_TYPE_SOFT_RESET) {
@@ -1394,6 +1444,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             return;
         }
         // From here as after the Accept to our own PR_Swap.
+        ppm->pe_pr_swap_snk_source_off = false;
         pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
         pe_arm_timer(ppm);
         return;
@@ -1484,6 +1535,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         break;
     case(int)UcsiPpmPePrSwapSnkSendSwap:
         if(type == PD_MSG_TYPE_ACCEPT) {
+            ppm->pe_pr_swap_snk_source_off = false;
             pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
             pe_arm_timer(ppm);
         } else if(
@@ -1494,40 +1546,14 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         }
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
-        if(type == PD_MSG_TYPE_PS_RDY) {
-            // The role flips before TC's handle_vbus_changed sees the
-            // partner's VBUS gone, or its AttachedSnk detach path tears us
-            // down.
-            ppm->tc_role_is_src = true;
-            // tc_set_state is private to TC; logged here so the trace shows
-            // every Type-C change.
-            UCSI_LOG_I(ppm, "Attached.SNK -> Attached.SRC (pr_swap)");
-            ppm->tc_state = (int)UcsiPpmTcStateAttachedSrc;
-            // The partner's Source_Capabilities were ours to evaluate as a
-            // sink; as a source they are asked for (docs/policy-engine.md §5).
-            ppm->pe_partner_src_known = false;
-            ppm->pe_partner_src_pdo_count = 0u;
-            // The old sink contract goes before the Rp below: with a contract
-            // on record that would be SinkTxOk (3.0 A) instead of the Type-C
-            // Current owed a partner we have no contract with.
-            ppm->pe_received_pdo_count = 0u;
-            ppm->pe_requested_pdo_index = 0u;
-            ppm->pe_current_rdo = 0u;
-            ppm->pe_contract_pdo_index = 0u;
-            ppm->pe_contract_rdo = 0u;
-            ppm->pe_negotiated_voltage_mv = 0u;
-            ppm->pe_negotiated_current_ma = 0u;
-            ppm->pe_explicit_contract = false;
-            ucsi_ppm_tc_apply_source_rp(ppm);
-            (void)ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false);
-            // The partner knew another list, if any, in an earlier role.
-            ppm->pe_src_caps_seen.count = 0u;
-            ppm->pe_src_caps_sent_unseen = false;
-            if(!pe_vbus_source_on(ppm)) {
-                break;
+        if(type == PD_MSG_TYPE_PS_RDY && !ppm->pe_pr_swap_snk_source_off) {
+            if(pe_pr_swap_snk_vbus_is_off(ppm)) {
+                pe_pr_swap_snk_become_source(ppm);
+            } else {
+                // The tick watches it the rest of the way down.
+                ppm->pe_pr_swap_snk_source_off = true;
+                pe_arm_timer(ppm); // UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS
             }
-            pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSourceOn);
-            pe_arm_timer(ppm);
         }
         break;
     case(int)UcsiPpmPePrSwapSrcSendSwap:
@@ -2177,6 +2203,12 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     if(!ucsi_ppm_pdo_is_fixed(pdo)) {
         return UcsiPpmStatusInvalidArg;
     }
+    // After new Source_Capabilities whose Request was refused the contract
+    // stands, but its position may name another voltage in the new list: a
+    // change of current must not become a change of voltage.
+    if(ucsi_ppm_pdo_fixed_voltage_mv(pdo) != ppm->pe_negotiated_voltage_mv) {
+        return UcsiPpmStatusInvalidArg;
+    }
     // The source's offer is not ours to take whole: our sink caps bound the
     // Request here as they do in pe_select_pdo.
     const uint16_t offered_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
@@ -2340,6 +2372,12 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     if(ppm->pe_received_pdo_count == 0u) {
         return UcsiPpmStatusOk;
     }
+    // A Request waiting out a Wait was cut to the old list. The selection
+    // below asks again if the new one still wants more than the contract.
+    ppm->pe_snk_request_retry_pending = false;
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry) {
+        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    }
 
     uint16_t current_ma = 0u;
     const uint8_t pos = pe_select_pdo(ppm, &current_ma);
@@ -2371,6 +2409,12 @@ bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm) {
            ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
            ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff ||
            ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd ||
+           ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn;
+}
+
+bool ucsi_ppm_pe_pr_swap_vbus_off_expected(const UcsiPpm* ppm) {
+    return ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff || ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn ||
+           ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff || ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd ||
            ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn;
 }
 
@@ -2597,6 +2641,14 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         // Past tPSSourceOff nobody knows who sources: Error Recovery (PD R3.2
         // §9.2.20.4.4), not a Hard Reset.
+        if(ppm->pe_pr_swap_snk_source_off) {
+            if(pe_pr_swap_snk_vbus_is_off(ppm)) {
+                pe_pr_swap_snk_become_source(ppm);
+            } else if(pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS)) {
+                pe_error_recovery(ppm, "partner's vbus still up after its ps_rdy");
+            }
+            break;
+        }
         if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_SOURCE_OFF_MS)) {
             pe_error_recovery(ppm, "partner's vbus not off within tPSSourceOff");
         }
@@ -2787,6 +2839,10 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         }
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
+        if(ppm->pe_pr_swap_snk_source_off) {
+            const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
+            return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
+        }
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_OFF_MS);
     case(int)UcsiPpmPePrSwapSnkSourceOn: {
         const uint32_t settle = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS);

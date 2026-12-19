@@ -56,6 +56,9 @@ struct Pd {
     // Whether the battery could carry the device through losing VBUS.
     // Refreshed on this service's thread, read on the UsbPd worker.
     FuriEventLoopTimer* alt_power_timer;
+    // Runs while a limit the charger did not take is still owed to it.
+    FuriEventLoopTimer* input_limits_retry_timer;
+    uint32_t input_limits_retry_ms;
     volatile bool alt_power_ok;
     const char* alt_power_failure; // the reason last logged, NULL when the reads work
 
@@ -83,6 +86,11 @@ typedef struct {
 
 #define PD_INPUT_LIMIT_CURRENT (1u << 0)
 #define PD_INPUT_LIMIT_VOLTAGE (1u << 1)
+
+// A limit the charger did not take is written again, at a doubling interval:
+// the stack reports a limit once and the charger would keep the old one.
+#define PD_INPUT_LIMITS_RETRY_MIN_MS (100u)
+#define PD_INPUT_LIMITS_RETRY_MAX_MS (5000u)
 
 // The hooks run on the UsbPd worker and log through usb_pd_log, which holds
 // a line until the end of the tick instead of holding PD on the UART.
@@ -384,17 +392,21 @@ static void pd_apply_input_limits(Pd* instance) {
     instance->input_limits_queued = false;
     FURI_CRITICAL_EXIT();
 
+    uint8_t failed = 0u;
     if(dirty & PD_INPUT_LIMIT_CURRENT) {
         // ICO off before the limit changes, so it cannot be mid-probe with
         // the new number.
         if(!probe_allowed && !power_bq2579x_ico_enable(instance->power, false)) {
             FURI_LOG_W(TAG, "ico disable failed");
+            failed |= PD_INPUT_LIMIT_CURRENT;
         }
         if(!power_bq2579x_set_input_current_limit_ma(instance->power, limit_ma)) {
             FURI_LOG_W(TAG, "input limit %u mA failed", limit_ma);
+            failed |= PD_INPUT_LIMIT_CURRENT;
         }
         if(probe_allowed && !power_bq2579x_ico_enable(instance->power, true)) {
             FURI_LOG_W(TAG, "ico enable failed");
+            failed |= PD_INPUT_LIMIT_CURRENT;
         }
         // No read-back: two more transactions on the FUSB302's bus on every
         // contract change delay PD until the partner's SenderResponseTimer
@@ -403,8 +415,27 @@ static void pd_apply_input_limits(Pd* instance) {
     if(dirty & PD_INPUT_LIMIT_VOLTAGE) {
         if(!power_bq2579x_set_input_voltage_limit_mv(instance->power, vindpm_mv)) {
             FURI_LOG_W(TAG, "vindpm %u mV failed", vindpm_mv);
+            failed |= PD_INPUT_LIMIT_VOLTAGE;
         }
     }
+
+    if(dirty && !failed) {
+        instance->input_limits_retry_ms = PD_INPUT_LIMITS_RETRY_MIN_MS;
+    }
+    if(failed) {
+        // Back into the slots: the retry writes whatever is latest by then.
+        FURI_CRITICAL_ENTER();
+        instance->input_limits_dirty |= failed;
+        FURI_CRITICAL_EXIT();
+        furi_event_loop_timer_start(instance->input_limits_retry_timer, instance->input_limits_retry_ms);
+        if(instance->input_limits_retry_ms < PD_INPUT_LIMITS_RETRY_MAX_MS) {
+            instance->input_limits_retry_ms *= 2u;
+        }
+    }
+}
+
+static void pd_input_limits_retry(void* context) {
+    pd_apply_input_limits(context);
 }
 
 static void pd_message_queue_callback(FuriEventLoopObject* object, void* context) {
@@ -529,6 +560,8 @@ static Pd* pd_alloc(void) {
     pd_alt_power_refresh(instance);
     instance->input_limits_dirty = 0u;
     instance->input_limits_queued = false;
+    instance->input_limits_retry_ms = PD_INPUT_LIMITS_RETRY_MIN_MS;
+    instance->input_limits_retry_timer = furi_event_loop_timer_alloc(instance->event_loop, pd_input_limits_retry, FuriEventLoopTimerTypeOnce, instance);
     instance->alt_power_timer = furi_event_loop_timer_alloc(instance->event_loop, pd_alt_power_refresh, FuriEventLoopTimerTypePeriodic, instance);
     furi_event_loop_timer_start(instance->alt_power_timer, PD_ALT_POWER_REFRESH_MS);
 
