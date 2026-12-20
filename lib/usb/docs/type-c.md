@@ -42,7 +42,7 @@ While Attached.SNK the stack tells the product how much it may draw, through `si
 | Situation | Limit | Source tag |
 |---|---|---|
 | a contract exists, whether or not an AMS is in flight | the negotiated operating current, or our own sink list's current at the contract voltage when that is lower: a list replaced since binds the draw even if the partner refuses the Request that follows it | PdContract |
-| the contract ended with VBUS where it was (a Soft_Reset, a policy engine error), until a new contract, a Hard Reset or VBUS going away | what the ended contract allowed: Rp still says SinkTxOk or SinkTxNG there, not a current | PdContract |
+| the contract ended with VBUS still at its voltage (a Soft_Reset, a Hard Reset before the source has dropped VBUS, a policy engine error), until a new contract or VBUS going away | the ended contract's current, or our sink list's current at that voltage when lower: Rp still says SinkTxOk or SinkTxNG there, not a current | PdContract |
 | no contract otherwise, PD may still be negotiated | from the Rp advertisement: 500 mA for USB default, 1.5 A, 3 A | TypeC |
 | the policy engine has given up on PD | the same Rp number | TypeCOnly |
 | not attached as a sink | 0 | None |
@@ -69,7 +69,7 @@ VBUS coming back stops the clock; if the policy engine is waiting for Source_Cap
 
 The CC level on the sink side is debounced before it is acted on: a busy sample is discarded, and an idle one must hold for tPDDebounce (15 ms) before it replaces the last trusted value. Without this a reading taken mid-frame says "no Rp" and would tear down a healthy connection in the middle of a negotiation.
 
-**Teardown**, the same for every detach and failed attach: our VBUS off if we drove it; the chip re-initialised from a software reset rather than by undoing the session's writes one by one; the per-session CC state, the protocol layer's message counters and the negotiated PD revision cleared; the policy engine told; a sink path the OPM switched off with SET_SINK_PATH restored. A detach from Attached raises Connect Change, Partner Changed and Power Operation Mode Change. Then detection restarts: the toggle in the configured mode, or Disabled with the terminations opened explicitly, because the software reset leaves Rd on both pins, which is a sink, not a disabled connector.
+**Teardown**, the same for every detach and failed attach: our VBUS off if we drove it; the chip re-initialised from a software reset rather than by undoing the session's writes one by one; the per-session CC state, the protocol layer's message counters and the negotiated PD revision cleared; the policy engine told; a sink path the OPM switched off with SET_SINK_PATH restored. A detach from Attached raises Connect Change, Partner Changed and Power Operation Mode Change. Then detection restarts: the toggle in the configured mode, or Disabled with the terminations opened explicitly, because the software reset leaves Rd on both pins, which is a sink, not a disabled connector. If the product did not take our VBUS off, detection does not restart over a supply still on the pin: the port goes through ErrorRecovery instead, the off is asked again every 10 ms, and tErrorRecovery runs from when it lands.
 
 ## 5. Connector reset
 

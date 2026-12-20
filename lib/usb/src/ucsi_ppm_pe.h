@@ -93,10 +93,10 @@ uint16_t ucsi_ppm_pe_sink_contract_current_ma(const UcsiPpm* ppm);
 /**
  * @brief Draw limit kept from a sink contract that ended with VBUS unchanged.
  *
- * After a Soft_Reset or a policy engine error the source still supplies the
+ * After a reset or a policy engine error the source still supplies the
  * contract's voltage and Rp still says SinkTxOk or SinkTxNG, so the last
- * contract's current stays the limit until a new contract, a Hard Reset or
- * VBUS going away.
+ * contract's current, capped by our sink list's at that voltage, stays the
+ * limit until a new contract or VBUS going away.
  *
  * @param ppm PPM instance.
  * @param[out] current_ma The kept limit in mA.

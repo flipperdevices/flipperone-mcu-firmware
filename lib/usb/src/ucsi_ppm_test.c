@@ -72,11 +72,16 @@ static uint32_t g_mock_vbus_source_at_ms = 0;
 // VBUS as the comparator sees it with MEASURE.MEAS_VBUS set.
 static uint16_t g_mock_vbus_mv;
 static bool g_mock_vbus_source_refuses = false;
+static unsigned g_mock_vbus_source_off_fails = 0;
 static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_source_calls++;
     g_mock_vbus_source_at_ms = g_mock_time_ms;
     if(value && g_mock_vbus_source_refuses) {
+        return false;
+    }
+    if(!value && g_mock_vbus_source_off_fails > 0u) {
+        g_mock_vbus_source_off_fails--;
         return false;
     }
     g_mock_vbus_source_last = value;
@@ -164,6 +169,7 @@ static void mock_i2c_reset(void) {
     g_mock_time_ms = 0;
     g_mock_time_step_ms = 0;
     g_mock_vbus_source_refuses = false;
+    g_mock_vbus_source_off_fails = 0;
     g_mock_vbus_source_calls = 0;
     g_mock_vbus_source_last = false;
     g_mock_psu_calls = 0;
@@ -10265,6 +10271,46 @@ static bool test_pe_src_error_is_error_recovery(void) {
     return true;
 }
 
+// A supply the product did not take off holds the port in Error Recovery,
+// asked off again, and tErrorRecovery runs from when it went.
+static bool test_tc_supply_that_stays_on_holds_error_recovery(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    g_mock_vbus_source_off_fails = 3;
+    ucsi_ppm_tc_connector_reset(ppm);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_tc_next_timeout_ms(ppm) <= 10u);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    g_mock_time_ms += 90;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+
+    // A detach does not start detection over a supply still on either.
+    ucsi_ppm_free(ppm);
+    ppm = mock_src_ready_rp_1a5();
+    g_mock_vbus_source_off_fails = 2;
+    simulate_comp_changed(ppm, true);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A PR_Swap whose termination write the chip refused must not end with our
 // supply on behind Rd, or our PS_RDY sent from behind Rp.
 static bool test_pe_pr_swap_snk_rp_not_asserted_is_error_recovery(void) {
@@ -11466,12 +11512,42 @@ static bool test_sink_limit_survives_a_soft_reset(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
 
-    // A Hard Reset takes VBUS through vSafe0V: Rp is a current again.
+    // Our own sink list still caps what is kept.
     simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
     simulate_tx_success(ppm); // Accept
     ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    const uint32_t snk = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &snk, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Hard Reset ends the contract before VBUS has moved: the limit stays
+// until VBUS is seen to go, and Rp is a current again after that.
+static bool test_sink_limit_survives_a_hard_reset_until_vbus_goes(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_current_limit = stub_sink_current_limit;
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1250u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
+
+    mock_snk_rp_settled(ppm);
     simulate_hard_reset_rx(ppm);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_explicit_contract);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+
+    simulate_vbus_changed(ppm, false);
+    simulate_vbus_changed(ppm, true);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitTypeC);
 
@@ -11517,7 +11593,10 @@ static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->sink_current_limit_ma == 3000u);
 
+    mock_snk_rp_settled(ppm);
     simulate_hard_reset_rx(ppm);
+    simulate_vbus_changed(ppm, false);
+    simulate_vbus_changed(ppm, true);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitTypeC);
     TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
@@ -12772,6 +12851,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_caps_cut_before_an_accept_ask_again),
     TEST_ENTRY(test_sink_limit_follows_our_sink_caps_under_a_larger_contract),
     TEST_ENTRY(test_sink_limit_survives_a_soft_reset),
+    TEST_ENTRY(test_sink_limit_survives_a_hard_reset_until_vbus_goes),
     TEST_ENTRY(test_pe_snk_same_caps_set_again_keep_the_wait),
     TEST_ENTRY(test_set_power_level_again_keeps_the_wait),
     TEST_ENTRY(test_pe_snk_unsent_swap_gives_way_to_new_source_caps),
@@ -12953,6 +13033,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_src_vbus_never_drains_is_error_recovery),
     TEST_ENTRY(test_pe_src_hard_reset_vbus_never_drains_is_error_recovery),
     TEST_ENTRY(test_pe_src_error_is_error_recovery),
+    TEST_ENTRY(test_tc_supply_that_stays_on_holds_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_snk_rp_not_asserted_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_src_rd_not_asserted_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_src_source_on_timeout_is_error_recovery),

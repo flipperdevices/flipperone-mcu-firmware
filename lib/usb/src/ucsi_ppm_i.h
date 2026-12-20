@@ -266,6 +266,9 @@ struct UcsiPpm {
     // A fall of VBUS went unheeded because a PR_Swap had it coming; looked
     // at again once the swap no longer explains it.
     bool tc_vbus_fall_unheeded;
+    // The product did not take our supply off at a teardown: Error Recovery
+    // holds, asking again, until it does.
+    bool tc_vbus_source_off_pending;
     // Its VBUSOK read failed at tc_vbus_fall_read_at_ms: tried again a poll
     // period later.
     bool tc_vbus_fall_read_failed;
@@ -395,11 +398,11 @@ struct UcsiPpm {
     // pe_timer_start_ms while the PE sits in SnkReady.
     bool pe_snk_request_retry_pending;
     uint32_t pe_snk_request_retry_rdo;
-    // The draw a sink contract allowed, kept past the contract when it ends
-    // with VBUS where it was (Soft_Reset, policy engine error): Rp says
-    // SinkTxOk/NG there, not a current. Until the next contract, a Hard Reset
-    // or VBUS going away.
+    // The terms of a sink contract that ended with VBUS still at its voltage
+    // (a reset, a policy engine error): Rp says SinkTxOk/NG there, not a
+    // current. Until the next contract or VBUS going away.
     bool pe_snk_held_limit_valid;
+    uint16_t pe_snk_held_limit_mv;
     uint16_t pe_snk_held_limit_ma;
     // Source_Capabilities sent while waiting for a Request, bounded by
     // nCapsCount (PD R3.2 §7.32.6).

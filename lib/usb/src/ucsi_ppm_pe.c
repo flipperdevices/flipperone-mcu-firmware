@@ -225,10 +225,11 @@ static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
 
 // The contract is about to end with VBUS still at its voltage.
 static void pe_snk_hold_limit(UcsiPpm* ppm) {
-    if(ppm->tc_role_is_src || !ppm->pe_explicit_contract) {
+    if(ppm->tc_role_is_src || !ppm->pe_explicit_contract || ppm->tc_vbus_lost) {
         return;
     }
-    ppm->pe_snk_held_limit_ma = ucsi_ppm_pe_sink_contract_current_ma(ppm);
+    ppm->pe_snk_held_limit_mv = ppm->pe_negotiated_voltage_mv;
+    ppm->pe_snk_held_limit_ma = ppm->pe_negotiated_current_ma;
     ppm->pe_snk_held_limit_valid = true;
 }
 
@@ -1997,12 +1998,8 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // What the OPM hears: docs/ucsi-commands.md §4.
     pe_drop_deferred_ams(ppm, hard_reset ? "hard reset" : "soft reset");
     ppm->pe_chunk_pending = false;
-    if(hard_reset) {
-        // VBUS goes to vSafe5V by way of vSafe0V: Rp is a current again.
-        ppm->pe_snk_held_limit_valid = false;
-    } else {
-        pe_snk_hold_limit(ppm);
-    }
+    // After a Hard Reset too: VBUS is the contract's until it is seen to go.
+    pe_snk_hold_limit(ppm);
     uint16_t change = hard_reset ? UCSI_PPM_CSC_PD_RESET_COMPLETE : 0u;
     if(ppm->pe_ams_opm) {
         ppm->pe_ams_opm = false;
@@ -2467,7 +2464,8 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_pe_sink_held_current_ma(const UcsiPpm* ppm, uint16_t* current_ma) {
-    *current_ma = ppm->pe_snk_held_limit_ma;
+    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, ppm->pe_snk_held_limit_mv);
+    *current_ma = ppm->pe_snk_held_limit_ma < allowed_ma ? ppm->pe_snk_held_limit_ma : allowed_ma;
     return ppm->pe_snk_held_limit_valid;
 }
 

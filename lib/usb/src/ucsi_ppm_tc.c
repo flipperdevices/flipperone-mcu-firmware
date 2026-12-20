@@ -32,6 +32,8 @@
 // 100 ms: docs/type-c.md §10.
 #define UCSI_PPM_TC_ERROR_RECOVERY_MS 100u
 #define UCSI_PPM_TC_PHY_CONFIG_RETRY_MS 10u
+// How often a supply the product did not take off is asked off again.
+#define UCSI_PPM_TC_VBUS_SOURCE_OFF_RETRY_MS 10u
 
 // STATUS0.BC_LVL as a source, Rp on the measured pin: 0b11 is above 1.23 V,
 // no Rd (but see handle_bc_lvl_changed for Rp 3 A); 0b00 is the vRa range,
@@ -398,8 +400,9 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     const bool was_src = ppm->tc_role_is_src;
     const bool was_attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc || ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
 
-    if(was_src) {
-        (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+    if(was_src && !ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false)) {
+        UCSI_LOG_W(ppm, "the supply did not go off");
+        ppm->tc_vbus_source_off_pending = true;
     }
     // A full re-init rather than undoing the session's writes: leftovers such
     // as PU_EN from a source attach, a sticky RXSOP1, a stale MDAC or a mask
@@ -444,8 +447,21 @@ static void tc_start_detection(UcsiPpm* ppm, const char* reason) {
     }
 }
 
+static void tc_enter_error_recovery(UcsiPpm* ppm, const char* reason) {
+    // The teardown's SW_RESET leaves Rd on both pins, and a source facing Rd
+    // keeps its Rp and VBUS: the terminations are opened (docs/type-c.md §5).
+    tc_set_state(ppm, (int)UcsiPpmTcStateErrorRecovery, reason);
+    (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
+    ppm->tc_error_recovery_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+}
+
 static void tc_enter_unattached(UcsiPpm* ppm, const char* reason) {
     tc_teardown_session(ppm);
+    if(ppm->tc_vbus_source_off_pending) {
+        // No detection with our supply still on the pin.
+        tc_enter_error_recovery(ppm, reason);
+        return;
+    }
     tc_start_detection(ppm, reason);
 }
 
@@ -456,12 +472,8 @@ void ucsi_ppm_tc_cc_mode_changed(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm) {
-    // The teardown's SW_RESET leaves Rd on both pins, and a source facing Rd
-    // keeps its Rp and VBUS: the terminations are opened (docs/type-c.md §5).
     tc_teardown_session(ppm);
-    tc_set_state(ppm, (int)UcsiPpmTcStateErrorRecovery, "connector reset");
-    (void)tc_phy(ppm, ucsi_ppm_phy_open_terminations(ppm));
-    ppm->tc_error_recovery_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    tc_enter_error_recovery(ppm, "connector reset");
 }
 
 static void tc_snk_vbus_lost(UcsiPpm* ppm) {
@@ -678,6 +690,9 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
         return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
     }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
+        if(ppm->tc_vbus_source_off_pending) {
+            return UCSI_PPM_TC_VBUS_SOURCE_OFF_RETRY_MS;
+        }
         return tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS);
     }
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
@@ -832,6 +847,14 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
         tc_read_toggle_result_again(ppm);
     }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
+        if(ppm->tc_vbus_source_off_pending) {
+            if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false)) {
+                return;
+            }
+            ppm->tc_vbus_source_off_pending = false;
+            // tErrorRecovery is owed with VBUS off.
+            ppm->tc_error_recovery_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+        }
         if(tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS) == 0u) {
             tc_start_detection(ppm, "error recovery done");
         }
