@@ -9,10 +9,15 @@
 // Below vSafe5V's minimum with a comparator step to spare: a supply told on
 // that does not reach it has not started.
 #define UCSI_PPM_PWR_VBUS_UP_MV   4000u
+// The comparator steps 420 mV on VBUS (FUSB302 vMDACstepVBUS), coarser than
+// the spec's ±5 %; a volt either side still separates voltages
+// UCSI_PPM_SOURCE_SPACING_MV apart.
+#define UCSI_PPM_PWR_VBUS_AT_MARGIN_MV 1000u
 // tSrcTurnOn (PD R3.2 Table 7.24): the longest a source takes to bring VBUS
 // up.
 #define UCSI_PPM_PWR_VBUS_ON_MS   275u
-// How often an off the product refused is asked again.
+// How often an off the product refused, of the supply or of the discharge
+// path, is asked again.
 #define UCSI_PPM_PWR_OFF_RETRY_MS 10u
 
 static uint32_t pwr_now_ms(const UcsiPpm* ppm) {
@@ -30,7 +35,10 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm) {
     if(above) {
         return UcsiPpmPwrVbusPresent;
     }
-    ucsi_ppm_pwr_discharge(ppm, false);
+    if(!ucsi_ppm_pwr_discharge(ppm, false)) {
+        UCSI_LOG_W(ppm, "supply on: the discharge path did not go off");
+        return UcsiPpmPwrFailed;
+    }
     if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
         UCSI_LOG_W(ppm, "supply on: refused");
         // The refusal may have left it half on.
@@ -67,21 +75,50 @@ UcsiPpmStatus ucsi_ppm_pwr_source_set(UcsiPpm* ppm, uint16_t voltage_mv, uint16_
     return s;
 }
 
-void ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on) {
-    if(ppm->pwr_discharge_on == on) {
-        return;
+bool ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on) {
+    ppm->pwr_discharge_wanted = on;
+    if(ppm->config.gpio_write_vbus_discharge == NULL || ppm->pwr_discharge_on == on) {
+        return true;
+    }
+    // Refused or not, an on may have taken.
+    if(on) {
+        ppm->pwr_discharge_on = true;
+    }
+    if(!ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on)) {
+        UCSI_LOG_W(ppm, "discharge %s refused", on ? "on" : "off");
+        return false;
     }
     ppm->pwr_discharge_on = on;
-    if(ppm->config.gpio_write_vbus_discharge) {
-        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on);
-    }
+    return true;
+}
+
+static bool pwr_discharge_off_owed(const UcsiPpm* ppm) {
+    return ppm->pwr_discharge_on && !ppm->pwr_discharge_wanted;
 }
 
 void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
     if(ppm->pwr_source_on || ppm->pwr_off_pending) {
         (void)ucsi_ppm_pwr_source_off(ppm);
     }
-    ucsi_ppm_pwr_discharge(ppm, false);
+    (void)ucsi_ppm_pwr_discharge(ppm, false);
+}
+
+bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
+    if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) {
+        return false;
+    }
+    bool above_low = false;
+    bool above_high = true;
+    const uint16_t low = voltage_mv > UCSI_PPM_PWR_VBUS_AT_MARGIN_MV ? (uint16_t)(voltage_mv - UCSI_PPM_PWR_VBUS_AT_MARGIN_MV) : 0u;
+    const uint16_t high = (uint16_t)(voltage_mv + UCSI_PPM_PWR_VBUS_AT_MARGIN_MV);
+    const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, low, &above_low) && ucsi_ppm_tc_src_vbus_look(ppm, high, &above_high);
+    return read_ok && above_low && !above_high;
+}
+
+bool ucsi_ppm_pwr_can_confirm(const UcsiPpm* ppm, uint16_t voltage_mv) {
+    const uint16_t now_mv = ppm->pwr_source_mv;
+    const uint16_t apart = now_mv > voltage_mv ? (uint16_t)(now_mv - voltage_mv) : (uint16_t)(voltage_mv - now_mv);
+    return apart == 0u || apart >= UCSI_PPM_SOURCE_SPACING_MV;
 }
 
 bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm) {
@@ -107,6 +144,9 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
     if(ppm->pwr_off_pending) {
         (void)ucsi_ppm_pwr_source_off(ppm);
     }
+    if(pwr_discharge_off_owed(ppm)) {
+        (void)ucsi_ppm_pwr_discharge(ppm, false);
+    }
     if(!ppm->pwr_source_on || ppm->pwr_vbus_up) {
         return;
     }
@@ -123,7 +163,7 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
 }
 
 uint32_t ucsi_ppm_pwr_next_timeout_ms(const UcsiPpm* ppm) {
-    if(ppm->pwr_off_pending) {
+    if(ppm->pwr_off_pending || pwr_discharge_off_owed(ppm)) {
         return UCSI_PPM_PWR_OFF_RETRY_MS;
     }
     if(!ppm->pwr_source_on || ppm->pwr_vbus_up) {

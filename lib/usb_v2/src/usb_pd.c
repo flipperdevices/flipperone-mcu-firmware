@@ -211,9 +211,9 @@ static bool usb_pd_hal_vbus_source(void* context, bool enable) {
     return instance->config.vbus_source_set(instance->config.callback_context, enable);
 }
 
-static void usb_pd_hal_vbus_discharge(void* context, bool enable) {
+static bool usb_pd_hal_vbus_discharge(void* context, bool enable) {
     UsbPd* instance = context;
-    instance->config.vbus_discharge_set(instance->config.callback_context, enable);
+    return instance->config.vbus_discharge_set(instance->config.callback_context, enable);
 }
 
 static UcsiPpmStatus usb_pd_hal_power_supply_set(void* context, uint16_t voltage_mv, uint16_t current_limit_ma) {

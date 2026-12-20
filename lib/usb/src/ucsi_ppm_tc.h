@@ -100,15 +100,10 @@ bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms);
 // would skip the write.
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
 
-// Whether VBUS, read through the chip's comparator, is within a volt of
-// `voltage_mv` (docs/protocol.md §2). False unless Attached.SRC, and on a read
-// failure. The comparator is borrowed from the CC detach threshold and given
-// back here, so a COMP edge this raises carries the CC level by the time the
-// pump reads it.
-bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
-
 // One look at VBUS through the comparator: whether it is above `voltage_mv`.
-// As a source the comparator goes back to the CC detach threshold after it.
+// As a source the comparator goes back to the CC detach threshold after it,
+// so a COMP edge this raises carries the CC level by the time the pump reads
+// it.
 // False when the read failed.
 bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
 

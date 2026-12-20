@@ -52,13 +52,15 @@ typedef struct {
 
 /** Start or stop sourcing VBUS. Worker thread. Return false when the supply
  * could not be started, leaving it off: the port then goes through Error
- * Recovery. The result of a stop is not looked at. */
+ * Recovery. A refused stop is asked again until it takes. */
 typedef bool (*UsbPdVbusSourceFn)(void* context, bool enable);
 
 /** Switch the VBUS discharge path. On while VBUS drains to vSafe0V after
  * vbus_source_set(false) in a source-to-sink PR_Swap or a Hard Reset as
- * source, off once VBUS is low or the wait gave up. Worker thread. */
-typedef void (*UsbPdVbusDischargeFn)(void* context, bool enable);
+ * source, off once VBUS is low or the wait gave up. Worker thread. Return
+ * false when the switch did not take: an off is asked again, and
+ * vbus_source_set(true) is not called until one takes. */
+typedef bool (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
 /** Program the source supply. Worker thread. Return false on failure: the
  * Accept is already out, so the link is Hard Reset at once.

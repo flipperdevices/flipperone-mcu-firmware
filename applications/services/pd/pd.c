@@ -205,12 +205,10 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
 
 // Blocks on the power service; called only while VBUS drains to vSafe0V,
 // when no frame is due (integration.md §6).
-static void pd_vbus_discharge_set(void* context, bool enable) {
+static bool pd_vbus_discharge_set(void* context, bool enable) {
     Pd* instance = context;
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus discharge %s", enable ? "on" : "off");
-    if(!power_bq2579x_vbus_pulldown_enable(instance->power, enable)) {
-        usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "vbus pull-down %s failed", enable ? "on" : "off");
-    }
+    return power_bq2579x_vbus_pulldown_enable(instance->power, enable);
 }
 
 static bool pd_power_supply_set(void* context, uint16_t voltage_mv, uint16_t current_limit_ma) {

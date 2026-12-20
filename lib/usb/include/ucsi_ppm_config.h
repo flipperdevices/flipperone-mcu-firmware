@@ -113,7 +113,7 @@ typedef struct {
     /** Optional. */
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
     /** Optional. */
-    UcsiPpmGpioWriteFn gpio_write_vbus_discharge;
+    UcsiPpmVbusDischargeFn gpio_write_vbus_discharge;
     /** Optional. */
     UcsiPpmLogFn log;
 

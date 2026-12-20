@@ -25,9 +25,9 @@ static bool vbus_source_set(void* ctx, bool enable) {
     return power_bq25792_otg_enable(power, false);
 }
 
-static void vbus_discharge_set(void* ctx, bool enable) {
+static bool vbus_discharge_set(void* ctx, bool enable) {
     Power* power = ctx;
-    power_bq25792_vbus_pulldown_enable(power, enable);
+    return power_bq25792_vbus_pulldown_enable(power, enable);
 }
 
 static bool power_supply_set(void* ctx, uint16_t mv, uint16_t ma) {

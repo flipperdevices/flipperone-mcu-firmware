@@ -125,7 +125,7 @@ static void tc_set_state(UcsiPpm* ppm, int new_state, const char* reason) {
     // The load AttachWait.SRC puts on a VBUS above vSafe0V (Type-C R2.5
     // §4.5.2.2.8.1) ends with it.
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
-        ucsi_ppm_pwr_discharge(ppm, false);
+        (void)ucsi_ppm_pwr_discharge(ppm, false);
     }
     ppm->tc_state = new_state;
 }
@@ -341,7 +341,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         case UcsiPpmPwrOk:
             break;
         case UcsiPpmPwrVbusPresent:
-            ucsi_ppm_pwr_discharge(ppm, true);
+            (void)ucsi_ppm_pwr_discharge(ppm, true);
             return;
         case UcsiPpmPwrFailed:
         default:
@@ -811,10 +811,6 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
     tc_write_source_rp(ppm, want);
 }
 
-// The comparator steps 420 mV on VBUS (FUSB302 vMDACstepVBUS), coarser than
-// the spec's ±5 %; a volt either side still separates the Fixed PDO voltages.
-#define UCSI_PPM_TC_VBUS_AT_MARGIN_MV 1000u
-
 // The comparator back on CC at the detach threshold for the Rp in force,
 // after a look at VBUS borrowed it.
 static void tc_restore_cc_threshold(UcsiPpm* ppm) {
@@ -833,16 +829,6 @@ bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
     // Whether or not the read succeeded.
     tc_restore_cc_threshold(ppm);
     return ok;
-}
-
-bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
-    if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) return false;
-    bool above_low = false;
-    bool above_high = true;
-    const uint16_t low = voltage_mv > UCSI_PPM_TC_VBUS_AT_MARGIN_MV ? (uint16_t)(voltage_mv - UCSI_PPM_TC_VBUS_AT_MARGIN_MV) : 0u;
-    const uint16_t high = (uint16_t)(voltage_mv + UCSI_PPM_TC_VBUS_AT_MARGIN_MV);
-    const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, low, &above_low) && ucsi_ppm_tc_src_vbus_look(ppm, high, &above_high);
-    return read_ok && above_low && !above_high;
 }
 
 bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms) {

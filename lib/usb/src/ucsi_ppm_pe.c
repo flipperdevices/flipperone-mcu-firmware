@@ -950,6 +950,17 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         pe_src_after_reject(ppm);
         return;
     }
+    // A list replaced under a contract may hold a voltage too close to the
+    // one on the bus for PS_RDY to be honest about.
+    if(!ucsi_ppm_pwr_can_confirm(ppm, voltage_mv)) {
+        UCSI_LOG_W(ppm, "request for %u mV, the bus is at %u mV: reject", (unsigned)voltage_mv, (unsigned)ucsi_ppm_pwr_source_mv(ppm));
+        if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
+            pe_to_error(ppm);
+            return;
+        }
+        pe_src_after_reject(ppm);
+        return;
+    }
 
     ppm->pe_requested_pdo_index = obj_pos;
     ppm->pe_current_rdo = rdo;
@@ -1025,7 +1036,7 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     if(!ppm->pe_src_supply_commanded || !ppm->pe_src_supply_ready || ppm->pe_src_ps_rdy_sent) {
         return;
     }
-    if(!ucsi_ppm_tc_src_vbus_at(ppm, ppm->pe_src_pending_voltage_mv)) {
+    if(!ucsi_ppm_pwr_vbus_at(ppm, ppm->pe_src_pending_voltage_mv)) {
         return;
     }
     if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
@@ -1399,13 +1410,13 @@ static bool pe_pr_swap_src_supply_off(UcsiPpm* ppm) {
         return false;
     }
     // Nothing else of ours pulls VBUS down once the supply is off.
-    ucsi_ppm_pwr_discharge(ppm, true);
+    (void)ucsi_ppm_pwr_discharge(ppm, true);
     pe_arm_timer(ppm); // tSafe0V
     return true;
 }
 
 static void pe_pr_swap_src_discharge_done(UcsiPpm* ppm) {
-    ucsi_ppm_pwr_discharge(ppm, false);
+    (void)ucsi_ppm_pwr_discharge(ppm, false);
 }
 
 // Our Hard Reset as source: the supply cycle of docs/policy-engine.md §7.
@@ -1438,7 +1449,7 @@ static void pe_src_recover_vbus_off(UcsiPpm* ppm) {
         pe_error_recovery(ppm, "hard reset: the supply did not go off");
         return;
     }
-    ucsi_ppm_pwr_discharge(ppm, true);
+    (void)ucsi_ppm_pwr_discharge(ppm, true);
     ppm->pe_src_recover_vbus_off = true;
     pe_arm_timer(ppm); // tSafe0V
 }

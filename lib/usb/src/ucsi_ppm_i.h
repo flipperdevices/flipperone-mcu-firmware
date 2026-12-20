@@ -282,6 +282,9 @@ struct UcsiPpm {
     uint16_t pwr_source_mv;
     // The product refused an "off": asked again until it takes it.
     bool pwr_off_pending;
+    // The discharge path as asked, and whether it may be on: a refused off
+    // leaves it may-be-on and asked again.
+    bool pwr_discharge_wanted;
     bool pwr_discharge_on;
     // VBUS seen up since the supply went on at pwr_on_at_ms; until then
     // the tick looks for it.
@@ -576,9 +579,13 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm);
 // no-op when it is on.
 void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm);
 
-// Whether every two Fixed voltages of a source list are far enough apart for
-// the comparator check before PS_RDY (ucsi_ppm_tc_src_vbus_at, a volt either
-// side, thresholds rounded up a 420 mV step) to tell the old from the new.
+// How far apart two source voltages must be for the comparator check before
+// PS_RDY (ucsi_ppm_pwr_vbus_at, a volt either side, thresholds rounded up a
+// 420 mV step) to tell the old from the new.
+#define UCSI_PPM_SOURCE_SPACING_MV 1500u
+
+// Whether every two Fixed voltages of a source list are UCSI_PPM_SOURCE_SPACING_MV
+// apart.
 bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 
 #ifdef __cplusplus

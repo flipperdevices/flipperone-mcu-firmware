@@ -103,12 +103,12 @@ PD R3.x replaced collide-and-retry with a licence the source grants through its 
 
 `src/ucsi_ppm_pwr.c` owns the product's VBUS switch and discharge path: Type-C and the policy engine ask it, and nothing else calls those hooks. It keeps what the pin is known to carry and holds these rules:
 
-- Our supply goes on only onto vSafe0V, looked at through the comparator right before the switch, not trusted from an earlier look. A VBUS above it is someone else's: AttachWait keeps waiting with the discharge path on (§2), anywhere else it is Error Recovery (§5). The discharge path is off whenever our supply goes on.
+- Our supply goes on only onto vSafe0V, looked at through the comparator right before the switch, not trusted from an earlier look. A VBUS above it is someone else's: AttachWait keeps waiting with the discharge path on (§2), anywhere else it is Error Recovery (§5). The discharge path is off whenever our supply goes on: its off must be confirmed by the product, and while it is not our supply stays off and the start fails as above.
 - VBUS must be above 4 V within tSrcTurnOn (275 ms) of the switch, seen through the chip's VBUS-OK interrupt or, at the deadline, the comparator; otherwise Error Recovery.
 - Once it was up, VBUS falling while our supply is on is a short or an overload, not a detach (that is the partner's Rd going, §4): Error Recovery.
-- A refused off is remembered and asked again every 10 ms; while it stands no detection starts (§4) and Error Recovery waits for it.
+- A refused off of the supply is remembered and asked again every 10 ms; while it stands no detection starts (§4) and Error Recovery waits for it. A refused off of the discharge path is asked again the same way, and counts as on until one is confirmed.
 - The policy engine's voltage changes go through it, so the voltage on the pin is known: a source left above vSafe5V without a contract (a Soft_Reset after a 9 V contract, then a failed negotiation) is brought back by a Hard Reset (policy-engine.md §3).
-- Our source PDOs are at least 1.5 V apart, in the configuration and in SET_PDOS: PS_RDY waits for VBUS within a volt of the new voltage (protocol.md §2), and two closer voltages would let the old one pass for the new.
+- Our source PDOs are at least 1.5 V apart, in the configuration and in SET_PDOS: PS_RDY waits for VBUS within a volt of the new voltage (protocol.md §2), and two closer voltages would let the old one pass for the new. A list replaced under a contract may still hold a voltage closer than that to the one on the bus; a Request for it is refused (policy-engine.md §3).
 
 ## 10. Chip configuration that failed
 

@@ -1,9 +1,6 @@
 #include "ucsi_ppm_config.h"
 #include "ucsi_ppm_i.h"
 
-// A volt either side of the new voltage plus one comparator step.
-#define PDO_SOURCE_SPACING_MV 1500u
-
 // Fixed Supply PDO (PD R3.2 Tables 6.8 to 6.10). A value too large for its
 // field is truncated without a warning; init does not check it.
 #define PDO_FIXED_FIELD_MASK      0x3FFu
@@ -80,7 +77,7 @@ bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list) {
             const uint16_t a = ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[i]);
             const uint16_t b = ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[j]);
             const uint16_t apart = a > b ? (uint16_t)(a - b) : (uint16_t)(b - a);
-            if(apart < PDO_SOURCE_SPACING_MV) {
+            if(apart < UCSI_PPM_SOURCE_SPACING_MV) {
                 return false;
             }
         }

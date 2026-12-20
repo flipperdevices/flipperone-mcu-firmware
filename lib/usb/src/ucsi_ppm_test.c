@@ -114,17 +114,18 @@ static int g_mock_vbus_discharge_calls = 0;
 // Offs the discharge switch ignores: it stays on.
 static unsigned g_mock_discharge_off_refusals = 0;
 static bool mock_sweep_discharge_off_fails(void);
-static void mock_gpio_write_vbus_discharge(void* ctx, bool value) {
+static bool mock_gpio_write_vbus_discharge(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_discharge_calls++;
     if(!value && g_mock_discharge_off_refusals > 0u) {
         g_mock_discharge_off_refusals--;
-        return;
+        return false;
     }
     if(!value && mock_sweep_discharge_off_fails()) {
-        return;
+        return false;
     }
     g_mock_vbus_discharge_last = value;
+    return true;
 }
 
 static int g_mock_psu_calls = 0;
@@ -393,6 +394,7 @@ static void mock_i2c_reset(void) {
     g_mock_psu_refuses = false;
     g_mock_rail_target_mv = 0;
     g_mock_discharge_off_refusals = 0;
+    g_mock_vbus_discharge_last = false;
     mock_snk_terms_reset();
     g_mock_partner_pdo_count = 0;
     g_mock_own_snk_pdo_count = 0;
@@ -10955,6 +10957,107 @@ static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
     return true;
 }
 
+// Our list replaced under a 9 V contract by one with 8.5 V: the comparator
+// cannot tell 8.5 V from the 9 V still on the bus, so that Request is
+// refused and the 9 V contract stands.
+static bool test_pwr_src_request_too_close_to_the_bus_is_rejected(void) {
+    UcsiPpm* ppm = mock_src_ready_at_9v();
+    const uint32_t list[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(8500, 2200, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, list, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    g_mock_time_ms += 25; // tSinkTx
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // the advertisement
+    mock_txns_reset();
+    g_mock_psu_calls = 0;
+
+    const uint32_t rdo = make_request_rdo(2u, 2200u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
+    TEST_ASSERT(g_mock_psu_calls == 0);
+
+    // 5 V is far enough from 9 V to be confirmed.
+    const uint32_t low = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &low, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A source port through our Hard Reset up to the end of the drain, the
+// discharge switch ignoring that many offs from there.
+static UcsiPpm* mock_src_hard_reset_drained(unsigned off_refusals) {
+    UcsiPpm* ppm = mock_attach(true);
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    g_mock_time_ms += 600; // PSTransition
+    ucsi_ppm_tick(ppm);
+    simulate_hard_reset_sent(ppm);
+    g_mock_time_ms += 30; // tPSHardReset
+    ucsi_ppm_tick(ppm);
+    g_mock_discharge_off_refusals = off_refusals;
+    mock_set_vbus_above_safe0v(false);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    return ppm;
+}
+
+// A discharge off the product refuses is asked again, and our supply waits
+// for it.
+static bool test_pwr_discharge_off_refused_is_asked_again(void) {
+    UcsiPpm* ppm = mock_src_hard_reset_drained(3u);
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    TEST_ASSERT(g_mock_vbus_discharge_last);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+    for(unsigned i = 0; i < 2u; i++) {
+        g_mock_time_ms += 10;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(g_mock_discharge_off_refusals == 0u);
+    TEST_ASSERT(!g_mock_vbus_discharge_last);
+
+    g_mock_time_ms += 760; // tSrcRecover
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// One that never takes keeps our supply off: Error Recovery, the off still
+// asked, and the supply goes on only once it took.
+static bool test_pwr_discharge_stuck_on_keeps_the_supply_off(void) {
+    UcsiPpm* ppm = mock_src_hard_reset_drained(100000u);
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    g_mock_time_ms += 760; // tSrcRecover
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(g_mock_vbus_discharge_last);
+
+    const int calls = g_mock_vbus_discharge_calls;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_discharge_calls > calls);
+
+    g_mock_discharge_off_refusals = 0u;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!g_mock_vbus_discharge_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pwr_src_commit_needs_the_comparator_to_see_rd(void) {
     // At Rp 3 A BC_LVL 0b11 is both an Rd and an open CC: the commit asks
     // the comparator before VBUS goes on.
@@ -14693,6 +14796,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_supply_that_stays_on_holds_error_recovery),
     TEST_ENTRY(test_pwr_src_rejected_at_9v_without_contract_is_a_hard_reset),
     TEST_ENTRY(test_pwr_src_unanswered_at_9v_is_a_hard_reset),
+    TEST_ENTRY(test_pwr_src_request_too_close_to_the_bus_is_rejected),
+    TEST_ENTRY(test_pwr_discharge_off_refused_is_asked_again),
+    TEST_ENTRY(test_pwr_discharge_stuck_on_keeps_the_supply_off),
     TEST_ENTRY(test_pwr_src_commit_needs_the_comparator_to_see_rd),
     TEST_ENTRY(test_cmd_set_pdos_refuses_source_voltages_too_close),
     TEST_ENTRY(test_pwr_soft_reset_during_pr_swap_is_error_recovery),
