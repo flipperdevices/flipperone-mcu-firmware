@@ -4483,19 +4483,23 @@ static bool test_pe_snk_ready_late_accept_is_a_soft_reset(void) {
     // PD R3.2 Table 7.1: an answer with nothing asked is a Protocol Error,
     // in Ready a Soft_Reset. The contract is not touched by it (§7.1.1).
     UcsiPpm* ppm = mock_attach(false);
-    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true);
-    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    const uint16_t contract_mv = ppm->pe_negotiated_voltage_mv;
+    TEST_ASSERT(contract_mv != 0u);
     mock_txns_reset();
 
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET) >= 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == contract_mv);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
 
     ucsi_ppm_free(ppm);
@@ -4667,6 +4671,58 @@ static bool test_pe_src_request_over_the_pdo_current_is_rejected(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(g_mock_psu_calls == 0);
 
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static UcsiPpm* mock_snk_ready(void);
+
+// The RDO is read whole: a position past 7 does not alias the one its low
+// bits name, and a Maximum Current over the PDO needs Capability Mismatch.
+static bool test_pe_src_request_fields_are_checked_whole(void) {
+    const uint32_t bad[2] = {
+        (1u << 31) | make_request_rdo(1u, 1000u),
+        ((uint32_t)1u << 28) | (100u << 10) | 400u, // 1 A, max 4 A, no mismatch
+    };
+    for(unsigned i = 0; i < 2u; i++) {
+        UcsiPpm* ppm = mock_attach(true);
+        mock_txns_reset();
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &bad[i], 1);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
+        ucsi_ppm_free(ppm);
+    }
+
+    // The same wish flagged as a mismatch is a valid Request.
+    UcsiPpm* ppm = mock_attach(true);
+    mock_txns_reset();
+    const uint32_t wish = ((uint32_t)1u << 28) | (1u << 26) | (100u << 10) | 400u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &wish, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Source_Capabilities without vSafe5V Fixed first are not taken: no Request
+// for a voltage the product cannot take, before a contract or inside one.
+static bool test_pe_snk_source_caps_without_vsafe5v_are_hard_reset(void) {
+    const uint32_t pdo24 = ucsi_ppm_pdo_fixed_source(24000, 3000, true, false, true, true);
+
+    UcsiPpm* ppm = mock_attach(false);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo24, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(ppm->pe_received_pdo_count == 0u);
+    ucsi_ppm_free(ppm);
+
+    ppm = mock_snk_ready();
+    mock_txns_reset();
+    const uint32_t pdos[2] = {pdo24, ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true)};
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -12901,6 +12957,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage),
     TEST_ENTRY(test_pe_src_request_over_the_pdo_current_is_rejected),
     TEST_ENTRY(test_pe_src_invalid_pdo_rejects),
+    TEST_ENTRY(test_pe_src_request_fields_are_checked_whole),
+    TEST_ENTRY(test_pe_snk_source_caps_without_vsafe5v_are_hard_reset),
     TEST_ENTRY(test_pe_src_reject_without_contract_waits_for_new_capabilities),
     TEST_ENTRY(test_pe_src_new_capabilities_end_the_wait),
     TEST_ENTRY(test_pe_src_ready_request_renegotiates),

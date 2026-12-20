@@ -34,6 +34,11 @@
 #define RDO_USB_COMMS_BIT      (1u << 25)
 #define RDO_NO_USB_SUSPEND_BIT (1u << 24)
 #define RDO_OP_CURRENT_SHIFT   10u
+#define RDO_OBJ_POSITION_MASK  0x0Fu
+#define RDO_CURRENT_MASK       0x3FFu
+// vSafe5V, what the first PDO of every Source_Capabilities offers (PD R3.2
+// §6.4.1.1).
+#define PE_VSAFE5V_MV          5000u
 
 #define UCSI_PPM_PE_SINK_WAIT_CAP_MS   465u // tTypeCSinkWaitCap nominal
 // tSenderResponse (PD R3.2 Table 7.9), from the GoodCRC to our frame.
@@ -621,7 +626,7 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
         }
     }
 
-    if(best_pos == 0u && ucsi_ppm_pdo_is_fixed(ppm->pe_received_pdos[0])) {
+    if(best_pos == 0u && ucsi_ppm_pdo_is_fixed(ppm->pe_received_pdos[0]) && ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[0]) == PE_VSAFE5V_MV) {
         // vSafe5V is always requested; no more of it than our own list holds.
         const uint32_t pdo = ppm->pe_received_pdos[0];
         const uint16_t offered_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
@@ -776,7 +781,8 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     }
 
     const uint32_t rdo = msg->objects[0];
-    const uint8_t obj_pos = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
+    // All four bits: a position past 7 must not alias one we advertised.
+    const uint8_t obj_pos = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & RDO_OBJ_POSITION_MASK);
     // An advertisement still queued or parked for a retry is not what this
     // Request answers.
     uint32_t written_at;
@@ -804,11 +810,20 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     }
     const uint16_t voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
     const uint16_t current_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
-    // The operating current is what the sink will draw; the maximum current
-    // is a wish, flagged as a capability mismatch, not a demand.
-    const uint16_t op_current_ma = (uint16_t)(((rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu) * PDO_FIXED_CURRENT_UNIT_MA);
-    if(op_current_ma > current_ma) {
-        UCSI_LOG_W(ppm, "request for %u mA from a %u mA pdo: reject", (unsigned)op_current_ma, (unsigned)current_ma);
+    // The operating current is what the sink will draw. The maximum current
+    // may exceed the PDO only as a wish flagged by Capability Mismatch
+    // (PD R3.2 §6.4.2).
+    const uint16_t op_current_ma = (uint16_t)(((rdo >> RDO_OP_CURRENT_SHIFT) & RDO_CURRENT_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
+    const uint16_t max_current_ma = (uint16_t)((rdo & RDO_CURRENT_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
+    const bool mismatch = (rdo & RDO_CAP_MISMATCH_BIT) != 0u;
+    if(op_current_ma > current_ma || (!mismatch && max_current_ma > current_ma)) {
+        UCSI_LOG_W(
+            ppm,
+            "request for %u mA (max %u, mismatch %u) from a %u mA pdo: reject",
+            (unsigned)op_current_ma,
+            (unsigned)max_current_ma,
+            mismatch ? 1u : 0u,
+            (unsigned)current_ma);
         if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
             pe_to_error(ppm);
             return;
@@ -1084,6 +1099,14 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if((ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities || ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept ||
         our_snk_swap_in_flight || our_snk_query_in_flight) &&
        type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
+        // A list without vSafe5V Fixed first breaks the one rule a sink can
+        // always fall back on (PD R3.2 §6.4.1.1): nothing in it is taken, and
+        // the source is reset as one that does not follow the protocol.
+        if(msg->object_count == 0u || !ucsi_ppm_pdo_is_fixed(msg->objects[0]) || ucsi_ppm_pdo_fixed_voltage_mv(msg->objects[0]) != PE_VSAFE5V_MV) {
+            UCSI_LOG_W(ppm, "source caps without vSafe5V first (%08lX): hard reset", msg->object_count ? (unsigned long)msg->objects[0] : 0ul);
+            pe_request_hard_reset(ppm);
+            return;
+        }
         // What we were sending may not have left: written after the Request
         // below, it would draw the answer that Request waits for.
         if(our_snk_query_in_flight) {
