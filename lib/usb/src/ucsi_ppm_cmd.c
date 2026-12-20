@@ -213,17 +213,25 @@ static bool pdo_lists_equal(const UcsiPpmPdoList* a, const UcsiPpmPdoList* b) {
 
 static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
     const UcsiPpmCcOperationMode mode_before = ppm->current_cc_operation_mode;
-    const UcsiPpmPdoList source_before = ppm->config.source_caps;
+    // What the partner was offered, SET_POWER_LEVEL's cut included.
+    UcsiPpmPdoList source_before;
+    (void)ucsi_ppm_pe_src_advertised(ppm, &source_before);
     const UcsiPpmPdoList sink_before = ppm->config.sink_caps;
     ucsi_ppm_cmd_reset_state(ppm);
+    // The OPM that asked for these is gone.
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestDataRole);
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestPowerRole);
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestSinkCurrent);
+    UcsiPpmPdoList source_after;
+    (void)ucsi_ppm_pe_src_advertised(ppm, &source_after);
     if(ppm->current_cc_operation_mode != mode_before) {
         ucsi_ppm_tc_cc_mode_changed(ppm);
     }
-    // A partner in a contract made on a SET_PDOS list is told the product's
-    // list is back, as SET_PDOS told it: its next Request would otherwise
+    // A partner in a contract made on a SET_PDOS list, or under a
+    // SET_POWER_LEVEL cut, is told the product's list is back: its next Request would otherwise
     // name a position of a list it never saw. A failure to tell leaves the
     // list for the next negotiation.
-    if(!pdo_lists_equal(&source_before, &ppm->config.source_caps)) {
+    if(!pdo_lists_equal(&source_before, &source_after)) {
         (void)ucsi_ppm_pe_src_caps_changed(ppm);
     }
     if(!pdo_lists_equal(&sink_before, &ppm->config.sink_caps)) {
@@ -439,6 +447,7 @@ static uint32_t handle_set_uor(UcsiPpm* ppm) {
 
     if((role & ROLE_INITIATE_MASK) != 0u) {
         const bool to_dfp = (role & ROLE_INITIATE_PRIMARY) != 0u;
+        ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestDataRole);
         const UcsiPpmStatus s = ucsi_ppm_pe_request_dr_swap(ppm, to_dfp);
         if(s == UcsiPpmStatusInvalidArg) {
             // No contract to swap in (docs/ucsi-commands.md §3).
@@ -476,6 +485,7 @@ static uint32_t handle_set_pdr(UcsiPpm* ppm) {
     }
 
     if((role & ROLE_INITIATE_MASK) != 0u) {
+        ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestPowerRole);
         const UcsiPpmStatus s = (role & ROLE_INITIATE_PRIMARY) != 0u ?
                                     ucsi_ppm_pe_request_pr_swap_to_source(ppm) :
                                     ucsi_ppm_pe_request_pr_swap_to_sink(ppm);
@@ -626,6 +636,7 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
         // Our choice, the spec leaves 0 undefined: the contract PDO's maximum.
         request_ma = ucsi_ppm_pdo_fixed_current_ma(ppm->pe_received_pdos[ppm->pe_contract.pdo_index - 1u]);
     }
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestSinkCurrent);
     switch(ucsi_ppm_pe_request_renegotiate(ppm, request_ma)) {
     case UcsiPpmStatusOk:
         return UCSI_PPM_CCI_COMMAND_COMPLETED;
@@ -874,6 +885,7 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm) {
     ucsi_ppm_cmd_sink_path_restore(ppm);
     ppm->config.source_caps = ppm->product_source_caps;
     ppm->config.sink_caps = ppm->product_sink_caps;
+    ucsi_ppm_pe_src_power_level_clear(ppm);
     ppm->set_pdos_next_index = 0u;
     ppm->set_pdos_stage.count = 0u;
     ppm->error_info = 0u;

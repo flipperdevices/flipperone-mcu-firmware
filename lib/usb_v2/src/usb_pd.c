@@ -60,6 +60,9 @@ struct UsbPd {
     uint8_t ucsi_regfile[USB_PD_UCSI_REGFILE_SIZE];
     // MESSAGE_OUT copied under the image lock, pushed to the core outside it.
     uint8_t ucsi_staging[USB_PD_UCSI_SIZE_MESSAGE_OUT];
+    // A doorbell not yet served, under the image lock: usb_pd_reset takes it
+    // back, so a command written before the reset never runs after it.
+    bool ucsi_control_pending;
 
     bool alert_pending;
 
@@ -536,9 +539,14 @@ static void usb_pd_worker_ucsi_control(UsbPd* instance) {
     uint8_t control[USB_PD_UCSI_SIZE_CONTROL];
 
     const UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
+    const bool pending = instance->ucsi_control_pending;
+    instance->ucsi_control_pending = false;
     memcpy(control, &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_CONTROL], sizeof(control));
     memcpy(instance->ucsi_staging, &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_MESSAGE_OUT], USB_PD_UCSI_SIZE_MESSAGE_OUT);
     usb_pd_ucsi_unlock(instance, lock);
+    if(!pending) {
+        return;
+    }
 
     UcsiPpmStatus status = ucsi_ppm_register_write(instance->ppm, USB_PD_UCSI_OFFSET_MESSAGE_OUT, USB_PD_UCSI_SIZE_MESSAGE_OUT, instance->ucsi_staging);
     if(status != UcsiPpmStatusOk) {
@@ -753,14 +761,18 @@ bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const 
     if(length == 0) return true;
     if(!usb_pd_ucsi_is_opm_writable(offset, length)) return false;
 
-    UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
-    memcpy(&instance->ucsi_regfile[offset], data, length);
-    usb_pd_ucsi_unlock(instance, lock);
-
     // Doorbell on the last byte of CONTROL: a host writing byte by byte puts
     // the opcode, CONTROL[0], first.
     const uint32_t control_end = USB_PD_UCSI_OFFSET_CONTROL + USB_PD_UCSI_SIZE_CONTROL;
-    if(offset < control_end && (uint32_t)offset + length >= control_end) {
+    const bool doorbell = offset < control_end && (uint32_t)offset + length >= control_end;
+    UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
+    memcpy(&instance->ucsi_regfile[offset], data, length);
+    if(doorbell) {
+        instance->ucsi_control_pending = true;
+    }
+    usb_pd_ucsi_unlock(instance, lock);
+
+    if(doorbell) {
         furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventUcsiControl);
     }
     return true;
@@ -768,6 +780,12 @@ bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const 
 
 void usb_pd_reset(UsbPd* instance) {
     furi_check(instance);
+    // The old host's command, if not served yet, goes with the reset; one
+    // written after this runs after the reset (the worker serves the reset
+    // first).
+    const UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
+    instance->ucsi_control_pending = false;
+    usb_pd_ucsi_unlock(instance, lock);
     furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventReset);
 }
 

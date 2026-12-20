@@ -68,12 +68,12 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
 // when parked (§6).
 UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp);
 
-// PR_Swap to source (docs/policy-engine.md §5). InvalidArg without a sink
-// contract; Ok when parked (§6).
+// PR_Swap to source (docs/policy-engine.md §5). Ok with nothing sent when we
+// already source; InvalidArg without a sink contract; Ok when parked (§6).
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm);
 
-// PR_Swap to sink (docs/policy-engine.md §5). InvalidArg without a source
-// contract; Ok when parked (§6).
+// PR_Swap to sink (docs/policy-engine.md §5). Ok with nothing sent when we
+// already sink; InvalidArg without a source contract; Ok when parked (§6).
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm);
 
 // What PD lets us draw as a sink (docs/type-c.md §3): from an Accept to
@@ -121,9 +121,29 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
 
 // config.source_caps was replaced (SET_PDOS). Drops the SET_POWER_LEVEL caps
 // and advertises the new list at once in PE_SRC_Wait_New_Capabilities, or
-// re-advertises under a source contract; otherwise the list serves the next
+// re-advertises under a source contract or, before one, from Ready when the
+// partner already holds a list; otherwise the list serves the next
 // advertisement. Ok also when nothing had to be sent.
 UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm);
+
+// The source list we advertise now: config.source_caps under the
+// SET_POWER_LEVEL caps. False when no 5 V PDO is left.
+bool ucsi_ppm_pe_src_advertised(const UcsiPpm* ppm, UcsiPpmPdoList* out);
+
+// Drops the SET_POWER_LEVEL caps; nothing is sent.
+void ucsi_ppm_pe_src_power_level_clear(UcsiPpm* ppm);
+
+// What an OPM command asks of the port; a later one replaces an earlier one
+// of the same kind.
+typedef enum {
+    UcsiPpmPeOpmRequestDataRole,
+    UcsiPpmPeOpmRequestPowerRole,
+    UcsiPpmPeOpmRequestSinkCurrent,
+} UcsiPpmPeOpmRequest;
+
+// A new OPM command of this kind drops a parked AMS of the same kind,
+// quietly: the OPM replaced its own request (docs/ucsi-commands.md §5).
+void ucsi_ppm_pe_opm_supersede(UcsiPpm* ppm, UcsiPpmPeOpmRequest request);
 
 // config.sink_caps was replaced (SET_PDOS). Under a sink contract picks again
 // from the source's capabilities on record and Requests when the choice

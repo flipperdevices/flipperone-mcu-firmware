@@ -2288,9 +2288,21 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsRequestRetry:
         status = pe_snk_retry_request(ppm);
         break;
-    case PeDeferredAmsSrcCaps:
+    case PeDeferredAmsSrcCaps: {
+        // The list may have reached the partner meanwhile, as the advertisement
+        // it contracted on.
+        UcsiPpmPdoList now;
+        (void)pe_src_build_caps(ppm, &now);
+        const UcsiPpmPdoList* held = &ppm->pe_src_caps_seen;
+        if(!ppm->pe_src_caps_sent_unseen && held->count == now.count && memcmp(held->pdos, now.pdos, sizeof(uint32_t) * now.count) == 0) {
+            UCSI_LOG_I(ppm, "parked source caps already with the partner");
+            ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+            ucsi_ppm_tc_update_source_rp(ppm);
+            return;
+        }
         status = pe_src_readvertise(ppm);
         break;
+    }
     case PeDeferredAmsSnkReselect:
         status = ucsi_ppm_pe_snk_caps_changed(ppm);
         break;
@@ -2432,6 +2444,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
+    if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc) {
+        return UcsiPpmStatusOk;
+    }
     if(!ppm->pe_contract.in_place || ppm->tc_role_is_src) {
         return UcsiPpmStatusInvalidArg;
     }
@@ -2449,6 +2464,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
+    if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk) {
+        return UcsiPpmStatusOk;
+    }
     if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
         return UcsiPpmStatusInvalidArg;
     }
@@ -2538,11 +2556,52 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
         ucsi_ppm_prl_flush_tx(ppm);
         return UcsiPpmStatusOk;
     }
-    if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
+    if(!ppm->tc_role_is_src) {
+        return UcsiPpmStatusOk;
+    }
+    if(!ppm->pe_contract.in_place) {
+        // A partner that holds an earlier list may yet contract on it: the new
+        // one goes out from Ready (docs/policy-engine.md §3). Otherwise the
+        // next advertisement carries it.
+        const bool partner_holds_one = ppm->pe_src_caps_seen.count > 0u || ppm->pe_src_caps_sent_unseen;
+        if(partner_holds_one && (ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities || ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply)) {
+            return pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
+        }
         return UcsiPpmStatusOk;
     }
     UCSI_LOG_I(ppm, "source caps replaced, %u pdos, re-advertising", (unsigned)ppm->config.source_caps.count);
     return pe_src_readvertise(ppm);
+}
+
+bool ucsi_ppm_pe_src_advertised(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
+    return pe_src_build_caps(ppm, out);
+}
+
+void ucsi_ppm_pe_src_power_level_clear(UcsiPpm* ppm) {
+    ppm->pe_src_max_power_mw = 0u;
+    ppm->pe_src_max_current_ma = 0u;
+}
+
+void ucsi_ppm_pe_opm_supersede(UcsiPpm* ppm, UcsiPpmPeOpmRequest request) {
+    const PeDeferredAms parked = (PeDeferredAms)ppm->pe_deferred_ams;
+    bool same = false;
+    switch(request) {
+    case UcsiPpmPeOpmRequestDataRole:
+        same = parked == PeDeferredAmsDrSwap;
+        break;
+    case UcsiPpmPeOpmRequestPowerRole:
+        same = parked == PeDeferredAmsPrSwapToSource || parked == PeDeferredAmsPrSwapToSink;
+        break;
+    case UcsiPpmPeOpmRequestSinkCurrent:
+        same = parked == PeDeferredAmsRenegotiate;
+        break;
+    }
+    if(!same) {
+        return;
+    }
+    // The OPM replaced its own request: nothing to report.
+    UCSI_LOG_I(ppm, "parked %s superseded by a later command", pe_deferred_ams_name(parked));
+    ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {

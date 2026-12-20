@@ -5956,6 +5956,77 @@ static bool test_set_power_level_source_trims_the_advertised_current(void) {
     return true;
 }
 
+static void send_set_pdos(UcsiPpm* ppm, bool source, const uint32_t* pdos, uint8_t count);
+
+// SET_PDOS after the partner has heard the first list but before the
+// contract: the contract is on the old list, and the new one goes out from
+// Ready.
+static bool test_pe_src_set_pdos_before_the_contract_readvertises_from_ready(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    mock_txns_reset();
+    g_mock_time_ms += 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
+    simulate_tx_success(ppm); // the partner holds the first list
+
+    const uint32_t list[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, list, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+
+    const uint32_t rdo = make_request_rdo(1u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+
+    mock_txns_reset();
+    g_mock_time_ms += 25; // tSinkTx
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_object_count(idx) == 2u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PPM_RESET takes SET_POWER_LEVEL's cut with the rest of the host policy, and
+// the partner that contracted under the cut hears the full list.
+static bool test_cmd_ppm_reset_lifts_the_power_level_cut(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->product_source_caps = ppm->config.source_caps;
+    TEST_ASSERT(src_power_level_readvertised(ppm, 0u, 1500u) >= 0);
+    simulate_tx_success(ppm);
+    const uint32_t rdo = make_request_rdo(1u, 1500u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+
+    mock_txns_reset();
+    uint8_t op = UCSI_PPM_OPCODE_PPM_RESET;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
+    g_mock_time_ms += 25; // tSinkTx
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT((fifo_burst_object(idx, 0) & 0x3FFu) == 300u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_set_power_level_source_power_cap_drops_pdos(void) {
     UcsiPpm* ppm = mock_src_ready_two_pdos();
 
@@ -6908,7 +6979,9 @@ static bool test_cmd_ppm_reset_readvertises_a_restored_source_list(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
 
+    // As after a SET_PDOS the partner was told of.
     ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(7000, 2000, false, false, false, false);
+    ppm->pe_src_caps_seen = ppm->config.source_caps;
     mock_txns_reset();
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
     TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
@@ -8999,6 +9072,69 @@ static bool test_pe_parked_pr_swap_to_source_rechecks_alt_power(void) {
     return true;
 }
 
+static void send_role_cmd(UcsiPpm* ppm, uint8_t opcode, uint8_t role) {
+    uint8_t payload[7] = {0};
+    pack_role3(&payload[1], &payload[2], role);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &opcode);
+}
+
+// A later SET_UOR replaces a parked one, also when it asks for the role we
+// hold and so sends nothing.
+static bool test_cmd_set_uor_supersedes_a_parked_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_source_rp(ppm, 0b10u); // SinkTxNG
+    mock_txns_reset();
+    send_role_cmd(ppm, UCSI_PPM_OPCODE_SET_UOR, 0x05u); // DFP, accept swaps
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    send_role_cmd(ppm, UCSI_PPM_OPCODE_SET_UOR, 0x06u); // UFP, accept swaps
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+
+    simulate_source_rp(ppm, 0b11u); // SinkTxOk
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_pdr_supersedes_a_parked_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_source_rp(ppm, 0b10u); // SinkTxNG
+    mock_txns_reset();
+    send_role_cmd(ppm, UCSI_PPM_OPCODE_SET_PDR, 0x05u); // source, accept swaps
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    send_role_cmd(ppm, UCSI_PPM_OPCODE_SET_PDR, 0x06u); // sink, accept swaps
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+
+    simulate_source_rp(ppm, 0b11u); // SinkTxOk
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PR_SWAP) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The swap a reset host asked for goes with it.
+static bool test_cmd_ppm_reset_drops_a_parked_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_source_rp(ppm, 0b10u); // SinkTxNG
+    mock_txns_reset();
+    send_role_cmd(ppm, UCSI_PPM_OPCODE_SET_UOR, 0x05u); // DFP, accept swaps
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    uint8_t op = UCSI_PPM_OPCODE_PPM_RESET;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
+
+    simulate_source_rp(ppm, 0b11u); // SinkTxOk
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
+    TEST_ASSERT(!(ppm->connector_status_change & UCSI_PPM_CSC_ERROR));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_sink_tx_ng_defers_dr_swap(void) {
     UcsiPpm* ppm = mock_snk_ready();
     simulate_source_rp(ppm, 0b10u);
@@ -10840,9 +10976,13 @@ static bool test_pe_pr_swap_src_source_on_timeout_is_error_recovery(void) {
     return true;
 }
 
-static bool test_pe_pr_swap_to_sink_outside_src_ready_errors(void) {
+// Already the sink: done with nothing sent, as SET_UOR to the role we hold.
+static bool test_pe_pr_swap_to_sink_as_a_sink_is_a_no_op(void) {
     UcsiPpm* ppm = mock_snk_ready();
-    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_sink(ppm) == UcsiPpmStatusInvalidArg);
+    mock_txns_reset();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_sink(ppm) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PR_SWAP) < 0);
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -13648,7 +13788,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_snk_rp_not_asserted_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_src_rd_not_asserted_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_src_source_on_timeout_is_error_recovery),
-    TEST_ENTRY(test_pe_pr_swap_to_sink_outside_src_ready_errors),
+    TEST_ENTRY(test_pe_pr_swap_to_sink_as_a_sink_is_a_no_op),
     TEST_ENTRY(test_cmd_set_pdr_swap_to_sink_initiates),
     TEST_ENTRY(test_cmd_set_pdr_swap_to_source_refused_without_alt_power),
     TEST_ENTRY(test_pe_vconn_swap_always_rejected_in_v1),
@@ -13670,6 +13810,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_sink_tx_ng_defers_pr_swap),
     TEST_ENTRY(test_pe_parked_pr_swap_to_source_rechecks_alt_power),
     TEST_ENTRY(test_pe_sink_tx_ng_defers_dr_swap),
+    TEST_ENTRY(test_cmd_set_uor_supersedes_a_parked_swap),
+    TEST_ENTRY(test_cmd_set_pdr_supersedes_a_parked_swap),
+    TEST_ENTRY(test_cmd_ppm_reset_drops_a_parked_swap),
     TEST_ENTRY(test_pe_sink_tx_ng_does_not_gate_answers),
     TEST_ENTRY(test_pe_sink_tx_ng_does_not_gate_soft_reset),
     TEST_ENTRY(test_pe_sink_tx_rp_default_does_not_gate),
@@ -13714,6 +13857,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_set_power_level_stays_within_our_sink_caps),
     TEST_ENTRY(test_set_power_level_source_trims_the_advertised_current),
     TEST_ENTRY(test_set_power_level_source_power_cap_drops_pdos),
+    TEST_ENTRY(test_pe_src_set_pdos_before_the_contract_readvertises_from_ready),
+    TEST_ENTRY(test_cmd_ppm_reset_lifts_the_power_level_cut),
     TEST_ENTRY(test_set_power_level_source_zero_restores_the_full_list),
     TEST_ENTRY(test_set_power_level_source_no_request_is_a_hard_reset),
     TEST_ENTRY(test_set_power_level_source_bad_request_keeps_the_contract),
