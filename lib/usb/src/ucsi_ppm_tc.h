@@ -47,10 +47,10 @@ void ucsi_ppm_tc_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event);
 // ucsi_ppm_tick after the PHY pump.
 void ucsi_ppm_tc_tick(UcsiPpm* ppm);
 
-// Reports through config.sink_current_limit, when it changed, how much we
-// may draw as a sink (docs/type-c.md §3). No I2C: the Rp reading is cached.
-// Called at the end of every ucsi_ppm_tick, after TC and PE.
-void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm);
+// Reports through config.sink_limits, when it changed, what we may draw as a
+// sink (docs/type-c.md §3). No I2C: the Rp reading is cached. Called at the
+// end of every ucsi_ppm_tick, after TC and PE.
+void ucsi_ppm_tc_update_sink_limits(UcsiPpm* ppm);
 
 // The Type-C Current the port runs at outside a contract: the partner's Rp
 // as a sink (the debounced level), our own as a source. GET_CONNECTOR_STATUS

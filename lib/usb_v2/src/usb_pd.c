@@ -34,6 +34,7 @@ typedef enum {
     UsbPdLoopEventReset = (1u << 3),
     UsbPdLoopEventStop = (1u << 4),
     UsbPdLoopEventTick = (1u << 5), // the core reported a deadline of 0
+    UsbPdLoopEventSinkLimitsApplied = (1u << 6),
 } UsbPdLoopEvent;
 
 #define USB_PD_INIT_FLAG_DONE (1u << 0)
@@ -61,6 +62,9 @@ struct UsbPd {
     uint8_t ucsi_staging[USB_PD_UCSI_SIZE_MESSAGE_OUT];
 
     bool alert_pending;
+
+    // The last sink limits set the product put in force, for the core.
+    volatile uint32_t sink_limits_applied_seq;
 
     // When INT_N fell while the worker slept, to time the wake-up. Edges that
     // land mid-tick are caught by the tick's pin check and not timed.
@@ -221,10 +225,12 @@ static UcsiPpmStatus usb_pd_hal_power_supply_set(void* context, uint16_t voltage
     return UcsiPpmStatusOk;
 }
 
-static void usb_pd_hal_sink_current_limit(void* context, uint16_t current_ma, UcsiPpmSinkLimitSource source) {
+static void usb_pd_hal_sink_limits(void* context, const UcsiPpmSinkLimits* limits) {
     UsbPd* instance = context;
-    if(!instance->config.sink_current_limit_set) return;
-    instance->config.sink_current_limit_set(instance->config.callback_context, current_ma, source);
+    if(!instance->config.sink_limits_set) {
+        return;
+    }
+    instance->config.sink_limits_set(instance->config.callback_context, limits);
 }
 
 static bool usb_pd_hal_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdos) {
@@ -336,7 +342,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->gpio_write_vbus_discharge = instance->config.vbus_discharge_set ? usb_pd_hal_vbus_discharge : NULL;
     out->power_supply_set = usb_pd_hal_power_supply_set;
     out->has_alt_power = usb_pd_hal_has_alt_power;
-    out->sink_current_limit = usb_pd_hal_sink_current_limit;
+    out->sink_limits = usb_pd_hal_sink_limits;
     out->pdos_accept = cfg->pdos_accept ? usb_pd_hal_pdos_accept : NULL;
     out->sink_path_set = cfg->sink_path_set ? usb_pd_hal_sink_path_set : NULL;
     // Without it an event raised mid-pump waits for the poll (see the ISR).
@@ -508,6 +514,9 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     }
     if(events & UsbPdLoopEventPowerReady) {
         ucsi_ppm_notify_power_supply_ready(instance->ppm);
+    }
+    if(events & UsbPdLoopEventSinkLimitsApplied) {
+        ucsi_ppm_notify_sink_limits_applied(instance->ppm, instance->sink_limits_applied_seq);
     }
     if(events & UsbPdLoopEventReset) {
         const UcsiPpmStatus status = ucsi_ppm_reset(instance->ppm);
@@ -765,4 +774,10 @@ void usb_pd_reset(UsbPd* instance) {
 void usb_pd_notify_power_supply_ready(UsbPd* instance) {
     furi_check(instance);
     furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventPowerReady);
+}
+
+void usb_pd_notify_sink_limits_applied(UsbPd* instance, uint32_t seq) {
+    furi_check(instance);
+    instance->sink_limits_applied_seq = seq;
+    furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventSinkLimitsApplied);
 }

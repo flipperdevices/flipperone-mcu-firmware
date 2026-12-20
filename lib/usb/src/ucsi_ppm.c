@@ -277,7 +277,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // After both state machines, so a contract that just came up is reported
     // instead of the Rp advertisement it replaces; our own Rp likewise
     // follows what PE just decided.
-    ucsi_ppm_tc_update_sink_current_limit(ppm);
+    ucsi_ppm_tc_update_sink_limits(ppm);
     ucsi_ppm_tc_update_source_rp(ppm);
 
     // What the tick itself queued; the loop above only sent what PE answered
@@ -333,6 +333,17 @@ UcsiPpmStatus ucsi_ppm_notify_power_supply_ready(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
+UcsiPpmStatus ucsi_ppm_notify_sink_limits_applied(UcsiPpm* ppm, uint32_t seq) {
+    if(!ppm) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    if(ppm->lifecycle != UcsiPpmLifecycleInitialized) {
+        return UcsiPpmStatusNotInitialized;
+    }
+    __atomic_store_n(&ppm->sink_limits_applied_seq, seq, __ATOMIC_SEQ_CST);
+    return UcsiPpmStatusOk;
+}
+
 UcsiPpmConnectorState ucsi_ppm_get_connector_state(const UcsiPpm* ppm) {
     if(!ppm) return UcsiPpmStateDisabled;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStateDisabled;
@@ -357,10 +368,10 @@ UcsiPpmStatus ucsi_ppm_get_contract(const UcsiPpm* ppm, UcsiPpmContractInfo* out
     if(!ppm || !out) return UcsiPpmStatusInvalidArg;
     if(ppm->lifecycle != UcsiPpmLifecycleInitialized) return UcsiPpmStatusNotInitialized;
     memset(out, 0, sizeof(*out));
-    if(ppm->pe_explicit_contract) {
+    if(ppm->pe_contract.in_place) {
         out->contract_in_place = true;
-        out->voltage_mv = ppm->pe_negotiated_voltage_mv;
-        out->current_ma = ppm->pe_negotiated_current_ma;
+        out->voltage_mv = ppm->pe_contract.voltage_mv;
+        out->current_ma = ppm->pe_contract.current_ma;
         out->is_source = ppm->tc_role_is_src;
         out->is_dfp = ppm->pe_data_role_is_dfp;
         out->voltage_in_transition = ucsi_ppm_pe_snk_voltage_in_transition(ppm);

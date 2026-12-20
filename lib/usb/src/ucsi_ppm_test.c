@@ -4313,13 +4313,13 @@ static bool test_pe_snk_accept_then_ps_rdy_completes_contract(void) {
     // The partner's capabilities are asked for before Ready
     // (docs/policy-engine.md §5).
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_explicit_contract);
+    TEST_ASSERT(ppm->pe_contract.in_place);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
     partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -4495,14 +4495,14 @@ static bool test_pe_snk_ready_late_accept_is_a_soft_reset(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    const uint16_t contract_mv = ppm->pe_negotiated_voltage_mv;
+    const uint16_t contract_mv = ppm->pe_contract.voltage_mv;
     TEST_ASSERT(contract_mv != 0u);
     mock_txns_reset();
 
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET) >= 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == contract_mv);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == contract_mv);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
 
     ucsi_ppm_free(ppm);
@@ -4655,7 +4655,7 @@ static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
     simulate_tx_success(ppm); // PS_RDY
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
     TEST_ASSERT((g_mock_regs[Fusb302RegMeasure] & (1u << 6)) == 0u);
 
     ucsi_ppm_free(ppm);
@@ -4900,7 +4900,7 @@ static bool test_pe_src_supply_that_does_not_restart_is_error_recovery(void) {
 static bool test_pe_src_ready_request_renegotiates(void) {
     UcsiPpm* ppm = mock_src_ready_two_pdos();
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
     mock_txns_reset();
     g_mock_psu_calls = 0;
 
@@ -4919,7 +4919,7 @@ static bool test_pe_src_ready_request_renegotiates(void) {
     simulate_tx_success(ppm); // PS_RDY
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
     TEST_ASSERT(ppm->pe_current_rdo == rdo);
 
@@ -4939,7 +4939,7 @@ static bool test_pe_src_ready_bad_request_rejected_contract_stays(void) {
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
     TEST_ASSERT(g_mock_psu_calls == 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 1u);
 
     ucsi_ppm_free(ppm);
@@ -4992,7 +4992,7 @@ static bool test_pe_src_detach_returns_to_idle(void) {
     // BC_LVL 0b11, so the detach comes from COMP rising above the MDAC.
     simulate_comp_changed(ppm, true);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateIdle);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -5787,7 +5787,7 @@ static bool test_set_power_level_renegotiates_sink_contract(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
     mock_i2c_reset();
 
     TEST_ASSERT(send_set_power_level(ppm, false, 1500u) == UcsiPpmStatusOk);
@@ -5842,8 +5842,8 @@ static bool test_set_power_level_stays_within_our_sink_caps(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     partner_answers_caps_query(ppm, false);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 20000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1250u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 20000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1250u);
 
     const uint16_t asked_ma[2] = {0u, 3000u};
     for(unsigned i = 0; i < 2u; i++) {
@@ -5855,7 +5855,7 @@ static bool test_set_power_level_stays_within_our_sink_caps(void) {
         TEST_ASSERT(((fifo_burst_object(idx, 0) >> 10) & 0x3FFu) == 125u);
         simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
         simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-        TEST_ASSERT(ppm->pe_negotiated_current_ma == 1250u);
+        TEST_ASSERT(ppm->pe_contract.current_ma == 1250u);
     }
 
     ucsi_ppm_free(ppm);
@@ -5948,8 +5948,8 @@ static bool test_set_power_level_source_trims_the_advertised_current(void) {
     ucsi_ppm_tick(ppm);
     simulate_tx_success(ppm); // PS_RDY
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1500u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1500u);
     TEST_ASSERT(!ucsi_ppm_pe_src_ams_in_progress(ppm));
 
     ucsi_ppm_free(ppm);
@@ -6061,8 +6061,8 @@ static bool test_set_power_level_source_bad_request_keeps_the_contract(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
     TEST_ASSERT(!ucsi_ppm_pe_src_ams_in_progress(ppm));
 
     ucsi_ppm_free(ppm);
@@ -6152,7 +6152,7 @@ static bool test_cmd_set_pdos_source_readvertises(void) {
     ucsi_ppm_tick(ppm);
     simulate_tx_success(ppm); // PS_RDY
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 15000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 15000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -6170,7 +6170,7 @@ static bool test_cmd_set_pdos_sink_requests_again(void) {
     partner_answers_caps_query(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     // Our sink caps know 5 V only, so position 1 it was.
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
 
     // 9 V at 2 A joins the list: more power, so we ask for it.
     const uint32_t snk[2] = {
@@ -6190,7 +6190,7 @@ static bool test_cmd_set_pdos_sink_requests_again(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
 
     mock_i2c_reset();
     send_set_pdos(ppm, false, snk, 2u);
@@ -6224,7 +6224,7 @@ static bool test_pe_src_request_is_judged_by_the_list_the_partner_holds(void) {
     ucsi_ppm_tick(ppm);
     simulate_tx_success(ppm); // PS_RDY
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
 
     // The new list still goes out, and the Request it draws is judged by it.
     mock_txns_reset();
@@ -7842,7 +7842,7 @@ static bool test_pe_error_drops_the_contract(void) {
     g_mock_write_fail_count = 0;
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateError);
     TEST_ASSERT(!ucsi_ppm_pe_has_contract(ppm));
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
     TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE);
 
     ucsi_ppm_free(ppm);
@@ -8296,7 +8296,7 @@ static bool test_get_contract_populates_in_snk_ready(void) {
 
 static bool test_contract_current_reflects_renegotiated_op_current(void) {
     UcsiPpm* ppm = mock_snk_ready();
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u); // PDO max
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u); // PDO max
 
     TEST_ASSERT(send_set_power_level(ppm, false, 1500u) == UcsiPpmStatusOk);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
@@ -8304,7 +8304,7 @@ static bool test_contract_current_reflects_renegotiated_op_current(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1500u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1500u);
     UcsiPpmContractInfo c = {0};
     TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
     TEST_ASSERT(c.current_ma == 1500u);
@@ -8353,7 +8353,7 @@ static bool test_pe_soft_reset_accept_restarts_negotiation(void) {
     TEST_ASSERT(ppm->pe_hard_reset_counter == hr_before);
     TEST_ASSERT(ppm->pe_received_pdo_count == 0u);
     TEST_ASSERT(ppm->pe_current_rdo == 0u);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -8886,8 +8886,8 @@ static bool test_pe_snk_reject_with_contract_keeps_it(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 5000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
     // GET_CONNECTOR_STATUS describes the contract, not the refused Request.
     TEST_ASSERT(ppm->pe_current_rdo == contract_rdo);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 1u);
@@ -8966,7 +8966,7 @@ static bool test_contract_reports_a_voltage_in_transition(void) {
     TEST_ASSERT(!info.voltage_in_transition);
 
     const uint8_t other = (uint8_t)(ppm->pe_received_pdo_count + 1u);
-    ppm->pe_received_pdos[other - 1u] = ucsi_ppm_pdo_fixed_source((uint16_t)(ppm->pe_negotiated_voltage_mv + 4000u), 1000, false, false, false, false);
+    ppm->pe_received_pdos[other - 1u] = ucsi_ppm_pdo_fixed_source((uint16_t)(ppm->pe_contract.voltage_mv + 4000u), 1000, false, false, false, false);
     ppm->pe_received_pdo_count = other;
     ppm->pe_requested_pdo_index = other;
     ucsi_ppm_get_contract(ppm, &info);
@@ -9010,7 +9010,7 @@ static bool test_pe_snk_wait_with_contract_requests_again(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_current_rdo == contract_rdo);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
     mock_txns_reset();
 
     // Inside tSinkRequest.
@@ -9029,7 +9029,7 @@ static bool test_pe_snk_wait_with_contract_requests_again(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9090,8 +9090,8 @@ static bool test_pe_snk_one_request_is_out_at_a_time(void) {
     TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 12000u);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1800u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 12000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1800u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9238,7 +9238,7 @@ static bool test_pe_snk_wait_retry_does_not_outlive_its_sink_caps(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
     TEST_ASSERT(ppm->pe_snk_request_retry_pending);
@@ -9251,7 +9251,7 @@ static bool test_pe_snk_wait_retry_does_not_outlive_its_sink_caps(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9265,7 +9265,7 @@ static bool test_pe_snk_caps_cut_before_a_wait_drop_the_retry(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
 
@@ -9282,7 +9282,7 @@ static bool test_pe_snk_caps_cut_before_a_wait_drop_the_retry(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
 
     ucsi_ppm_free(ppm);
@@ -9303,13 +9303,13 @@ static bool test_pe_snk_caps_cut_before_an_accept_ask_again(void) {
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(((ppm->pe_current_rdo >> 10) & 0x3FFu) == 100u);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 1000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9471,13 +9471,13 @@ static bool test_set_power_level_refuses_a_position_that_changed_voltage(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     partner_answers_caps_query(ppm, false);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
 
     pdos[1] = ucsi_ppm_pdo_fixed_source(12000, 3000, true, false, true, true);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
     simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
     mock_txns_reset();
     ppm->error_info = 0u;
 
@@ -9485,7 +9485,7 @@ static bool test_set_power_level_refuses_a_position_that_changed_voltage(void) {
     TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
     TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 9000u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -9724,7 +9724,7 @@ static bool test_tc_sink_tx_free_outside_explicit_contract(void) {
     // Current and "Shall Not be used for Collision Avoidance".
     UcsiPpm* ppm = mock_attach(false);
     simulate_source_rp(ppm, 0b10u);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
     TEST_ASSERT(ucsi_ppm_tc_sink_tx_allowed(ppm));
 
     // The same Rp inside a contract is SinkTxNG.
@@ -10007,7 +10007,7 @@ static bool test_pe_pr_swap_full_src_to_snk_flow(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
     TEST_ASSERT(!g_mock_vbus_source_last);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
     // Still the source while VBUS is up; CC untouched.
     TEST_ASSERT(ppm->tc_role_is_src);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
@@ -10072,7 +10072,7 @@ static bool test_pe_pr_swap_src_reject_keeps_source(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(ppm->tc_role_is_src);
     TEST_ASSERT(g_mock_vbus_source_calls == 0);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv != 0u); // contract intact
+    TEST_ASSERT(ppm->pe_contract.voltage_mv != 0u); // contract intact
 
     ucsi_ppm_free(ppm);
     return true;
@@ -10949,7 +10949,7 @@ static bool test_pe_snk_detach_returns_to_idle(void) {
 
     simulate_vbus_changed(ppm, false);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateIdle);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
     TEST_ASSERT(ppm->pe_received_pdo_count == 0u);
 
     ucsi_ppm_free(ppm);
@@ -11690,7 +11690,7 @@ static bool test_contract_outlives_an_ams_in_flight(void) {
     // it. GET_CONNECTOR_STATUS keeps reporting PD with the contract's RDO,
     // and a command that needs the contract is parked until Ready, not refused.
     UcsiPpm* ppm = mock_snk_ready();
-    const uint32_t contract_rdo = ppm->pe_contract_rdo;
+    const uint32_t contract_rdo = ppm->pe_contract.rdo;
     TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
 
@@ -11726,19 +11726,25 @@ static bool test_contract_outlives_an_ams_in_flight(void) {
 }
 
 static uint16_t g_stub_sink_limit_ma;
+static uint16_t g_stub_sink_limit_mv;
 static UcsiPpmSinkLimitSource g_stub_sink_limit_source;
-static void stub_sink_current_limit(void* ctx, uint16_t current_ma, UcsiPpmSinkLimitSource source) {
+static uint32_t g_stub_sink_limit_seq;
+static int g_stub_sink_limit_calls;
+static void stub_sink_limits(void* ctx, const UcsiPpmSinkLimits* limits) {
     (void)ctx;
-    g_stub_sink_limit_ma = current_ma;
-    g_stub_sink_limit_source = source;
+    g_stub_sink_limit_ma = limits->current_ma;
+    g_stub_sink_limit_mv = limits->voltage_mv;
+    g_stub_sink_limit_source = limits->source;
+    g_stub_sink_limit_seq = limits->seq;
+    g_stub_sink_limit_calls++;
 }
 
 // Our own sink list binds the charger whether or not the partner grants the
 // Request that follows it: a Reject leaves the contract, not the draw.
 static bool test_sink_limit_follows_our_sink_caps_under_a_larger_contract(void) {
     UcsiPpm* ppm = mock_snk_ready();
-    ppm->config.sink_current_limit = stub_sink_current_limit;
-    ppm->sink_current_limit_valid = false;
+    ppm->config.sink_limits = stub_sink_limits;
+    ppm->sink_limits_valid = false;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
 
@@ -11751,7 +11757,7 @@ static bool test_sink_limit_follows_our_sink_caps_under_a_larger_contract(void) 
 
     simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->pe_negotiated_current_ma == 3000u);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
     TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
 
@@ -11764,7 +11770,7 @@ static bool test_sink_limit_follows_our_sink_caps_under_a_larger_contract(void) 
 // terms or a VBUS that went away.
 static bool test_sink_limit_survives_a_soft_reset(void) {
     UcsiPpm* ppm = mock_snk_ready();
-    ppm->config.sink_current_limit = stub_sink_current_limit;
+    ppm->config.sink_limits = stub_sink_limits;
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1250u) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
@@ -11774,7 +11780,7 @@ static bool test_sink_limit_survives_a_soft_reset(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
     simulate_tx_success(ppm); // Accept
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(!ppm->pe_explicit_contract);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
     TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
 
@@ -11806,7 +11812,7 @@ static bool test_sink_limit_survives_a_soft_reset(void) {
 // until VBUS is seen to go, and Rp is a current again after that.
 static bool test_sink_limit_survives_a_hard_reset_until_vbus_goes(void) {
     UcsiPpm* ppm = mock_snk_ready();
-    ppm->config.sink_current_limit = stub_sink_current_limit;
+    ppm->config.sink_limits = stub_sink_limits;
     TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1250u) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
@@ -11816,7 +11822,7 @@ static bool test_sink_limit_survives_a_hard_reset_until_vbus_goes(void) {
     mock_snk_rp_settled(ppm);
     simulate_hard_reset_rx(ppm);
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(!ppm->pe_explicit_contract);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
     TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
 
@@ -11829,14 +11835,135 @@ static bool test_sink_limit_survives_a_hard_reset_until_vbus_goes(void) {
     return true;
 }
 
+// Sink at 5 V / 3 A, then offered 20 V / 1.25 A as well, which it Requests.
+static UcsiPpm* mock_snk_requesting_20v(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(20000, 1250, false, false, false, false, false);
+    ppm->config.sink_caps.count = 2;
+    ucsi_ppm_tick(ppm);
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(20000, 1250, false, false, false, false),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    return ppm;
+}
+
+// PD R3.2 §7.2.3: from the Accept of a rise in voltage the sink draws
+// iSnkStdby; the new terms count from PS_RDY.
+static bool test_sink_limit_is_standby_while_the_voltage_rises(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 5000u);
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 0u);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+    // The product owes the acknowledgement by tSnkStdby.
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
+    ucsi_ppm_notify_sink_limits_applied(ppm, g_stub_sink_limit_seq);
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 20000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PD R3.2 §7.3: a lower current is drawn from the Accept on, not from PS_RDY.
+static bool test_sink_limit_steps_down_at_the_accept(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
+
+    // A higher current waits for PS_RDY.
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 3000u) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A reset in the middle of the rise keeps the standby current: VBUS may be
+// anywhere between the two voltages.
+static bool test_sink_limit_stays_standby_through_a_reset_mid_transition(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+
+    g_test_partner_msg_id = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+    simulate_tx_success(ppm); // Accept
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 0u);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Soft_Reset ends the contract the OPM reads: it hears of it.
+static bool test_soft_reset_tells_the_opm_the_contract_ended(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->connector_status_change = 0u;
+    g_test_partner_msg_id = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// VBUS gone and back with no Hard Reset: the source started over, and so do
+// we. The old contract's limit does not come back with VBUS.
+static bool test_vbus_lost_without_a_reset_ends_the_contract(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    mock_snk_rp_settled(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    ppm->connector_status_change = 0u;
+
+    simulate_vbus_changed(ppm, false);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+    g_mock_time_ms += 30;
+    simulate_source_rp(ppm, 0b01u); // USB default
+    simulate_vbus_changed(ppm, true);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+    TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitTypeC);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSnk);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
     // docs/type-c.md §3: the negotiated current is the sink's limit while a
     // contract exists, AMS in flight or not. policy-engine.md §4: Get_Status
     // says "powered from the partner" on the same condition, and so does
     // ucsi_ppm_get_contract.
     UcsiPpm* ppm = mock_snk_ready();
-    ppm->config.sink_current_limit = stub_sink_current_limit;
-    ppm->sink_current_limit_valid = false;
+    ppm->config.sink_limits = stub_sink_limits;
+    ppm->sink_limits_valid = false;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
@@ -11848,8 +11975,8 @@ static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
     ucsi_ppm_tick(ppm);
     // Unchanged, so the product was not called again.
     TEST_ASSERT(g_stub_sink_limit_ma == 0u);
-    TEST_ASSERT(ppm->sink_current_limit_ma == 3000u);
-    TEST_ASSERT(ppm->sink_current_limit_source == UcsiPpmSinkLimitPdContract);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 3000u);
+    TEST_ASSERT(ppm->sink_limits.source == UcsiPpmSinkLimitPdContract);
 
     UcsiPpmContractInfo c;
     TEST_ASSERT(ucsi_ppm_get_contract(ppm, &c) == UcsiPpmStatusOk);
@@ -11865,7 +11992,7 @@ static bool test_sink_limit_and_status_follow_the_contract_during_an_ams(void) {
 
     simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->sink_current_limit_ma == 3000u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 3000u);
 
     mock_snk_rp_settled(ppm);
     simulate_hard_reset_rx(ppm);
@@ -12009,7 +12136,7 @@ static bool test_cmd_connector_reset_sink_with_alt_power_recovers(void) {
 
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeStateIdle);
-    TEST_ASSERT(ppm->pe_negotiated_voltage_mv == 0u);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 0u);
     TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_CONNECT_CHANGE);
     // The detach was raised inside the command; its indicator survives next
     // to the command's own result.
@@ -12099,7 +12226,7 @@ static bool test_pe_snk_contract_asks_partner_sink_caps(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     mock_txns_reset();
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    TEST_ASSERT(ppm->pe_explicit_contract);
+    TEST_ASSERT(ppm->pe_contract.in_place);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_GET_SINK_CAP) == 1u);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
     TEST_ASSERT(!ppm->pe_ams_opm);
@@ -12260,7 +12387,7 @@ static bool test_pe_partner_caps_unanswered_is_no_reset(void) {
     g_mock_time_ms += 31;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_explicit_contract);
+    TEST_ASSERT(ppm->pe_contract.in_place);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_SOFT_RESET) == 0u);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x08u) == 0u);
     TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
@@ -13373,6 +13500,11 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error),
     TEST_ENTRY(test_contract_outlives_an_ams_in_flight),
     TEST_ENTRY(test_sink_limit_and_status_follow_the_contract_during_an_ams),
+    TEST_ENTRY(test_sink_limit_is_standby_while_the_voltage_rises),
+    TEST_ENTRY(test_sink_limit_steps_down_at_the_accept),
+    TEST_ENTRY(test_sink_limit_stays_standby_through_a_reset_mid_transition),
+    TEST_ENTRY(test_soft_reset_tells_the_opm_the_contract_ended),
+    TEST_ENTRY(test_vbus_lost_without_a_reset_ends_the_contract),
     TEST_ENTRY(test_pe_dr_swap_initiated_same_role_is_no_op),
     TEST_ENTRY(test_cs_partner_type_reflects_data_role_after_dr_swap),
 

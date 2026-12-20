@@ -53,6 +53,10 @@ UcsiPpmStatus ucsi_ppm_notify_fusb302_irq(UcsiPpm* ppm);
 
 UcsiPpmStatus ucsi_ppm_notify_power_supply_ready(UcsiPpm* ppm);
 
+/** The product has put the sink limits set `seq` (UcsiPpmSinkLimits) in
+ * force. Any context. */
+UcsiPpmStatus ucsi_ppm_notify_sink_limits_applied(UcsiPpm* ppm, uint32_t seq);
+
 UcsiPpmStatus ucsi_ppm_register_read(
     UcsiPpm* ppm,
     uint16_t offset,

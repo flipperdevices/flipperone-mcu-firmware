@@ -71,38 +71,34 @@ UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm) {
     }
 }
 
-void ucsi_ppm_tc_update_sink_current_limit(UcsiPpm* ppm) {
-    if(!ppm->config.sink_current_limit) return;
+void ucsi_ppm_tc_update_sink_limits(UcsiPpm* ppm) {
+    if(!ppm->config.sink_limits) {
+        return;
+    }
 
-    uint16_t current_ma = 0u;
-    UcsiPpmSinkLimitSource source = UcsiPpmSinkLimitNone;
-
+    UcsiPpmSinkLimits next = {.current_ma = 0u, .voltage_mv = 0u, .source = UcsiPpmSinkLimitNone};
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk) {
-        if(ppm->pe_explicit_contract) {
-            current_ma = ucsi_ppm_pe_sink_contract_current_ma(ppm);
-            source = UcsiPpmSinkLimitPdContract;
-        } else if(ucsi_ppm_pe_sink_held_current_ma(ppm, &current_ma)) {
-            source = UcsiPpmSinkLimitPdContract;
+        if(ucsi_ppm_pe_sink_limits(ppm, &next.current_ma, &next.voltage_mv)) {
+            next.source = UcsiPpmSinkLimitPdContract;
         } else {
-            current_ma = tc_rp_advertised_current_ma(ppm->tc_last_bc_lvl);
+            next.current_ma = tc_rp_advertised_current_ma(ppm->tc_last_bc_lvl);
             // TypeCOnly lets the product probe for more current, which a PD
             // partner still negotiating takes as a fault (docs/type-c.md §3).
-            source = ppm->pe_typec_only ? UcsiPpmSinkLimitTypeCOnly : UcsiPpmSinkLimitTypeC;
+            next.source = ppm->pe_typec_only ? UcsiPpmSinkLimitTypeCOnly : UcsiPpmSinkLimitTypeC;
         }
     }
 
-    const bool unchanged = ppm->sink_current_limit_valid &&
-                           ppm->sink_current_limit_ma == current_ma &&
-                           ppm->sink_current_limit_source == source;
-    if(unchanged) return;
-
-    ppm->sink_current_limit_ma = current_ma;
-    ppm->sink_current_limit_source = source;
-    ppm->sink_current_limit_valid = true;
+    const UcsiPpmSinkLimits* last = &ppm->sink_limits;
+    if(ppm->sink_limits_valid && last->current_ma == next.current_ma && last->voltage_mv == next.voltage_mv && last->source == next.source) {
+        return;
+    }
+    next.seq = last->seq + 1u;
+    ppm->sink_limits = next;
+    ppm->sink_limits_valid = true;
 
     static const char* const source_names[] = {"none", "type-c Rp", "type-c only", "pd contract"};
-    UCSI_LOG_I(ppm, "sink limit: %u mA (%s)", (unsigned)current_ma, source_names[source]);
-    ppm->config.sink_current_limit(ppm->config.hal_ctx, current_ma, source);
+    UCSI_LOG_I(ppm, "sink limit: %u mA at %u mV (%s)", (unsigned)next.current_ma, (unsigned)next.voltage_mv, source_names[next.source]);
+    ppm->config.sink_limits(ppm->config.hal_ctx, &ppm->sink_limits);
 }
 
 static const char* tc_state_str(int state) {
@@ -750,7 +746,9 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm) {
     if(ppm->prl_our_spec_rev < UCSI_PPM_SPEC_REV_3_0) return true;
     // Outside a contract Rp is Type-C Current and "Shall Not be used for
     // Collision Avoidance" (PD R3.2 §5.2.2 item 1).
-    if(ppm->pe_negotiated_voltage_mv == 0u) return true;
+    if(ppm->pe_contract.voltage_mv == 0u) {
+        return true;
+    }
 
     // The undebounced reading: a Sink has tSinkDelay (5 ms) to fall silent
     // after SinkTxNG (§7.2), shorter than tPDDebounce.
@@ -770,7 +768,7 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm) {
 static UcsiPpmRpCurrent tc_desired_source_rp(const UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) return ppm->config.source_rp_current;
     if(ppm->prl_our_spec_rev < UCSI_PPM_SPEC_REV_3_0) return ppm->config.source_rp_current;
-    if(ppm->pe_negotiated_voltage_mv == 0u && ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) {
+    if(ppm->pe_contract.voltage_mv == 0u && ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) {
         return ppm->config.source_rp_current;
     }
     if(ucsi_ppm_pe_src_ams_in_progress(ppm)) return UcsiPpmRpCurrent1A5;
@@ -903,7 +901,7 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     // Outside a contract the debounced level is also the Power Operation Mode
     // the OPM sees (docs/ucsi-commands.md §7).
     const UcsiPpmRpCurrent before = ucsi_ppm_tc_type_c_current(ppm);
-    if(tc_bc_lvl_settle(ppm) && !ppm->pe_explicit_contract && ucsi_ppm_tc_type_c_current(ppm) != before) {
+    if(tc_bc_lvl_settle(ppm) && !ppm->pe_contract.in_place && ucsi_ppm_tc_type_c_current(ppm) != before) {
         ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
     }
 

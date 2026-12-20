@@ -504,7 +504,7 @@ static uint32_t handle_get_pdos(UcsiPpm* ppm) {
     UcsiPpmPdoList partner_list = {0};
     const UcsiPpmPdoList* list;
     if(partner_pdo) {
-        if(!ppm->pe_explicit_contract && ppm->pe_received_pdo_count == 0u) {
+        if(!ppm->pe_contract.in_place && ppm->pe_received_pdo_count == 0u) {
             return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
         }
         const uint32_t* pdos;
@@ -618,13 +618,13 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
             return fail_with_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
         }
     }
-    if(!ucsi_ppm_pe_has_contract(ppm) || ppm->tc_role_is_src || ppm->pe_contract_pdo_index == 0u) {
+    if(!ucsi_ppm_pe_has_contract(ppm) || ppm->tc_role_is_src || ppm->pe_contract.pdo_index == 0u) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
     uint16_t request_ma = op_current_ma;
     if(op_current_ma == 0u) {
         // Our choice, the spec leaves 0 undefined: the contract PDO's maximum.
-        request_ma = ucsi_ppm_pdo_fixed_current_ma(ppm->pe_received_pdos[ppm->pe_contract_pdo_index - 1u]);
+        request_ma = ucsi_ppm_pdo_fixed_current_ma(ppm->pe_received_pdos[ppm->pe_contract.pdo_index - 1u]);
     }
     switch(ucsi_ppm_pe_request_renegotiate(ppm, request_ma)) {
     case UcsiPpmStatusOk:
@@ -829,7 +829,7 @@ static uint32_t handle_get_connector_status(UcsiPpm* ppm) {
     }
 
     if(is_pd) {
-        write_field(msg, CONNSTAT_OFF_RDO, 32u, ppm->pe_contract_rdo);
+        write_field(msg, CONNSTAT_OFF_RDO, 32u, ppm->pe_contract.rdo);
         // The contract's revision (docs/protocol.md §7) as BCD; the header's
         // Specification Revision code is one below the major number.
         write_field(msg, CONNSTAT_OFF_BCD_PD, 16u, (uint16_t)(((uint32_t)ppm->prl_our_spec_rev + 1u) << 8));

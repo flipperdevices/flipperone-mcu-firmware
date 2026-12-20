@@ -73,14 +73,16 @@ typedef bool (*UsbPdPowerSupplySetFn)(void* context, uint16_t voltage_mv, uint16
  * NULL means no. Worker thread. */
 typedef bool (*UsbPdHasAltPowerFn)(void* context);
 
-/** The current we may draw from the partner as a sink, and where the number
- * comes from. Worker thread, only when the value changes.
+/** What we may draw from the partner as a sink: the current, the voltage it
+ * is for and where it comes from (UcsiPpmSinkLimits). Worker thread, only
+ * when the set changes.
  *
- * Apply it to the input limit of whatever charges from VBUS: a charger left
+ * Apply it to the input limits of whatever charges from VBUS: a charger left
  * at its own maximum browns the source out mid-negotiation and the link gets
- * Hard Reset. */
-typedef void (
-    *UsbPdSinkCurrentLimitFn)(void* context, uint16_t current_ma, UcsiPpmSinkLimitSource source);
+ * Hard Reset. A lower current is owed within tSnkStdby of an Accept; call
+ * usb_pd_notify_sink_limits_applied() with the set's seq once it is in
+ * force. */
+typedef void (*UsbPdSinkLimitsFn)(void* context, const UcsiPpmSinkLimits* limits);
 
 /** Accept or refuse a PDO list the OPM installs with UCSI SET_PDOS: `source`
  * for source_caps, else sink_caps. The core has already checked the shape
@@ -133,7 +135,7 @@ typedef struct {
     /** Optional. */
     UsbPdHasAltPowerFn has_alt_power;
     /** Optional but strongly advised. */
-    UsbPdSinkCurrentLimitFn sink_current_limit_set;
+    UsbPdSinkLimitsFn sink_limits_set;
     /** Optional. */
     UsbPdPdosAcceptFn pdos_accept;
     /** Optional. */
@@ -244,6 +246,9 @@ void usb_pd_reset(UsbPd* instance);
 /** The source rail has settled after power_supply_set(). Only with
  * power_supply_ready_async. ISR-safe. */
 void usb_pd_notify_power_supply_ready(UsbPd* instance);
+
+/** The sink limits set `seq` is in force (UsbPdSinkLimitsFn). Any thread. */
+void usb_pd_notify_sink_limits_applied(UsbPd* instance, uint32_t seq);
 
 #ifdef __cplusplus
 }

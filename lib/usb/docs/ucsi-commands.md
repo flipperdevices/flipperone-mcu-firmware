@@ -70,6 +70,7 @@ Type-C and the policy engine call `ucsi_ppm_notify_connector_change(ppm, bits)`.
 |-----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
 | Attach, and detach from Attached (a failed attach raises nothing) | Connect Change, Partner Changed, Power Operation Mode Change                                           |
 | Contract established, either role                               | Power Operation Mode Change, Negotiated Power Level Change; plus Power Direction Changed and Partner Changed when it is the first contract after a PR_Swap |
+| Contract ended by a Soft_Reset, a Hard Reset, a policy engine error or VBUS lost as a sink (policy-engine.md §7); not by a PR_Swap or a detach | Power Operation Mode Change, Negotiated Power Level Change |
 | PR_Swap done, then the partner proved not PD capable in the new role (the policy engine gave up waiting for Source_Capabilities or a Request) | Power Direction Changed, Partner Changed, later than ideal, but within the OPM's 5 s swap wait |
 | DR_Swap accepted, ours or the partner's                         | Partner Changed                                                                                        |
 | Source_Capabilities inside a sink contract with a list other than the contract's | Supported Provider Capabilities Change; the renegotiation that follows raises its own bits |

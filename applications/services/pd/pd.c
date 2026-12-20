@@ -69,6 +69,7 @@ struct Pd {
     uint16_t input_limit_ma;
     bool input_limit_probe_allowed;
     uint16_t input_voltage_limit_mv;
+    uint32_t input_limits_seq; // the stack's set they come from
     uint8_t input_limits_dirty; // PD_INPUT_LIMIT_* bits
     bool input_limits_queued;
 };
@@ -244,23 +245,46 @@ static void pd_queue_apply_input_limits(Pd* instance) {
 // Input Current Optimization draws past the limit until the source sags: a
 // partner that is still negotiating sees corrupted BMC on CC and Hard Resets.
 // So ICO only for a Type-C-only partner.
-static void pd_sink_current_limit_set(void* context, uint16_t current_ma, UcsiPpmSinkLimitSource source) {
+// VINDPM follows the voltage the limit is for: left at vSafe5V's under a
+// higher contract the charger would not back off a collapsing source; left at
+// a high contract's after a drop to 5 V it would cut the input to nothing.
+// While VBUS moves the stack gives no voltage and the floor applies.
+static void pd_sink_limits_set(void* context, const UcsiPpmSinkLimits* limits) {
     Pd* instance = context;
 
-    const bool probe_allowed = source == UcsiPpmSinkLimitTypeCOnly;
-    static const char* const source_names[] = {"none", "type-c Rp", "type-c only", "pd contract"};
-    usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "input limit: %u mA (%s, ico %s)", current_ma, source_names[source], probe_allowed ? "on" : "off");
-
+    const bool probe_allowed = limits->source == UcsiPpmSinkLimitTypeCOnly;
+    uint16_t current_ma = limits->current_ma;
     // The charger driver asserts on more than its register holds.
     if(current_ma > FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT) {
         current_ma = FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT;
     }
+    uint32_t vindpm_mv = ((uint32_t)limits->voltage_mv * PD_SINK_VINDPM_PERCENT) / 100u;
+    if(vindpm_mv < PD_SINK_VINDPM_MIN_MV) {
+        vindpm_mv = PD_SINK_VINDPM_MIN_MV;
+    }
+
+    static const char* const source_names[] = {"none", "type-c Rp", "type-c only", "pd contract"};
+    usb_pd_log(
+        instance->usb_pd,
+        FuriLogLevelInfo,
+        TAG,
+        "input limit: %u mA, vindpm %lu mV (%s, ico %s)",
+        current_ma,
+        (unsigned long)vindpm_mv,
+        source_names[limits->source],
+        probe_allowed ? "on" : "off");
 
     // The charger is set on the service thread: the power service call
     // blocks and uses the FUSB302's I2C bus while frames may need servicing.
     FURI_CRITICAL_ENTER();
     instance->input_limit_ma = current_ma > 0u ? current_ma : PD_SINK_MIN_INPUT_MA;
     instance->input_limit_probe_allowed = probe_allowed;
+    // A VINDPM write only when it moves: the bus is the FUSB302's too.
+    if(instance->input_voltage_limit_mv != vindpm_mv) {
+        instance->input_voltage_limit_mv = (uint16_t)vindpm_mv;
+        instance->input_limits_dirty |= PD_INPUT_LIMIT_VOLTAGE;
+    }
+    instance->input_limits_seq = limits->seq;
     instance->input_limits_dirty |= PD_INPUT_LIMIT_CURRENT;
     FURI_CRITICAL_EXIT();
     pd_queue_apply_input_limits(instance);
@@ -311,29 +335,6 @@ static const char* pd_connector_state_str(UcsiPpmConnectorState state) {
     return "?";
 }
 
-// The charger sets VINDPM once, from vSafe5V at plug-in (integration.md §6).
-// Left there under a higher contract it would not back off a collapsing
-// source; left at a high contract's value after a drop to 5 V it would cut
-// input current to nothing.
-static void pd_apply_contract_vindpm(Pd* instance, const UsbPdEvent* event) {
-    // VINDPM does not apply to OTG.
-    if(event->contract.contract_in_place && event->contract.is_source) return;
-
-    // The floor while VBUS moves to another voltage: a threshold kept from the
-    // higher one would cut the input for the length of the transition.
-    uint32_t vindpm_mv = PD_SINK_VINDPM_MIN_MV;
-    if(event->contract.contract_in_place && !event->contract.voltage_in_transition) {
-        vindpm_mv = ((uint32_t)event->contract.voltage_mv * PD_SINK_VINDPM_PERCENT) / 100u;
-        if(vindpm_mv < PD_SINK_VINDPM_MIN_MV) vindpm_mv = PD_SINK_VINDPM_MIN_MV;
-    }
-
-    FURI_CRITICAL_ENTER();
-    instance->input_voltage_limit_mv = (uint16_t)vindpm_mv;
-    instance->input_limits_dirty |= PD_INPUT_LIMIT_VOLTAGE;
-    FURI_CRITICAL_EXIT();
-    pd_queue_apply_input_limits(instance);
-}
-
 static void pd_usb_pd_event(const void* message, void* context) {
     Pd* instance = context;
     const UsbPdEvent* event = message;
@@ -358,7 +359,6 @@ static void pd_usb_pd_event(const void* message, void* context) {
         } else {
             usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "contract: dropped");
         }
-        pd_apply_contract_vindpm(instance, event);
         break;
     }
 }
@@ -388,6 +388,7 @@ static void pd_apply_input_limits(Pd* instance) {
     const uint16_t limit_ma = instance->input_limit_ma;
     const bool probe_allowed = instance->input_limit_probe_allowed;
     const uint16_t vindpm_mv = instance->input_voltage_limit_mv;
+    const uint32_t seq = instance->input_limits_seq;
     instance->input_limits_dirty = 0u;
     instance->input_limits_queued = false;
     FURI_CRITICAL_EXIT();
@@ -421,6 +422,10 @@ static void pd_apply_input_limits(Pd* instance) {
 
     if(dirty && !failed) {
         instance->input_limits_retry_ms = PD_INPUT_LIMITS_RETRY_MIN_MS;
+        // The stack times a step-down by this (integration.md §6).
+        if(instance->usb_pd) {
+            usb_pd_notify_sink_limits_applied(instance->usb_pd, seq);
+        }
     }
     if(failed) {
         // Back into the slots: the retry writes whatever is latest by then.
@@ -483,7 +488,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->vbus_source_set = pd_vbus_source_set;
     config->vbus_discharge_set = pd_vbus_discharge_set;
     config->power_supply_set = pd_power_supply_set;
-    config->sink_current_limit_set = pd_sink_current_limit_set;
+    config->sink_limits_set = pd_sink_limits_set;
     config->has_alt_power = pd_has_alt_power;
     config->pdos_accept = pd_pdos_accept;
     // No sink_path_set: the power service has no input-disable (HIZ) call

@@ -104,7 +104,7 @@ typedef struct {
     UcsiPpmPowerSupplySetFn power_supply_set;
     UcsiPpmHasAltPowerFn has_alt_power;
     /** Optional. */
-    UcsiPpmSinkCurrentLimitFn sink_current_limit;
+    UcsiPpmSinkLimitsFn sink_limits;
     /** Optional. */
     UcsiPpmPdosAcceptFn pdos_accept;
     /** Optional. */

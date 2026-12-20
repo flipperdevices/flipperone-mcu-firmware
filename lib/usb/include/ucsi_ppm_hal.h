@@ -78,11 +78,27 @@ typedef enum {
     UcsiPpmSinkLimitPdContract,
 } UcsiPpmSinkLimitSource;
 
-/** How much current we may draw from the partner while attached as a sink.
- * Called when the answer changes, and only then. Apply a lower number at
- * once: a sink must not exceed the Rp advertisement before a contract
- * (Type-C R2.5 §4.6.2.1). */
-typedef void (*UcsiPpmSinkCurrentLimitFn)(void* ctx, uint16_t current_ma, UcsiPpmSinkLimitSource source);
+/** What we may draw from the partner as a sink (docs/type-c.md §3), as one
+ * set: the current and the voltage it is for come from the same moment. */
+typedef struct {
+    /** Input current, mA. */
+    uint16_t current_ma;
+    /** The VBUS voltage the current is for, mV, to set the input voltage
+     * limit by; 0 while VBUS is moving or not ours to rely on, which asks
+     * for the vSafe5V floor. */
+    uint16_t voltage_mv;
+    UcsiPpmSinkLimitSource source;
+    /** Counts the sets handed over; ucsi_ppm_notify_sink_limits_applied()
+     * takes it back once this set is in force. */
+    uint32_t seq;
+} UcsiPpmSinkLimits;
+
+/** What we may draw from the partner while attached as a sink. Called when
+ * the set changes, and only then. Apply a lower current at once: a sink must
+ * not exceed the Rp advertisement before a contract (Type-C R2.5 §4.6.2.1),
+ * and must be down at iSnkStdby within tSnkStdby of an Accept that raises
+ * the voltage (PD R3.2 §7.2.3). */
+typedef void (*UcsiPpmSinkLimitsFn)(void* ctx, const UcsiPpmSinkLimits* limits);
 
 typedef enum {
     UcsiPpmLogLevelTrace,

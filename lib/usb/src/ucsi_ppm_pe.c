@@ -40,6 +40,10 @@
 // vSafe5V, what the first PDO of every Source_Capabilities offers (PD R3.2
 // §6.4.1.1).
 #define PE_VSAFE5V_MV          5000u
+// iSnkStdby and tSnkStdby (PD R3.2 Table 7.24); tSnkNewPower is the same
+// 15 ms.
+#define PE_SNK_STANDBY_MA      500u
+#define PE_SNK_STANDBY_MS      15u
 
 #define UCSI_PPM_PE_SINK_WAIT_CAP_MS   465u // tTypeCSinkWaitCap nominal
 // tSenderResponse (PD R3.2 Table 7.9), from the GoodCRC to our frame.
@@ -229,14 +233,39 @@ static void pe_flush_pr_swap_notify(UcsiPpm* ppm) {
 
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
 
-// The contract is about to end with VBUS still at its voltage.
+static bool pe_snk_in_transition(const UcsiPpm* ppm) {
+    return ppm->pe_snk_transition && ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy;
+}
+
+// The contract or the transition is about to end with VBUS still up.
 static void pe_snk_hold_limit(UcsiPpm* ppm) {
-    if(ppm->tc_role_is_src || !ppm->pe_explicit_contract || ppm->tc_vbus_lost) {
+    if(ppm->tc_role_is_src || ppm->tc_vbus_lost) {
         return;
     }
-    ppm->pe_snk_held_limit_mv = ppm->pe_negotiated_voltage_mv;
-    ppm->pe_snk_held_limit_ma = ppm->pe_negotiated_current_ma;
+    if(pe_snk_in_transition(ppm)) {
+        ppm->pe_snk_held_limit_mv = 0u;
+        ppm->pe_snk_held_limit_ma = ppm->pe_snk_transition_ma;
+    } else if(ppm->pe_contract.in_place) {
+        ppm->pe_snk_held_limit_mv = ppm->pe_contract.voltage_mv;
+        ppm->pe_snk_held_limit_ma = ppm->pe_contract.current_ma;
+    } else {
+        return;
+    }
     ppm->pe_snk_held_limit_valid = true;
+}
+
+// Ends the contract and the Request behind it. The OPM reads the contract
+// back on a Power Operation Mode change; a PR_Swap tells it together with the
+// next contract instead (docs/policy-engine.md §5).
+static void pe_contract_end(UcsiPpm* ppm, bool tell_opm) {
+    const bool was_in_place = ppm->pe_contract.in_place;
+    memset(&ppm->pe_contract, 0, sizeof(ppm->pe_contract));
+    ppm->pe_snk_transition = false;
+    ppm->pe_requested_pdo_index = 0u;
+    ppm->pe_current_rdo = 0u;
+    if(was_in_place && tell_opm) {
+        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE);
+    }
 }
 
 static void pe_to_error(UcsiPpm* ppm) {
@@ -249,16 +278,7 @@ static void pe_to_error(UcsiPpm* ppm) {
     pe_drop_deferred_ams(ppm, "policy engine error");
     // Nor is the contract kept by anything from here on: the partner's Hard
     // Reset would go unnoticed and the old terms be reported until detach.
-    if(ppm->pe_explicit_contract) {
-        ppm->pe_explicit_contract = false;
-        ppm->pe_requested_pdo_index = 0u;
-        ppm->pe_current_rdo = 0u;
-        ppm->pe_contract_pdo_index = 0u;
-        ppm->pe_contract_rdo = 0u;
-        ppm->pe_negotiated_voltage_mv = 0u;
-        ppm->pe_negotiated_current_ma = 0u;
-        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE | UCSI_PPM_CSC_NEGOTIATED_PL_CHANGE);
-    }
+    pe_contract_end(ppm, true);
 }
 
 static void pe_request_hard_reset(UcsiPpm* ppm);
@@ -559,7 +579,7 @@ static bool pe_send_source_caps_extended(UcsiPpm* ppm) {
 static bool pe_send_status(UcsiPpm* ppm) {
     uint8_t b[SDB_LEN_R30] = {0};
     b[0] = SDB_INTERNAL_TEMP;
-    if(!ppm->tc_role_is_src && ppm->pe_explicit_contract) {
+    if(!ppm->tc_role_is_src && ppm->pe_contract.in_place) {
         b[1] = SDB_PRESENT_INPUT_DC_EXTERNAL;
         b[2] = 0u;
     } else {
@@ -586,6 +606,56 @@ static uint16_t pe_sink_allowance_ma(const UcsiPpm* ppm, uint16_t voltage_mv) {
         return ucsi_ppm_pdo_fixed_current_ma(snk);
     }
     return 0u;
+}
+
+// PE_SNK_Transition_Sink (PD R3.2 §7.2.3, §7.3, docs/type-c.md §3): from the
+// Accept to PS_RDY the source may move at any time, so we draw iSnkStdby
+// before a rise in voltage and the lower of the old and the new current
+// otherwise. Nothing ever raises the limit here.
+static void pe_snk_transition_begin(UcsiPpm* ppm) {
+    const uint16_t old_mv = ppm->pe_contract.in_place ? ppm->pe_contract.voltage_mv : PE_VSAFE5V_MV;
+    uint16_t new_mv = old_mv;
+    const uint8_t pos = ppm->pe_requested_pdo_index;
+    if(pos != 0u && pos <= ppm->pe_received_pdo_count) {
+        new_mv = ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]);
+    }
+    uint16_t new_ma = (uint16_t)(((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & RDO_CURRENT_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
+    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, new_mv);
+    if(allowed_ma < new_ma) {
+        new_ma = allowed_ma;
+    }
+    if(new_mv > old_mv && PE_SNK_STANDBY_MA < new_ma) {
+        new_ma = PE_SNK_STANDBY_MA;
+    }
+    const uint16_t now_ma = ppm->sink_limits_valid ? ppm->sink_limits.current_ma : new_ma;
+    ppm->pe_snk_transition = true;
+    ppm->pe_snk_transition_ma = new_ma < now_ma ? new_ma : now_ma;
+    ppm->pe_snk_transition_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    ppm->pe_snk_transition_check_due = ppm->config.sink_limits != NULL && ppm->pe_snk_transition_ma < now_ma;
+}
+
+// The product owes its acknowledgement of the lower limit by tSnkStdby; the
+// source does not wait for it, so all we can do is say it came late.
+static void pe_snk_transition_check(UcsiPpm* ppm) {
+    if(!pe_snk_in_transition(ppm) || !ppm->pe_snk_transition_check_due) {
+        return;
+    }
+    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+    if((uint32_t)(now - ppm->pe_snk_transition_at_ms) < PE_SNK_STANDBY_MS) {
+        return;
+    }
+    ppm->pe_snk_transition_check_due = false;
+    if(__atomic_load_n(&ppm->sink_limits_applied_seq, __ATOMIC_SEQ_CST) != ppm->sink_limits.seq) {
+        UCSI_LOG_W(ppm, "sink limit %u mA not in force %u ms after the accept", (unsigned)ppm->pe_snk_transition_ma, (unsigned)PE_SNK_STANDBY_MS);
+    }
+}
+
+static uint32_t pe_snk_transition_check_remaining_ms(const UcsiPpm* ppm) {
+    if(!pe_snk_in_transition(ppm) || !ppm->pe_snk_transition_check_due) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_snk_transition_at_ms);
+    return since >= PE_SNK_STANDBY_MS ? 0u : PE_SNK_STANDBY_MS - since;
 }
 
 // The position to Request, 1-based, 0 when nothing is usable
@@ -950,11 +1020,11 @@ static uint32_t pe_src_ps_rdy_remaining_ms(const UcsiPpm* ppm) {
 // queued: until then the OPM and the product are shown the old terms.
 static void pe_src_contract_in_place(UcsiPpm* ppm) {
     ppm->pe_src_ps_rdy_sent = false;
-    ppm->pe_negotiated_voltage_mv = ppm->pe_src_pending_voltage_mv;
-    ppm->pe_negotiated_current_ma = ppm->pe_src_pending_current_ma;
-    ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
-    ppm->pe_contract_rdo = ppm->pe_current_rdo;
-    ppm->pe_explicit_contract = true;
+    ppm->pe_contract.voltage_mv = ppm->pe_src_pending_voltage_mv;
+    ppm->pe_contract.current_ma = ppm->pe_src_pending_current_ma;
+    ppm->pe_contract.pdo_index = ppm->pe_requested_pdo_index;
+    ppm->pe_contract.rdo = ppm->pe_current_rdo;
+    ppm->pe_contract.in_place = true;
     ppm->pe_ams_opm = false;
     pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
     ppm->pe_hard_reset_counter = 0u;
@@ -971,12 +1041,13 @@ static void pe_commit_contract(UcsiPpm* ppm) {
     }
     const uint32_t pdo = ppm->pe_received_pdos[idx - 1u];
     ppm->pe_snk_held_limit_valid = false;
-    ppm->pe_negotiated_voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
+    ppm->pe_snk_transition = false;
+    ppm->pe_contract.voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
     const uint16_t op_units = (uint16_t)((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu);
-    ppm->pe_negotiated_current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
-    ppm->pe_contract_pdo_index = ppm->pe_requested_pdo_index;
-    ppm->pe_contract_rdo = ppm->pe_current_rdo;
-    ppm->pe_explicit_contract = true;
+    ppm->pe_contract.current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
+    ppm->pe_contract.pdo_index = ppm->pe_requested_pdo_index;
+    ppm->pe_contract.rdo = ppm->pe_current_rdo;
+    ppm->pe_contract.in_place = true;
     ppm->pe_ams_opm = false;
     pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
     ppm->pe_hard_reset_counter = 0u;
@@ -1145,7 +1216,7 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         // Inside a contract a different list is a Supported Provider
         // Capabilities Change for the OPM (UCSI 3.0 Table 6-44 bit 5).
         const uint8_t count = (uint8_t)(msg->object_count <= UCSI_PPM_MAX_PDOS ? msg->object_count : UCSI_PPM_MAX_PDOS);
-        const bool changed = ppm->pe_explicit_contract &&
+        const bool changed = ppm->pe_contract.in_place &&
                              (count != ppm->pe_received_pdo_count || memcmp(ppm->pe_received_pdos, msg->objects, sizeof(uint32_t) * count) != 0);
         if(changed) {
             ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_SUPPORTED_PROVIDER_CAPS);
@@ -1197,18 +1268,18 @@ static bool pe_in_ready(const UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm) {
-    return ppm->pe_explicit_contract;
+    return ppm->pe_contract.in_place;
 }
 
 bool ucsi_ppm_pe_snk_voltage_in_transition(const UcsiPpm* ppm) {
-    if(!ppm->pe_explicit_contract || ppm->pe_state != (int)UcsiPpmPeSnkWaitForPsRdy) {
+    if(!ppm->pe_contract.in_place || ppm->pe_state != (int)UcsiPpmPeSnkWaitForPsRdy) {
         return false;
     }
     const uint8_t pos = ppm->pe_requested_pdo_index;
     if(pos == 0u || pos > ppm->pe_received_pdo_count) {
         return false;
     }
-    return ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]) != ppm->pe_negotiated_voltage_mv;
+    return ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]) != ppm->pe_contract.voltage_mv;
 }
 
 // The reason for GET_ERROR_STATUS (docs/ucsi-commands.md §4); bits add up
@@ -1257,13 +1328,7 @@ static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
 static void pe_pr_swap_src_begin_transition_to_off(UcsiPpm* ppm, bool accept_is_ours) {
     // The source contract is over whichever way the swap ends.
     ppm->pe_received_pdo_count = 0u;
-    ppm->pe_requested_pdo_index = 0u;
-    ppm->pe_current_rdo = 0u;
-    ppm->pe_contract_pdo_index = 0u;
-    ppm->pe_contract_rdo = 0u;
-    ppm->pe_negotiated_voltage_mv = 0u;
-    ppm->pe_negotiated_current_ma = 0u;
-    ppm->pe_explicit_contract = false;
+    pe_contract_end(ppm, false);
 
     // The supply goes off from the tick (pe_pr_swap_src_supply_off),
     // tSrcTransition after the Accept: a sink that has not heard it would
@@ -1408,13 +1473,7 @@ static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     // on record that would be SinkTxOk (3.0 A) instead of the Type-C
     // Current owed a partner we have no contract with.
     ppm->pe_received_pdo_count = 0u;
-    ppm->pe_requested_pdo_index = 0u;
-    ppm->pe_current_rdo = 0u;
-    ppm->pe_contract_pdo_index = 0u;
-    ppm->pe_contract_rdo = 0u;
-    ppm->pe_negotiated_voltage_mv = 0u;
-    ppm->pe_negotiated_current_ma = 0u;
-    ppm->pe_explicit_contract = false;
+    pe_contract_end(ppm, false);
     ucsi_ppm_tc_apply_source_rp(ppm);
     if(ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false) != UcsiPpmStatusOk) {
         // No supply from a port still showing Rd.
@@ -1539,11 +1598,12 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         if(type == PD_MSG_TYPE_ACCEPT) {
             pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForPsRdy);
             pe_arm_timer(ppm);
+            pe_snk_transition_begin(ppm);
         } else if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
             // PD R3.2 §9.2.4.5; a Not_Supported is taken as a refusal too.
             // Without an Explicit Contract, PE_SNK_Wait_for_Capabilities,
             // where SinkWaitCapTimer decides.
-            if(!ppm->pe_explicit_contract) {
+            if(!ppm->pe_contract.in_place) {
                 UCSI_LOG_I(
                     ppm,
                     "%s without a contract, waiting for capabilities",
@@ -1560,8 +1620,8 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             // With one, it stands. After a Wait the same Request goes again
             // after tSinkRequest.
             const uint32_t asked_rdo = ppm->pe_current_rdo;
-            ppm->pe_requested_pdo_index = ppm->pe_contract_pdo_index;
-            ppm->pe_current_rdo = ppm->pe_contract_rdo;
+            ppm->pe_requested_pdo_index = ppm->pe_contract.pdo_index;
+            ppm->pe_current_rdo = ppm->pe_contract.rdo;
             pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
             if(type == PD_MSG_TYPE_WAIT) {
                 UCSI_LOG_I(ppm, "wait: request again in %u ms", (unsigned)UCSI_PPM_PE_SINK_REQUEST_MS);
@@ -1573,8 +1633,8 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
                     ppm,
                     "%s: contract stays at %u mV %u mA",
                     type == PD_MSG_TYPE_REJECT ? "reject" : "not supported",
-                    (unsigned)ppm->pe_negotiated_voltage_mv,
-                    (unsigned)ppm->pe_negotiated_current_ma);
+                    (unsigned)ppm->pe_contract.voltage_mv,
+                    (unsigned)ppm->pe_contract.current_ma);
                 // After a Wait the OPM hears how the retry goes.
                 pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
             }
@@ -1675,6 +1735,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
 UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     pe_set_state(ppm, (int)UcsiPpmPeStateIdle);
     ppm->pe_snk_held_limit_valid = false;
+    ppm->pe_snk_transition = false;
     ppm->pe_timer_start_ms = 0u;
     memset(ppm->pe_received_pdos, 0, sizeof(ppm->pe_received_pdos));
     ppm->pe_received_pdo_count = 0u;
@@ -1683,23 +1744,19 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_partner_src_pdo_count = 0u;
     ppm->pe_partner_src_known = false;
     ppm->pe_requested_pdo_index = 0u;
-    ppm->pe_negotiated_voltage_mv = 0u;
-    ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_caps_counter = 0u;
     ppm->pe_src_max_power_mw = 0u;
     ppm->pe_src_max_current_ma = 0u;
     ppm->pe_src_caps_seen.count = 0u;
     ppm->pe_src_caps_sent_unseen = false;
     ppm->pe_current_rdo = 0u;
-    ppm->pe_contract_pdo_index = 0u;
-    ppm->pe_contract_rdo = 0u;
     ppm->pe_snk_request_retry_pending = false;
     ppm->pe_snk_request_retry_rdo = 0u;
     ppm->pe_hard_reset_counter = 0u;
     ppm->pe_typec_only = false;
     ppm->pe_pr_swap_notify_pending = false;
     ppm->pe_data_role_is_dfp = false;
-    ppm->pe_explicit_contract = false;
+    memset(&ppm->pe_contract, 0, sizeof(ppm->pe_contract));
     ppm->pe_ams_opm = false;
     ppm->pe_src_caps_acked = false;
     ppm->pe_src_recover_drained = false;
@@ -2087,14 +2144,10 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
         pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
         pe_arm_timer(ppm);
     }
-    ppm->pe_explicit_contract = false;
-    ppm->pe_requested_pdo_index = 0u;
-    ppm->pe_current_rdo = 0u;
-    ppm->pe_contract_pdo_index = 0u;
-    ppm->pe_contract_rdo = 0u;
+    // A Soft_Reset leaves the OPM no other sign that the contract is gone
+    // (a Hard Reset has PD Reset Complete as well).
+    pe_contract_end(ppm, true);
     ppm->pe_snk_request_retry_pending = false;
-    ppm->pe_negotiated_voltage_mv = 0u;
-    ppm->pe_negotiated_current_ma = 0u;
     ppm->pe_received_pdo_count = 0u;
 }
 
@@ -2159,7 +2212,7 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     if(kind == PeDeferredAmsNone) {
         // A capability query of ours goes, or is parked, from Ready with a
         // contract (docs/policy-engine.md §5).
-        if(ppm->pe_explicit_contract && pe_in_ready(ppm) && pe_partner_query_next(ppm) != 0u) {
+        if(ppm->pe_contract.in_place && pe_in_ready(ppm) && pe_partner_query_next(ppm) != 0u) {
             (void)pe_query_partner_caps(ppm);
         }
         return;
@@ -2250,7 +2303,7 @@ static uint8_t pe_partner_query_next(const UcsiPpm* ppm) {
 // for once (docs/policy-engine.md §5).
 static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
     const uint8_t type = pe_partner_query_next(ppm);
-    if(type == 0u || !ppm->pe_explicit_contract) {
+    if(type == 0u || !ppm->pe_contract.in_place) {
         return UcsiPpmStatusInvalidArg;
     }
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
@@ -2282,11 +2335,13 @@ static bool pe_snk_wait_covers(const UcsiPpm* ppm, uint32_t rdo) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_current_ma) {
-    if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
-    if(ppm->pe_received_pdo_count == 0u || ppm->pe_contract_pdo_index == 0u) {
+    if(!ppm->pe_contract.in_place || ppm->tc_role_is_src) {
         return UcsiPpmStatusInvalidArg;
     }
-    const uint8_t pos = ppm->pe_contract_pdo_index;
+    if(ppm->pe_received_pdo_count == 0u || ppm->pe_contract.pdo_index == 0u) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    const uint8_t pos = ppm->pe_contract.pdo_index;
     if(pos > ppm->pe_received_pdo_count) return UcsiPpmStatusInvalidArg;
 
     const uint32_t pdo = ppm->pe_received_pdos[pos - 1u];
@@ -2296,7 +2351,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     // After new Source_Capabilities whose Request was refused the contract
     // stands, but its position may name another voltage in the new list: a
     // change of current must not become a change of voltage.
-    if(ucsi_ppm_pdo_fixed_voltage_mv(pdo) != ppm->pe_negotiated_voltage_mv) {
+    if(ucsi_ppm_pdo_fixed_voltage_mv(pdo) != ppm->pe_contract.voltage_mv) {
         return UcsiPpmStatusInvalidArg;
     }
     // The source's offer is not ours to take whole: our sink caps bound the
@@ -2338,7 +2393,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
         // Contract or not (docs/ucsi-commands.md §7, SET_UOR).
         return UcsiPpmStatusOk;
     }
-    if(!ppm->pe_explicit_contract) return UcsiPpmStatusInvalidArg;
+    if(!ppm->pe_contract.in_place) {
+        return UcsiPpmStatusInvalidArg;
+    }
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, to_dfp);
     }
@@ -2353,7 +2410,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
-    if(!ppm->pe_explicit_contract || ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!ppm->pe_contract.in_place || ppm->tc_role_is_src) {
+        return UcsiPpmStatusInvalidArg;
+    }
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPrSwapToSource, 0u, false);
     }
@@ -2368,7 +2427,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
-    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
+        return UcsiPpmStatusInvalidArg;
+    }
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPrSwapToSink, 0u, false);
     }
@@ -2386,7 +2447,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
 // missing Request is a Hard Reset, not another advertisement
 // (docs/policy-engine.md §3).
 static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
-    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
+        return UcsiPpmStatusInvalidArg;
+    }
     if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
     }
@@ -2401,7 +2464,9 @@ static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_mw, uint16_t max_current_ma) {
-    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) return UcsiPpmStatusInvalidArg;
+    if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
+        return UcsiPpmStatusInvalidArg;
+    }
 
     UcsiPpmPdoList before;
     (void)pe_src_build_caps(ppm, &before);
@@ -2451,7 +2516,7 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
         ucsi_ppm_prl_flush_tx(ppm);
         return UcsiPpmStatusOk;
     }
-    if(!ppm->pe_explicit_contract || !ppm->tc_role_is_src) {
+    if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
         return UcsiPpmStatusOk;
     }
     UCSI_LOG_I(ppm, "source caps replaced, %u pdos, re-advertising", (unsigned)ppm->config.source_caps.count);
@@ -2468,7 +2533,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     if(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept || ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy) {
         return pe_defer_ams(ppm, PeDeferredAmsSnkReselect, 0u, false);
     }
-    if(!ppm->pe_explicit_contract || ppm->pe_received_pdo_count == 0u) {
+    if(!ppm->pe_contract.in_place || ppm->pe_received_pdo_count == 0u) {
         return UcsiPpmStatusOk;
     }
     // A Request waiting out a Wait was cut to the old list. The selection
@@ -2492,7 +2557,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
         return UcsiPpmStatusOk;
     }
     const uint32_t rdo = pe_build_rdo(pos, current_ma, true);
-    if(rdo == ppm->pe_contract_rdo) {
+    if(rdo == ppm->pe_contract.rdo) {
         UCSI_LOG_I(ppm, "sink caps replaced, the contract still fits");
         if(retry_cut) {
             pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
@@ -2512,19 +2577,45 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
-bool ucsi_ppm_pe_sink_held_current_ma(const UcsiPpm* ppm, uint16_t* current_ma) {
-    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, ppm->pe_snk_held_limit_mv);
-    *current_ma = ppm->pe_snk_held_limit_ma < allowed_ma ? ppm->pe_snk_held_limit_ma : allowed_ma;
-    return ppm->pe_snk_held_limit_valid;
+// Terms are capped by our own sink list at their voltage: a list replaced
+// since binds us whether or not the partner granted the Request after it.
+static uint16_t pe_sink_capped_ma(const UcsiPpm* ppm, uint16_t current_ma, uint16_t voltage_mv) {
+    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, voltage_mv);
+    return current_ma < allowed_ma ? current_ma : allowed_ma;
+}
+
+bool ucsi_ppm_pe_sink_limits(const UcsiPpm* ppm, uint16_t* current_ma, uint16_t* voltage_mv) {
+    if(pe_snk_in_transition(ppm)) {
+        *current_ma = ppm->pe_snk_transition_ma;
+        *voltage_mv = 0u;
+        return true;
+    }
+    if(ppm->pe_contract.in_place) {
+        *current_ma = pe_sink_capped_ma(ppm, ppm->pe_contract.current_ma, ppm->pe_contract.voltage_mv);
+        *voltage_mv = ppm->pe_contract.voltage_mv;
+        return true;
+    }
+    if(ppm->pe_snk_held_limit_valid) {
+        const uint16_t mv = ppm->pe_snk_held_limit_mv;
+        *current_ma = mv != 0u ? pe_sink_capped_ma(ppm, ppm->pe_snk_held_limit_ma, mv) : ppm->pe_snk_held_limit_ma;
+        *voltage_mv = mv;
+        return true;
+    }
+    return false;
 }
 
 void ucsi_ppm_pe_on_vbus_lost(UcsiPpm* ppm) {
     ppm->pe_snk_held_limit_valid = false;
-}
-
-uint16_t ucsi_ppm_pe_sink_contract_current_ma(const UcsiPpm* ppm) {
-    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, ppm->pe_negotiated_voltage_mv);
-    return ppm->pe_negotiated_current_ma < allowed_ma ? ppm->pe_negotiated_current_ma : allowed_ma;
+    // Our own Hard Reset is on its way: its restart ends the contract.
+    if(!ppm->pe_contract.in_place || ppm->pe_state == (int)UcsiPpmPePendingHardResetSent) {
+        return;
+    }
+    // No Hard Reset, no swap: the source dropped VBUS on its own, and the
+    // contract went with it. Whatever comes back starts from scratch
+    // (docs/policy-engine.md §7).
+    UCSI_LOG_W(ppm, "vbus lost under a contract, no reset: contract dropped");
+    (void)ucsi_ppm_prl_soft_reset(ppm);
+    pe_restart_after_reset(ppm, false);
 }
 
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm) {
@@ -2881,6 +2972,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
         break;
     case(int)UcsiPpmPeSnkWaitForPsRdy:
+        pe_snk_transition_check(ppm);
         if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
         break;
     case(int)UcsiPpmPeSrcSendCapabilities:
@@ -3008,8 +3100,11 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         if(!ppm->pe_src_supply_ready) return give_up;
         return UCSI_PPM_PE_VBUS_AT_POLL_MS < give_up ? UCSI_PPM_PE_VBUS_AT_POLL_MS : give_up;
     }
-    case(int)UcsiPpmPeSnkWaitForPsRdy:
-        return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
+    case(int)UcsiPpmPeSnkWaitForPsRdy: {
+        const uint32_t ps = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
+        const uint32_t check = pe_snk_transition_check_remaining_ms(ppm);
+        return check < ps ? check : ps;
+    }
     case(int)UcsiPpmPePendingHardResetSent:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
     case(int)UcsiPpmPeSrcSendCapabilities:

@@ -10,7 +10,7 @@ Terms:
 - **Rp, Rd, Ra**: the pull-up a source presents on CC, the pull-down a sink presents, and the termination on a cable plug's VCONN pin. The Rp current (USB default, 1.5 A or 3 A) tells a sink how much it may draw before a PD contract.
 - **BC_LVL**: the FUSB302's two-bit reading of the voltage on the measured CC pin. On a source it says whether a partner's Rd is there and at what level; on a sink it says which Rp the source presents. The same code means different things in the two roles. The chip also flags a reading taken while the line carries BMC traffic; such samples are dropped in both roles.
 - **Contract, parked AMS**: as defined in ucsi-commands.md: an explicit PD contract from PS_RDY until a detach, Hard Reset or PR_Swap ends it, and a message of ours the policy engine holds back until collision avoidance (§8) lets it go.
-- **Product hooks**: the functions in `UcsiPpmConfig` for the hardware outside the chip: `gpio_write_vbus_source` (our 5 V onto VBUS), `gpio_write_vbus_discharge` (a pull-down on VBUS, optional), `sink_current_limit` (how much we may draw), `has_alt_power` (whether we survive losing the partner's VBUS). The product fills the equivalent `UsbPdConfig` fields in `applications/services/pd/pd.c`, which `lib/usb_v2/src/usb_pd.c` maps onto these; on the device they drive the BQ2579x charger.
+- **Product hooks**: the functions in `UcsiPpmConfig` for the hardware outside the chip: `gpio_write_vbus_source` (our 5 V onto VBUS), `gpio_write_vbus_discharge` (a pull-down on VBUS, optional), `sink_limits` (how much we may draw), `has_alt_power` (whether we survive losing the partner's VBUS). The product fills the equivalent `UsbPdConfig` fields in `applications/services/pd/pd.c`, which `lib/usb_v2/src/usb_pd.c` maps onto these; on the device they drive the BQ2579x charger.
 
 ## 1. States
 
@@ -37,15 +37,20 @@ A failed attach, from AttachWait back to Unattached, raises no notification: the
 
 ## 3. The sink's current limit
 
-While Attached.SNK the stack tells the product how much it may draw, through `sink_current_limit`, every time the answer changes:
+While Attached.SNK the stack tells the product what it may draw, through `sink_limits`, every time the answer changes. One call carries the whole set: the current, the VBUS voltage it is for (from which the product sets its input voltage threshold; 0 while VBUS moves or is not known, which asks for the vSafe5V floor), the source tag, and a sequence number the product hands back through `ucsi_ppm_notify_sink_limits_applied` once the set is in force:
 
-| Situation | Limit | Source tag |
-|---|---|---|
-| a contract exists, whether or not an AMS is in flight | the negotiated operating current, or our own sink list's current at the contract voltage when that is lower: a list replaced since binds the draw even if the partner refuses the Request that follows it | PdContract |
-| the contract ended with VBUS still at its voltage (a Soft_Reset, a Hard Reset before the source has dropped VBUS, a policy engine error), until a new contract or VBUS going away | the ended contract's current, or our sink list's current at that voltage when lower: Rp still says SinkTxOk or SinkTxNG there, not a current | PdContract |
-| no contract otherwise, PD may still be negotiated | from the Rp advertisement: 500 mA for USB default, 1.5 A, 3 A | TypeC |
-| the policy engine has given up on PD | the same Rp number | TypeCOnly |
-| not attached as a sink | 0 | None |
+| Situation | Limit | Voltage | Source tag |
+|---|---|---|---|
+| from the source's Accept to its PS_RDY (PE_SNK_Transition_Sink) | before a rise in voltage iSnkStdby (500 mA), PD R3.2 §7.2.3; otherwise the lower of the limit before and the new Request's current, §7.3. Never more than before the Accept | 0 | PdContract |
+| a contract exists, whether or not an AMS is in flight | the negotiated operating current, or our own sink list's current at the contract voltage when that is lower: a list replaced since binds the draw even if the partner refuses the Request that follows it | the contract's | PdContract |
+| the contract or the transition ended with VBUS still up (a Soft_Reset, a Hard Reset before the source has dropped VBUS, a policy engine error), until a new contract or VBUS going away | the ended contract's current, capped by our sink list as above, or the transition's: Rp still says SinkTxOk or SinkTxNG there, not a current | the contract's, 0 after a transition | PdContract |
+| no contract otherwise, PD may still be negotiated | from the Rp advertisement: 500 mA for USB default, 1.5 A, 3 A | 0 | TypeC |
+| the policy engine has given up on PD | the same Rp number | 0 | TypeCOnly |
+| not attached as a sink | 0 | 0 | None |
+
+A lower current after an Accept is owed within tSnkStdby (15 ms), and the source does not wait for it. The policy engine looks at the acknowledgement then and logs a warning when the set is not in force yet; there is nothing else it can do about it.
+
+VBUS going away under a contract with no Hard Reset of ours on the way and no PR_Swap ends the contract (policy-engine.md §7): the source dropped it on its own, and the limit that comes back with VBUS is what Rp says, not the old contract's.
 
 "Given up on PD" is the policy engine's conclusion that the partner does not speak it: a sink that spent its Hard Reset budget waiting for Source_Capabilities, a source whose Source_Capabilities were never answered. It is withdrawn if the partner speaks PD after all.
 

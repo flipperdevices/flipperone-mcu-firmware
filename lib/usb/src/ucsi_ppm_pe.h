@@ -76,41 +76,20 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm);
 // contract; Ok when parked (§6).
 UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm);
 
-// True while a PR_Swap is mid-flight: TC must not take the partner's VBUS
-// going off for a detach.
-/**
- * @brief Current we may draw under the sink contract.
- *
- * The contract's current, or our own sink list's at the contract voltage when
- * that is lower: a list replaced since binds us whether or not the partner
- * has granted the Request that follows it.
- *
- * @param ppm PPM instance.
- * @return Current in mA.
- */
-uint16_t ucsi_ppm_pe_sink_contract_current_ma(const UcsiPpm* ppm);
+// What PD lets us draw as a sink (docs/type-c.md §3): from an Accept to
+// PS_RDY the transition's current; in a contract its terms; after a contract
+// or transition ended with VBUS still up, the terms it held, until a new
+// contract or VBUS going away. Each capped by our own sink list at its
+// voltage. `voltage_mv` is 0 while VBUS is not known. False when PD sets no
+// limit and Rp does.
+bool ucsi_ppm_pe_sink_limits(const UcsiPpm* ppm, uint16_t* current_ma, uint16_t* voltage_mv);
 
-/**
- * @brief Draw limit kept from a sink contract that ended with VBUS unchanged.
- *
- * After a reset or a policy engine error the source still supplies the
- * contract's voltage and Rp still says SinkTxOk or SinkTxNG, so the last
- * contract's current, capped by our sink list's at that voltage, stays the
- * limit until a new contract or VBUS going away.
- *
- * @param ppm PPM instance.
- * @param[out] current_ma The kept limit in mA.
- * @return true while a limit is kept.
- */
-bool ucsi_ppm_pe_sink_held_current_ma(const UcsiPpm* ppm, uint16_t* current_ma);
-
-/**
- * @brief The source's VBUS went away under a sink: a kept limit goes with it.
- *
- * @param ppm PPM instance.
- */
+// The source's VBUS went away under a sink, outside a PR_Swap. Held terms go
+// with it; so does a contract no Hard Reset of ours accounts for.
 void ucsi_ppm_pe_on_vbus_lost(UcsiPpm* ppm);
 
+// True while a PR_Swap is mid-flight: TC must not take the partner's VBUS
+// going off for a detach.
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm);
 
 // True in the stages of a PR_Swap where VBUS is off by agreement: from the

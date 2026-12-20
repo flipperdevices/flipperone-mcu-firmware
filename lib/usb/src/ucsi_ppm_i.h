@@ -185,6 +185,19 @@ typedef enum {
     UcsiPpmLifecycleInitialized,
 } UcsiPpmLifecycle;
 
+// An explicit contract (docs/ucsi-commands.md, Terms): from the PS_RDY that
+// made it until a detach, a reset, a PR_Swap or VBUS lost ends it. A
+// renegotiation runs ahead of it in pe_requested_pdo_index and
+// pe_current_rdo and leaves it as it was until its own PS_RDY.
+typedef struct {
+    bool in_place;
+    // As a sink the current of our RDO, as a source the PDO's.
+    uint16_t voltage_mv;
+    uint16_t current_ma;
+    uint8_t pdo_index; // 1-based
+    uint32_t rdo; // GET_CONNECTOR_STATUS reports it
+} UcsiPpmPeContract;
+
 struct UcsiPpm {
     UcsiPpmLifecycle lifecycle;
     UcsiPpmConfig config;
@@ -311,12 +324,12 @@ struct UcsiPpm {
     uint16_t tc_phy_config_attempts;
     uint32_t tc_phy_config_at_ms; // the last attempt
 
-    // Last value handed to config.sink_current_limit, so the callback only
-    // fires on real changes. `valid` separates "never reported" from
-    // "reported 0 mA".
-    uint16_t sink_current_limit_ma;
-    UcsiPpmSinkLimitSource sink_current_limit_source;
-    bool sink_current_limit_valid;
+    // The last set handed to config.sink_limits, so the callback only fires
+    // on real changes. `valid` separates "never reported" from "reported
+    // 0 mA". The product acknowledges a set by its seq, from any context.
+    UcsiPpmSinkLimits sink_limits;
+    bool sink_limits_valid;
+    uint32_t sink_limits_applied_seq;
 
     // Stamped as a frame is handed to the chip (docs/protocol.md §5).
     uint8_t prl_next_tx_msg_id;
@@ -386,20 +399,12 @@ struct UcsiPpm {
     bool pe_partner_src_known;
     // 1-based.
     uint8_t pe_requested_pdo_index;
-    // The contract in place, set at PS_RDY: as a sink with the current of our
-    // RDO, as a source with the PDO's.
-    uint16_t pe_negotiated_voltage_mv;
-    uint16_t pe_negotiated_current_ma;
+    // The contract in place (docs/policy-engine.md §3).
+    UcsiPpmPeContract pe_contract;
     // What the Request we Accepted as a source asks of the supply, the
     // contract once PS_RDY is out. Read in SrcTransitionSupply only.
     uint16_t pe_src_pending_voltage_mv;
     uint16_t pe_src_pending_current_ma;
-    // The Request behind the contract in place, as PS_RDY sealed it.
-    // pe_requested_pdo_index and pe_current_rdo run ahead of it while a
-    // renegotiation is out, and are restored from it when the Source Rejects
-    // or Waits. GET_CONNECTOR_STATUS reports pe_contract_rdo.
-    uint8_t pe_contract_pdo_index;
-    uint32_t pe_contract_rdo;
     // A Wait answered our Request: the same RDO goes out again once
     // tSinkRequest has passed (PD R3.2 §7.31.4.1), measured by
     // pe_timer_start_ms while the PE sits in SnkReady.
@@ -408,9 +413,17 @@ struct UcsiPpm {
     // The terms of a sink contract that ended with VBUS still at its voltage
     // (a reset, a policy engine error): Rp says SinkTxOk/NG there, not a
     // current. Until the next contract or VBUS going away.
+    // _mv is 0 for terms held from a transition, VBUS not known there.
     bool pe_snk_held_limit_valid;
     uint16_t pe_snk_held_limit_mv;
     uint16_t pe_snk_held_limit_ma;
+    // SnkWaitForPsRdy: what we may draw while the source moves to the new
+    // terms (docs/type-c.md §3), from the Accept at _at_ms. _check_due: the
+    // limit went down and the product owes its acknowledgement by tSnkStdby.
+    bool pe_snk_transition;
+    uint16_t pe_snk_transition_ma;
+    uint32_t pe_snk_transition_at_ms;
+    bool pe_snk_transition_check_due;
     // Source_Capabilities sent while waiting for a Request, bounded by
     // nCapsCount (PD R3.2 §7.32.6).
     uint8_t pe_caps_counter;
@@ -455,10 +468,6 @@ struct UcsiPpm {
     // DFP as a source, UFP as a sink at attach and after a Hard Reset;
     // DR_Swap flips it.
     bool pe_data_role_is_dfp;
-    // An explicit contract is in force (docs/ucsi-commands.md, Terms): from
-    // the PS_RDY that made it until a detach, a Hard Reset or a PR_Swap ends
-    // it. An AMS inside it does not.
-    bool pe_explicit_contract;
     // The AMS in flight was started by a UCSI command. The OPM was told the
     // command completed, so a refusal, or a reset that ends the AMS, is
     // reported as an Error change (docs/ucsi-commands.md §4).
