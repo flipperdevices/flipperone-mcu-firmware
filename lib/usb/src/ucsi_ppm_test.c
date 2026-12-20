@@ -6297,6 +6297,35 @@ static bool test_pe_src_supply_waits_for_the_accept_behind_a_refused_advertiseme
     return true;
 }
 
+// tSinkTx counts from the Rp write that put SinkTxNG on the pin: a write
+// that failed warned nobody (PD R3.2 §7.31.13.1).
+static bool test_pe_src_sink_tx_counts_from_the_rp_write(void) {
+    static uint32_t list[2];
+    list[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    list[1] = ucsi_ppm_pdo_fixed_source(15000, 3000, true, false, true, true);
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    mock_txns_reset();
+    g_mock_write_fail_count = 1;
+    send_set_pdos(ppm, true, list, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(!ppm->tc_source_rp_applied_valid);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
+
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent1A5);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static void simulate_collision_with_message(UcsiPpm* ppm, uint8_t msg_type, const uint32_t* objects, uint8_t obj_count);
 
 // An advertisement that collided with a Request for the old list is not
@@ -7777,6 +7806,96 @@ static bool test_prl_refused_write_gives_up_after_the_limit(void) {
     return true;
 }
 
+// SenderResponse runs from the GoodCRC to our frame. A frame the chip still
+// refuses has not started the exchange, so its AMS does not time out under it
+// (docs/protocol.md §5).
+static bool test_pe_refused_dr_swap_does_not_time_out_unwritten(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    g_mock_fifos_nack_count = 1000;
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+
+    for(unsigned i = 0; i < 12u; i++) {
+        mock_txns_reset();
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+    }
+
+    g_mock_fifos_nack_count = 0;
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) >= 0);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Hard Reset takes the frames of the exchange it ends with it: none of them
+// may reach the partner after the signalling.
+static bool test_pe_hard_reset_drops_unsent_frames(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    g_mock_fifos_nack_count = 1000;
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+
+    for(unsigned i = 0; i < 300u && ppm->pe_state != (int)UcsiPpmPePendingHardResetSent; i++) {
+        mock_txns_reset();
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
+    TEST_ASSERT(!ppm->prl_tx_refused);
+
+    g_mock_fifos_nack_count = 0;
+    mock_txns_reset();
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(mock_find_fifo_burst() < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The data role flips once our Accept is through (PD R3.2 §6.3.9). An Accept
+// the chip never sends leaves the roles as they were.
+static bool test_pe_dr_swap_accept_never_sent_keeps_the_role(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    mock_txns_reset();
+    g_mock_fifos_nack_count = 1000;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+
+    for(unsigned i = 0; i < 300u && ppm->pe_state == (int)UcsiPpmPeSnkReady; i++) {
+        mock_txns_reset();
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    }
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
+
+    g_mock_fifos_nack_count = 0;
+    mock_txns_reset();
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET);
+    TEST_ASSERT(idx >= 0);
+    const uint8_t* fifo = &g_mock_txns[idx].data[1];
+    const uint16_t hdr = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
+    TEST_ASSERT((hdr & (1u << 5)) == 0u); // Port Data Role = UFP
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A read the bus corrupted comes back as all ones (seen on the bench, another
 // master during the host's boot). Decoded, that is Rp 3 A, a collision, VBUS
 // back and a partner's Hard Reset at once, enough to take the port down. The
@@ -8445,6 +8564,30 @@ static bool test_pe_src_caps_exhausted_settles_type_c_only(void) {
     return true;
 }
 
+// A partner that Hard Resets speaks PD: the source that settled for Type-C
+// only advertises again.
+static bool test_pe_src_partner_hard_reset_ends_type_c_only(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    for(unsigned i = 0; i < 60u; ++i) {
+        mock_txns_reset();
+        g_mock_time_ms += 200;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ppm->pe_typec_only);
+
+    mock_txns_reset();
+    simulate_hard_reset_rx(ppm);
+    simulate_src_recovery(ppm);
+    TEST_ASSERT(!ppm->pe_typec_only);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) {
     // docs/policy-engine.md §3: an acknowledged advertisement starts
     // SenderResponse. With the Hard Resets spent the partner is Type-C only,
@@ -8598,6 +8741,8 @@ static bool test_pe_dr_swap_received_accepted_flips_data_role(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
 
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    simulate_tx_success(ppm); // GoodCRC to the Accept
     TEST_ASSERT(ppm->pe_data_role_is_dfp);
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT);
     TEST_ASSERT(idx >= 0);
@@ -10896,6 +11041,7 @@ static bool test_cs_partner_type_reflects_data_role_after_dr_swap(void) {
 
     // We become DFP, the partner UFP (2).
     simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    simulate_tx_success(ppm); // GoodCRC to the Accept
     TEST_ASSERT(ppm->pe_data_role_is_dfp);
 
     send_get_connector_status(ppm, resp);
@@ -13361,6 +13507,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_reset_forgets_a_deferred_give_up),
     TEST_ENTRY(test_prl_refused_write_is_retried_with_the_same_id),
     TEST_ENTRY(test_prl_refused_write_gives_up_after_the_limit),
+    TEST_ENTRY(test_pe_refused_dr_swap_does_not_time_out_unwritten),
+    TEST_ENTRY(test_pe_hard_reset_drops_unsent_frames),
+    TEST_ENTRY(test_pe_dr_swap_accept_never_sent_keeps_the_role),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),
@@ -13399,6 +13548,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_soft_reset_timeout_escalates_to_hard_reset),
     TEST_ENTRY(test_pe_src_retry_fail_retries_caps_instead_of_resetting),
     TEST_ENTRY(test_pe_src_caps_exhausted_settles_type_c_only),
+    TEST_ENTRY(test_pe_src_partner_hard_reset_ends_type_c_only),
     TEST_ENTRY(test_pe_src_acknowledged_caps_without_request_is_a_hard_reset),
     TEST_ENTRY(test_pe_src_unacknowledged_caps_keep_the_150_ms_cadence),
     TEST_ENTRY(test_pe_pr_swap_tx_failure_is_a_hard_reset),
@@ -13523,6 +13673,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_request_ignores_a_power_level_cap_not_yet_advertised),
     TEST_ENTRY(test_pe_src_supply_waits_for_the_accept_behind_a_refused_advertisement),
     TEST_ENTRY(test_pe_src_collided_advertisement_waits_for_ready),
+    TEST_ENTRY(test_pe_src_sink_tx_counts_from_the_rp_write),
     TEST_ENTRY(test_contract_waits_for_ps_rdy_to_be_delivered),
     TEST_ENTRY(test_contract_in_place_when_the_partner_speaks_past_the_ps_rdy_window),
     TEST_ENTRY(test_cmd_set_pdos_refuses_a_pdo_without_current),

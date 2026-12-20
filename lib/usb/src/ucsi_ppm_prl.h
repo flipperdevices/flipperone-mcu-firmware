@@ -38,6 +38,11 @@ bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms);
 // with PE not yet told. The frame in flight stays. True when there was one.
 bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data);
 
+// Takes back every frame not yet written to the chip, for an AMS that ended
+// without them (docs/protocol.md §5). The frame in flight stays; its verdict
+// still comes.
+void ucsi_ppm_prl_cancel_unsent(UcsiPpm* ppm);
+
 // Whether the transmit verdict PE is being handed is about a frame of this
 // Message Type, Data or Control. Valid inside a TxSuccess or TxRetryFail.
 bool ucsi_ppm_prl_tx_verdict_is_for(const UcsiPpm* ppm, uint8_t msg_type, bool data);

@@ -776,10 +776,14 @@ static UcsiPpmRpCurrent tc_desired_source_rp(const UcsiPpm* ppm) {
 }
 
 static void tc_write_source_rp(UcsiPpm* ppm, UcsiPpmRpCurrent want) {
+    const bool was_ng = ppm->tc_source_rp_applied_valid && ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent1A5;
     if(ucsi_ppm_phy_set_rp_current(ppm, want) != UcsiPpmStatusOk) {
         // An invalid cache makes the next pass retry.
         ppm->tc_source_rp_applied_valid = false;
         return;
+    }
+    if(want == UcsiPpmRpCurrent1A5 && !was_ng) {
+        ppm->tc_source_rp_ng_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     }
     ppm->tc_source_rp_applied = (uint8_t)want;
     ppm->tc_source_rp_applied_valid = true;
@@ -833,6 +837,14 @@ bool ucsi_ppm_tc_src_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     const uint16_t high = (uint16_t)(voltage_mv + UCSI_PPM_TC_VBUS_AT_MARGIN_MV);
     const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, low, &above_low) && ucsi_ppm_tc_src_vbus_look(ppm, high, &above_high);
     return read_ok && above_low && !above_high;
+}
+
+bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms) {
+    if(!ppm->tc_source_rp_applied_valid || ppm->tc_source_rp_applied != (uint8_t)UcsiPpmRpCurrent1A5) {
+        return false;
+    }
+    *at_ms = ppm->tc_source_rp_ng_at_ms;
+    return true;
 }
 
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm) {

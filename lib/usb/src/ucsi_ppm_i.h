@@ -307,6 +307,9 @@ struct UcsiPpm {
     // hold it: a reset, a failed write.
     uint8_t tc_source_rp_applied;
     bool tc_source_rp_applied_valid;
+    // When Rp last went to SinkTxNG, by a write that succeeded: tSinkTx runs
+    // from here (docs/type-c.md §8).
+    uint32_t tc_source_rp_ng_at_ms;
 
     // Sink-side VBUS loss: a detach only if VBUS does not return within
     // tSrcRecover (docs/type-c.md §4). The timestamp is valid while
@@ -498,6 +501,9 @@ struct UcsiPpm {
     // SrcTransitionSupply: PS_RDY is queued; the contract waits for it to
     // reach the partner.
     bool pe_src_ps_rdy_sent;
+    // Our Accept to the partner's DR_Swap is queued: the role flips at its
+    // GoodCRC, or once its verdict window is over (docs/policy-engine.md §4).
+    bool pe_dr_swap_accept_pending;
     // The first message of the AMS this state waits on has been acknowledged.
     // From then on a message the state does not expect is a Protocol Error;
     // before, the partner never saw ours and its message is handled as from

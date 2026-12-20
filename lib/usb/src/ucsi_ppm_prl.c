@@ -294,6 +294,18 @@ bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
     return any;
 }
 
+void ucsi_ppm_prl_cancel_unsent(UcsiPpm* ppm) {
+    if(ppm->prl_tx_queue_count > 0u || ppm->prl_tx_retry_pending || ppm->prl_tx_give_up_pending) {
+        UCSI_LOG_I(ppm, "unsent frames dropped with their ams");
+    }
+    ppm->prl_tx_queue_head = 0u;
+    ppm->prl_tx_queue_count = 0u;
+    ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_give_up_pending = false;
+    ppm->prl_tx_refused = false;
+    ppm->prl_tx_collisions = 0u;
+}
+
 // Queued, not sent: PE answers from inside the drain, and transmitting there
 // drives CC while frames are still being read out (docs/protocol.md §5).
 UcsiPpmStatus ucsi_ppm_prl_send_message(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {

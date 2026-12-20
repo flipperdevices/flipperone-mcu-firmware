@@ -78,6 +78,10 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm);
 // call from every ucsi_ppm_tick.
 void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm);
 
+// True while our Rp reads SinkTxNG on the pin, `at_ms` when the write that
+// put it there succeeded.
+bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms);
+
 // Same policy, written unconditionally: for the paths that have just
 // re-initialised the chip, where the cache ucsi_ppm_tc_update_source_rp keeps
 // would skip the write.

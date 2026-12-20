@@ -211,6 +211,19 @@ static bool pe_timer_expired(const UcsiPpm* ppm, uint32_t timeout_ms) {
     return (uint32_t)(now - ppm->pe_timer_start_ms) >= timeout_ms;
 }
 
+// SenderResponseTimer, re-armed at the GoodCRC to our frame. It does not
+// run out while the frame is still unwritten: the protocol layer's own
+// give-up (docs/protocol.md §5) ends that wait, and a frame written after the
+// AMS timed out would start an exchange nobody waits for.
+static bool pe_sender_response_expired(UcsiPpm* ppm) {
+    uint32_t written_at_ms;
+    if(!ucsi_ppm_prl_tx_written(ppm, &written_at_ms)) {
+        ppm->pe_timer_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+        return false;
+    }
+    return pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
+}
+
 static uint32_t pe_timer_remaining_ms(const UcsiPpm* ppm, uint32_t timeout_ms) {
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
     const uint32_t elapsed = (uint32_t)(now - ppm->pe_timer_start_ms);
@@ -274,6 +287,7 @@ static void pe_to_error(UcsiPpm* ppm) {
     // Recoverable errors go through pe_request_hard_reset.
     pe_snk_hold_limit(ppm);
     pe_set_state(ppm, (int)UcsiPpmPeStateError);
+    ppm->pe_dr_swap_accept_pending = false;
     // Ready never comes back, and a parked request waits for Ready.
     pe_drop_deferred_ams(ppm, "policy engine error");
     // Nor is the contract kept by anything from here on: the partner's Hard
@@ -324,6 +338,8 @@ static void pe_request_hard_reset(UcsiPpm* ppm) {
         pe_to_error(ppm);
         return;
     }
+    // Nothing of the exchange being reset may follow the signalling.
+    ucsi_ppm_prl_cancel_unsent(ppm);
     if(ucsi_ppm_phy_send_hard_reset(ppm) != UcsiPpmStatusOk) {
         pe_to_error(ppm);
         return;
@@ -1263,6 +1279,25 @@ static void pe_sync_phy_header_bits(UcsiPpm* ppm) {
     (void)ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp);
 }
 
+// The data role flips once the swap's Accept is through (PD R3.2 §6.3.9).
+static void pe_dr_swap_commit(UcsiPpm* ppm) {
+    ppm->pe_dr_swap_accept_pending = false;
+    ppm->pe_data_role_is_dfp = !ppm->pe_data_role_is_dfp;
+    pe_sync_phy_header_bits(ppm);
+    ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_PARTNER_CHANGED);
+}
+
+// Milliseconds until our DR_Swap Accept with no verdict from the chip counts
+// as delivered; UCSI_PPM_NO_TIMEOUT while it is unwritten or none is out.
+static uint32_t pe_dr_swap_accept_remaining_ms(const UcsiPpm* ppm) {
+    uint32_t written_at;
+    if(!ppm->pe_dr_swap_accept_pending || !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - written_at);
+    return since >= UCSI_PPM_PE_TX_VERDICT_MS ? 0u : UCSI_PPM_PE_TX_VERDICT_MS - since;
+}
+
 static bool pe_in_ready(const UcsiPpm* ppm) {
     return ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSrcReady;
 }
@@ -1547,10 +1582,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             pe_request_hard_reset(ppm);
             return;
         }
-        // The data role flips after the Accept (PD R3.2 §6.3.9).
-        ppm->pe_data_role_is_dfp = !ppm->pe_data_role_is_dfp;
-        pe_sync_phy_header_bits(ppm);
-        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_PARTNER_CHANGED);
+        // Not yet: an Accept the chip never sends leaves the roles as they
+        // were, and the Soft_Reset that follows keeps them.
+        ppm->pe_dr_swap_accept_pending = true;
         return;
     }
     if(type == PD_MSG_TYPE_VCONN_SWAP) {
@@ -1654,9 +1688,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         break;
     case(int)UcsiPpmPeWaitForDrSwapResponse:
         if(type == PD_MSG_TYPE_ACCEPT) {
-            ppm->pe_data_role_is_dfp = !ppm->pe_data_role_is_dfp;
-            pe_sync_phy_header_bits(ppm);
-            ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_PARTNER_CHANGED);
+            pe_dr_swap_commit(ppm);
         }
         if(type == PD_MSG_TYPE_ACCEPT || type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
             pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
@@ -1736,6 +1768,7 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     pe_set_state(ppm, (int)UcsiPpmPeStateIdle);
     ppm->pe_snk_held_limit_valid = false;
     ppm->pe_snk_transition = false;
+    ppm->pe_dr_swap_accept_pending = false;
     ppm->pe_timer_start_ms = 0u;
     memset(ppm->pe_received_pdos, 0, sizeof(ppm->pe_received_pdos));
     ppm->pe_received_pdo_count = 0u;
@@ -2104,6 +2137,7 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // What the OPM hears: docs/ucsi-commands.md §4.
     pe_drop_deferred_ams(ppm, hard_reset ? "hard reset" : "soft reset");
     ppm->pe_chunk_pending = false;
+    ppm->pe_dr_swap_accept_pending = false;
     // After a Hard Reset too: VBUS is the contract's until it is seen to go.
     pe_snk_hold_limit(ppm);
     uint16_t change = hard_reset ? UCSI_PPM_CSC_PD_RESET_COMPLETE : 0u;
@@ -2120,6 +2154,9 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // keeps the roles (docs/policy-engine.md §7).
     if(hard_reset) {
         ucsi_ppm_pe_data_role_to_default(ppm);
+        // A partner that Hard Resets speaks PD; one we gave up on gets the
+        // advertisements again (docs/policy-engine.md §7).
+        ppm->pe_typec_only = false;
         // Asked again after the new contract (docs/policy-engine.md §5).
         ppm->pe_partner_snk_known = false;
         ppm->pe_partner_snk_pdo_count = 0u;
@@ -2159,6 +2196,24 @@ bool ucsi_ppm_pe_src_ams_in_progress(const UcsiPpm* ppm) {
            ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps;
 }
 
+// tSinkTx left before a source's own AMS may start. It counts from Ready and
+// from the Rp write that put SinkTxNG on the pin, whichever came later: a
+// failed write warned nobody. Until one lands the tick retries it.
+#define PE_SRC_RP_RETRY_MS 5u
+static uint32_t pe_src_sink_tx_remaining_ms(const UcsiPpm* ppm) {
+    uint32_t ng_at;
+    if(!ucsi_ppm_tc_source_sink_tx_ng_since(ppm, &ng_at)) {
+        return PE_SRC_RP_RETRY_MS;
+    }
+    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+    uint32_t waited = (uint32_t)(now - ng_at);
+    const uint32_t since_ready = (uint32_t)(now - ppm->pe_deferred_ams_at_ms);
+    if(since_ready < waited) {
+        waited = since_ready;
+    }
+    return waited >= UCSI_PPM_PE_SINK_TX_MS ? 0u : UCSI_PPM_PE_SINK_TX_MS - waited;
+}
+
 // Whether the first message of an AMS of ours may go now. A sink waits for
 // the source's Rp to read SinkTxOk (PD R3.2 §7.2); a source holds its own Rp
 // at SinkTxNG for tSinkTx first (§7.31.13.1), and only parking drops it, so
@@ -2171,9 +2226,7 @@ static bool pe_ams_start_allowed(const UcsiPpm* ppm) {
     if(ppm->prl_our_spec_rev < UCSI_PPM_SPEC_REV_3_0) return true;
 
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return false;
-    const uint32_t waited =
-        (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
-    return waited >= UCSI_PPM_PE_SINK_TX_MS;
+    return pe_src_sink_tx_remaining_ms(ppm) == 0u;
 }
 
 // Parks the first message of an AMS of ours before any state change or timer
@@ -2649,6 +2702,9 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         break;
     case UcsiPpmPhyEventTxSuccess:
         pe_src_caps_acknowledged(ppm);
+        if(ppm->pe_dr_swap_accept_pending && pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_ACCEPT, false)) {
+            pe_dr_swap_commit(ppm);
+        }
         // SenderResponseTimer runs from the GoodCRC of our frame (PD R3.2
         // §7.31.2). Armed at the queueing too, so a frame with no verdict
         // still times out. Timers on the partner's own clock stay.
@@ -2706,6 +2762,9 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         }
         break;
     case UcsiPpmPhyEventTxRetryFail:
+        if(pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_ACCEPT, false)) {
+            ppm->pe_dr_swap_accept_pending = false;
+        }
         // Retries exhausted (docs/policy-engine.md §7, PD R3.2 §9.2.5).
         switch(ppm->pe_state) {
         case(int)UcsiPpmPeSnkReady:
@@ -2791,6 +2850,9 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
+    if(pe_dr_swap_accept_remaining_ms(ppm) == 0u) {
+        pe_dr_swap_commit(ppm);
+    }
     // Before the switch: replaying a parked AMS moves us out of Ready.
     pe_run_deferred_ams(ppm);
 
@@ -2819,7 +2881,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SINK_WAIT_CAP_MS)) pe_request_hard_reset(ppm);
         break;
     case(int)UcsiPpmPeSnkWaitForAccept:
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        if(pe_sender_response_expired(ppm)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPePendingHardResetSent:
         if(pe_timer_expired(ppm, UCSI_PPM_PE_HARD_RESET_COMPLETE_MS)) {
@@ -2846,18 +2910,24 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         }
         break;
     case(int)UcsiPpmPeWaitForSoftResetAccept:
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        if(pe_sender_response_expired(ppm)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPeWaitForDrSwapResponse:
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        if(pe_sender_response_expired(ppm)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPePrSwapSnkSendSwap:
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        if(pe_sender_response_expired(ppm)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
         // No answer: back to Ready, the list stays empty, no reset.
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) {
+        if(pe_sender_response_expired(ppm)) {
             UCSI_LOG_I(ppm, "partner's caps not answered");
             pe_partner_query_done(ppm);
         }
@@ -2913,11 +2983,13 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         break;
     }
     case(int)UcsiPpmPePrSwapSrcSendSwap:
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) pe_request_hard_reset(ppm);
+        if(pe_sender_response_expired(ppm)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPeSrcReadvertise:
         // PE_SRC_Hard_Reset (PD R3.2 §9.2.3.3).
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS)) {
+        if(pe_sender_response_expired(ppm)) {
             pe_request_hard_reset(ppm);
         }
         break;
@@ -3127,6 +3199,10 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
 
 uint32_t ucsi_ppm_pe_next_timeout_ms(const UcsiPpm* ppm) {
     uint32_t next = pe_state_timeout_ms(ppm);
+    const uint32_t dr_swap = pe_dr_swap_accept_remaining_ms(ppm);
+    if(dr_swap < next) {
+        next = dr_swap;
+    }
 
     if(ppm->pe_chunk_pending) {
         const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_chunk_at_ms);
@@ -3140,11 +3216,14 @@ uint32_t ucsi_ppm_pe_next_timeout_ms(const UcsiPpm* ppm) {
         // As a source nothing else wakes us when tSinkTx runs out. As a sink
         // the BC_LVL interrupt releases it, but the give-up must be scheduled
         // too, or a source silent at SinkTxNG leaves the request forever.
-        const uint32_t window =
-            ppm->tc_role_is_src ? UCSI_PPM_PE_SINK_TX_MS : UCSI_PPM_PE_SINK_TX_WAIT_MS;
-        const uint32_t waited =
-            (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
-        const uint32_t remaining = waited >= window ? 0u : window - waited;
+        uint32_t remaining;
+        if(ppm->tc_role_is_src && ppm->prl_our_spec_rev >= UCSI_PPM_SPEC_REV_3_0) {
+            remaining = pe_src_sink_tx_remaining_ms(ppm);
+        } else {
+            const uint32_t window = ppm->tc_role_is_src ? UCSI_PPM_PE_SINK_TX_MS : UCSI_PPM_PE_SINK_TX_WAIT_MS;
+            const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
+            remaining = waited >= window ? 0u : window - waited;
+        }
         if(remaining < next) next = remaining;
     }
 
