@@ -67,10 +67,9 @@
 
 #define UCSI_PPM_PE_SOURCE_ON_POLL_MS 10u
 
-// tSafe0V and vSafe0V (PD R3.2 Table 4.8). In a PR_Swap the drain plus the
-// settle must stay inside the partner's tPSSourceOff.
+// tSafe0V (PD R3.2 Table 4.8). In a PR_Swap the drain plus the settle must
+// stay inside the partner's tPSSourceOff.
 #define UCSI_PPM_PE_SAFE0V_MS          650u
-#define UCSI_PPM_PE_VSAFE0V_MV         800u
 #define UCSI_PPM_PE_SOURCE_OFF_POLL_MS 10u
 // How long the partner's VBUS may stay above vSafe0V after its PS_RDY said it
 // was off. Inside tNewSRC (275 ms), which also has to hold our supply's start.
@@ -960,8 +959,8 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         pe_src_after_reject(ppm);
         return;
     }
-    // A list replaced under a contract may hold a voltage too close to the
-    // one on the bus for PS_RDY to be honest about.
+    // A list replaced under a contract may hold a voltage the comparator
+    // cannot tell from the one on the bus: PS_RDY could not be honest.
     if(!ucsi_ppm_pwr_can_confirm(ppm, voltage_mv)) {
         UCSI_LOG_W(ppm, "request for %u mV, the bus is at %u mV: reject", (unsigned)voltage_mv, (unsigned)ucsi_ppm_pwr_source_mv(ppm));
         if(!pe_send_control(ppm, PD_MSG_TYPE_REJECT)) {
@@ -1505,8 +1504,8 @@ static void pe_pr_swap_src_assert_rd(UcsiPpm* ppm) {
 // The partner's word that its VBUS is off is checked on the wire before our
 // supply goes on against it, as at a source attach (Type-C R2.5 §4.5.2.2.8.2).
 static bool pe_pr_swap_snk_vbus_is_off(UcsiPpm* ppm) {
-    bool above = true;
-    return ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PE_VSAFE0V_MV, &above) && !above;
+    bool safe = false;
+    return ucsi_ppm_pwr_vbus_safe0v(ppm, &safe) && safe;
 }
 
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On.
@@ -3093,8 +3092,8 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         if(!pe_pr_swap_src_supply_off(ppm)) {
             break;
         }
-        bool above = true;
-        const bool drained = ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PE_VSAFE0V_MV, &above) && !above;
+        bool drained = false;
+        (void)ucsi_ppm_pwr_vbus_safe0v(ppm, &drained);
         if(drained) {
             pe_pr_swap_src_discharge_done(ppm);
             pe_pr_swap_src_assert_rd(ppm);
@@ -3188,8 +3187,8 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
                 pe_src_recover_vbus_off(ppm);
             }
         } else if(!ppm->pe_src_recover_drained) {
-            bool above = true;
-            const bool drained = ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PE_VSAFE0V_MV, &above) && !above;
+            bool drained = false;
+            (void)ucsi_ppm_pwr_vbus_safe0v(ppm, &drained);
             if(drained) {
                 pe_src_recover_drained(ppm);
             } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {

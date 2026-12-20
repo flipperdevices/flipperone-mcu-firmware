@@ -1,5 +1,6 @@
 #include "ucsi_ppm_config.h"
 #include "ucsi_ppm_i.h"
+#include "ucsi_ppm_pwr.h"
 
 // Fixed Supply PDO (PD R3.2 Tables 6.8 to 6.10). A value too large for its
 // field is truncated without a warning; init does not check it.
@@ -76,8 +77,7 @@ bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list) {
         for(uint8_t j = (uint8_t)(i + 1u); j < list->count; ++j) {
             const uint16_t a = ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[i]);
             const uint16_t b = ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[j]);
-            const uint16_t apart = a > b ? (uint16_t)(a - b) : (uint16_t)(b - a);
-            if(apart < UCSI_PPM_SOURCE_SPACING_MV) {
+            if(!ucsi_ppm_pwr_voltages_distinguishable(a, b) || !ucsi_ppm_pwr_voltages_distinguishable(b, a)) {
                 return false;
             }
         }

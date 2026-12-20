@@ -619,6 +619,18 @@ static uint8_t rp_current_to_mdac(UcsiPpmRpCurrent c) {
     }
 }
 
+uint16_t ucsi_ppm_phy_vbus_threshold_mv(uint16_t voltage_mv, bool round_up) {
+    const uint32_t steps_max = MDAC_FIELD_MASK + 1u;
+    uint32_t steps = round_up ? (voltage_mv + MDAC_VBUS_STEP_MV - 1u) / MDAC_VBUS_STEP_MV : voltage_mv / MDAC_VBUS_STEP_MV;
+    if(steps < 1u) {
+        steps = 1u;
+    }
+    if(steps > steps_max) {
+        steps = steps_max;
+    }
+    return (uint16_t)(steps * MDAC_VBUS_STEP_MV);
+}
+
 UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
     if(!above) return UcsiPpmStatusInvalidArg;
     const uint8_t mdac = vbus_mv_to_mdac(voltage_mv);

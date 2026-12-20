@@ -1,5 +1,6 @@
 #include "ucsi_ppm_pwr.h"
 
+#include "ucsi_ppm_phy.h"
 #include "ucsi_ppm_tc.h"
 
 #define TAG "UcsiPwr"
@@ -9,10 +10,11 @@
 // Below vSafe5V's minimum with a comparator step to spare: a supply told on
 // that does not reach it has not started.
 #define UCSI_PPM_PWR_VBUS_UP_MV   4000u
-// The comparator steps 420 mV on VBUS (FUSB302 vMDACstepVBUS), coarser than
-// the spec's ±5 %; a volt either side still separates voltages
-// UCSI_PPM_SOURCE_SPACING_MV apart.
-#define UCSI_PPM_PWR_VBUS_AT_MARGIN_MV 1000u
+// A Fixed supply's tolerance (PD R3.2 Table 7.20, vSrcNew): ±5 %.
+#define UCSI_PPM_PWR_TOLERANCE_PCT    5u
+// Added to the tolerance on both sides of a voltage's window, so that
+// rounding the comparator's thresholds inward never cuts into it.
+#define UCSI_PPM_PWR_WINDOW_MARGIN_MV 420u
 // tSrcTurnOn (PD R3.2 Table 7.24): the longest a source takes to bring VBUS
 // up.
 #define UCSI_PPM_PWR_VBUS_ON_MS   275u
@@ -24,15 +26,53 @@ static uint32_t pwr_now_ms(const UcsiPpm* ppm) {
     return ppm->config.time_ms(ppm->config.hal_ctx);
 }
 
+// The comparator's thresholds are steps of its DAC. One VBUS must be above is
+// rounded up and one it must be below rounded down: a step never widens what
+// passes. False when the bus could not be read.
+static bool pwr_vbus_above(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
+    return ucsi_ppm_tc_src_vbus_look(ppm, ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, true), above);
+}
+
+static bool pwr_vbus_below(UcsiPpm* ppm, uint16_t voltage_mv, bool* below) {
+    bool above = true;
+    if(!ucsi_ppm_tc_src_vbus_look(ppm, ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, false), &above)) {
+        return false;
+    }
+    *below = !above;
+    return true;
+}
+
+// Where VBUS may be for a supply at `voltage_mv`: its tolerance.
+static void pwr_tolerance(uint16_t voltage_mv, uint32_t* lo_mv, uint32_t* hi_mv) {
+    const uint32_t off = (uint32_t)voltage_mv * UCSI_PPM_PWR_TOLERANCE_PCT / 100u;
+    *lo_mv = voltage_mv - off;
+    *hi_mv = voltage_mv + off;
+}
+
+// What the comparator accepts as VBUS at `voltage_mv`: the tolerance with the
+// margin, its edges rounded inward to thresholds it can be set to.
+static void pwr_window(uint16_t voltage_mv, uint16_t* lo_mv, uint16_t* hi_mv) {
+    uint32_t lo, hi;
+    pwr_tolerance(voltage_mv, &lo, &hi);
+    lo = lo > UCSI_PPM_PWR_WINDOW_MARGIN_MV ? lo - UCSI_PPM_PWR_WINDOW_MARGIN_MV : 0u;
+    hi += UCSI_PPM_PWR_WINDOW_MARGIN_MV;
+    *lo_mv = ucsi_ppm_phy_vbus_threshold_mv((uint16_t)lo, true);
+    *hi_mv = ucsi_ppm_phy_vbus_threshold_mv((uint16_t)(hi > UINT16_MAX ? UINT16_MAX : hi), false);
+}
+
+bool ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
+    return pwr_vbus_below(ppm, UCSI_PPM_PWR_VSAFE0V_MV, safe);
+}
+
 UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm) {
     // Looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
-    bool above = true;
-    if(!ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PWR_VSAFE0V_MV, &above)) {
+    bool safe = false;
+    if(!ucsi_ppm_pwr_vbus_safe0v(ppm, &safe)) {
         UCSI_LOG_W(ppm, "supply on: vbus not readable");
         return UcsiPpmPwrFailed;
     }
-    if(above) {
+    if(!safe) {
         return UcsiPpmPwrVbusPresent;
     }
     if(!ucsi_ppm_pwr_discharge(ppm, false)) {
@@ -107,18 +147,26 @@ bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) {
         return false;
     }
-    bool above_low = false;
-    bool above_high = true;
-    const uint16_t low = voltage_mv > UCSI_PPM_PWR_VBUS_AT_MARGIN_MV ? (uint16_t)(voltage_mv - UCSI_PPM_PWR_VBUS_AT_MARGIN_MV) : 0u;
-    const uint16_t high = (uint16_t)(voltage_mv + UCSI_PPM_PWR_VBUS_AT_MARGIN_MV);
-    const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, low, &above_low) && ucsi_ppm_tc_src_vbus_look(ppm, high, &above_high);
-    return read_ok && above_low && !above_high;
+    uint16_t lo, hi;
+    pwr_window(voltage_mv, &lo, &hi);
+    bool above_lo = false;
+    bool below_hi = false;
+    // The window's edges are thresholds already.
+    const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, lo, &above_lo) && pwr_vbus_below(ppm, hi, &below_hi);
+    return read_ok && above_lo && below_hi;
+}
+
+bool ucsi_ppm_pwr_voltages_distinguishable(uint16_t from_mv, uint16_t to_mv) {
+    uint32_t from_lo, from_hi;
+    uint16_t lo, hi;
+    pwr_tolerance(from_mv, &from_lo, &from_hi);
+    pwr_window(to_mv, &lo, &hi);
+    return from_hi < lo || from_lo > hi;
 }
 
 bool ucsi_ppm_pwr_can_confirm(const UcsiPpm* ppm, uint16_t voltage_mv) {
     const uint16_t now_mv = ppm->pwr_source_mv;
-    const uint16_t apart = now_mv > voltage_mv ? (uint16_t)(now_mv - voltage_mv) : (uint16_t)(voltage_mv - now_mv);
-    return apart == 0u || apart >= UCSI_PPM_SOURCE_SPACING_MV;
+    return now_mv == voltage_mv || ucsi_ppm_pwr_voltages_distinguishable(now_mv, voltage_mv);
 }
 
 bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm) {
@@ -154,7 +202,7 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
         return;
     }
     bool above = false;
-    if(ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_PWR_VBUS_UP_MV, &above) && above) {
+    if(pwr_vbus_above(ppm, UCSI_PPM_PWR_VBUS_UP_MV, &above) && above) {
         ppm->pwr_vbus_up = true;
         return;
     }

@@ -579,13 +579,8 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm);
 // no-op when it is on.
 void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm);
 
-// How far apart two source voltages must be for the comparator check before
-// PS_RDY (ucsi_ppm_pwr_vbus_at, a volt either side, thresholds rounded up a
-// 420 mV step) to tell the old from the new.
-#define UCSI_PPM_SOURCE_SPACING_MV 1500u
-
-// Whether every two Fixed voltages of a source list are UCSI_PPM_SOURCE_SPACING_MV
-// apart.
+// Whether the comparator check before PS_RDY tells every two Fixed voltages
+// of a source list apart, both ways (ucsi_ppm_pwr_voltages_distinguishable).
 bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 
 #ifdef __cplusplus

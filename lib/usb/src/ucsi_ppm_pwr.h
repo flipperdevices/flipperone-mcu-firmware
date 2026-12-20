@@ -42,14 +42,23 @@ void ucsi_ppm_pwr_teardown(UcsiPpm* ppm);
 // An off the product refused is still owed.
 bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm);
 
-// Whether VBUS, read through the chip's comparator, is within a volt of
-// `voltage_mv` (docs/protocol.md §2). False unless Attached.SRC, and on a read
-// failure.
+// Whether VBUS, read through the chip's comparator, is inside the window for
+// `voltage_mv`: its ±5 % and a DAC step more, the edges rounded inward
+// (docs/type-c.md §9). False unless Attached.SRC, and on a read failure.
 bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
 
+// Whether VBUS is below vSafe0V, its threshold rounded down. False when the
+// bus could not be read.
+bool ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe);
+
+// Whether a supply anywhere in `from_mv`'s ±5 % lies outside the window
+// ucsi_ppm_pwr_vbus_at accepts for `to_mv`: PS_RDY for `to_mv` cannot be
+// sent while VBUS is still at `from_mv`.
+bool ucsi_ppm_pwr_voltages_distinguishable(uint16_t from_mv, uint16_t to_mv);
+
 // Whether a move of our supply to `voltage_mv` could be confirmed on the
-// comparator: the same voltage, or one far enough from where the supply is
-// now that ucsi_ppm_pwr_vbus_at tells them apart.
+// comparator: the same voltage, or one distinguishable from where the supply
+// is now.
 bool ucsi_ppm_pwr_can_confirm(const UcsiPpm* ppm, uint16_t voltage_mv);
 
 // The voltage our supply was last set to, 0 while off.

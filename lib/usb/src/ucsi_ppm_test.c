@@ -3,6 +3,7 @@
 #include "ucsi_ppm.h"
 #include "ucsi_ppm_i.h"
 #include "ucsi_ppm_phy.h"
+#include "ucsi_ppm_pwr.h"
 
 #include "drivers/fusb302/fusb302_reg.h"
 
@@ -11041,6 +11042,117 @@ static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
     return true;
 }
 
+// The comparator's steps never widen the window: every voltage a supply at
+// the target may give passes, and nothing more than a step outside it.
+static bool test_pwr_vbus_window_follows_the_tolerance(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    for(uint32_t target = 5000u; target <= 20000u; target += 100u) {
+        const uint32_t lo = target * 95u / 100u;
+        const uint32_t hi = target * 105u / 100u;
+        for(uint32_t v = 0u; v <= target * 2u; v += 20u) {
+            mock_txns_reset();
+            g_mock_vbus_mv = v;
+            const bool at = ucsi_ppm_pwr_vbus_at(ppm, (uint16_t)target);
+            if(v >= lo && v <= hi) {
+                TEST_ASSERT(at);
+            }
+            if(at) {
+                TEST_ASSERT(v + 420u > lo && v <= hi + 420u);
+            }
+        }
+    }
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Two voltages called distinguishable are: no VBUS a supply at the one may
+// give passes for the other, either way.
+static bool test_pwr_distinguishable_voltages_are_told_apart(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    TEST_ASSERT(!ucsi_ppm_pwr_voltages_distinguishable(9000u, 8500u));
+    TEST_ASSERT(ucsi_ppm_pwr_voltages_distinguishable(9000u, 7500u));
+    TEST_ASSERT(ucsi_ppm_pwr_voltages_distinguishable(5000u, 9000u));
+    for(uint32_t from = 5000u; from <= 9000u; from += 250u) {
+        for(uint32_t to = 5000u; to <= 9000u; to += 250u) {
+            if(from == to || !ucsi_ppm_pwr_voltages_distinguishable((uint16_t)from, (uint16_t)to)) {
+                continue;
+            }
+            for(uint32_t v = from * 95u / 100u; v <= from * 105u / 100u; v += 20u) {
+                mock_txns_reset();
+                g_mock_vbus_mv = v;
+                TEST_ASSERT(!ucsi_ppm_pwr_vbus_at(ppm, (uint16_t)to));
+            }
+        }
+    }
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// 9 V down to 7.5 V with the rail stuck at 8.7 V: inside 7.5 V's old window
+// of a volt rounded up a step, outside the new one. No PS_RDY until VBUS is
+// there.
+static bool test_pwr_src_ps_rdy_waits_for_the_bus_to_leave_the_old_voltage(void) {
+    UcsiPpm* ppm = mock_src_ready_at_9v();
+    const uint32_t list[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(7500, 2200, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, list, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    g_mock_time_ms += 25; // tSinkTx
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // the advertisement
+    g_mock_psu_rail_lags = true;
+    g_mock_vbus_mv = 8700u;
+    const uint32_t rdo = make_request_rdo(2u, 2200u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 7500u);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    mock_txns_reset();
+    for(unsigned i = 0; i < 5u; i++) {
+        g_mock_time_ms += 10;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(!ppm->pe_src_ps_rdy_sent);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+
+    g_mock_vbus_mv = 7500u;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 7500u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// vSafe0V is 800 mV, and the comparator step under it 420 mV: our supply
+// waits for VBUS below that, not below the 840 mV step above.
+static bool test_pwr_supply_waits_for_vbus_under_vsafe0v(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 820u;
+    g_mock_vbus_source_calls = 0;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_time_ms += 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    g_mock_vbus_mv = 400u;
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // Our list replaced under a 9 V contract by one with 8.5 V: the comparator
 // cannot tell 8.5 V from the 9 V still on the bus, so that Request is
 // refused and the 9 V contract stands.
@@ -14883,6 +14995,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_src_rejected_at_9v_without_contract_is_a_hard_reset),
     TEST_ENTRY(test_pwr_src_unanswered_at_9v_is_a_hard_reset),
     TEST_ENTRY(test_pwr_src_request_too_close_to_the_bus_is_rejected),
+    TEST_ENTRY(test_pwr_vbus_window_follows_the_tolerance),
+    TEST_ENTRY(test_pwr_distinguishable_voltages_are_told_apart),
+    TEST_ENTRY(test_pwr_src_ps_rdy_waits_for_the_bus_to_leave_the_old_voltage),
+    TEST_ENTRY(test_pwr_supply_waits_for_vbus_under_vsafe0v),
     TEST_ENTRY(test_pwr_discharge_off_refused_is_asked_again),
     TEST_ENTRY(test_pwr_discharge_stuck_on_keeps_the_supply_off),
     TEST_ENTRY(test_pwr_src_commit_needs_the_comparator_to_see_rd),

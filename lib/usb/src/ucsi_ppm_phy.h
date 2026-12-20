@@ -217,8 +217,13 @@ UcsiPpmStatus ucsi_ppm_phy_stage_goodcrc(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* ac
 // CONTROL0.TX_START: sends what the TX FIFO holds.
 UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm);
 
+// The VBUS threshold the comparator can be set to nearest `voltage_mv`, up or
+// down: its DAC steps 420 mV (FUSB302 vMDACstepVBUS), from 420 mV to
+// 26.88 V.
+uint16_t ucsi_ppm_phy_vbus_threshold_mv(uint16_t voltage_mv, bool round_up);
+
 // One-shot: MEASURE on VBUS with the lowest MDAC threshold >= `voltage_mv`
-// (step MDAC_VBUS_STEP_MV, so "above" is conservative), then STATUS0.COMP
+// (exact for one ucsi_ppm_phy_vbus_threshold_mv returns), then STATUS0.COMP
 // into `*above`. Leaves MEASURE on VBUS: the caller puts the CC detach
 // threshold back (ucsi_ppm_tc_src_vbus_look).
 UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);

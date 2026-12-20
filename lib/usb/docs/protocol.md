@@ -45,7 +45,7 @@ nRetryCount is 2 (three attempts) for an R3.0 partner and 3 once the partner is 
 
 **PD enable**, at attach: the PD block is reset and both FIFOs flushed, so frames the partner sent before we could acknowledge them are not the first thing read; auto-GoodCRC and auto-retry go on; the toggle is stopped last. The chip does not receive PD while the toggle runs, and a flush during a reception leaves the frame in the FIFO without its start token, read back as garbage though the chip acknowledged it; a partner that advertises the moment VBUS is up puts its first frame exactly there. The revision field of the auto-GoodCRC header is pinned to R2.0: the chip's encoding stops there, the reserved codes make it stop acknowledging whole message types, and a GoodCRC's revision takes no part in revision negotiation (§7). The role bits of that header are written at attach and after every role change (type-c.md §2, policy-engine.md §5).
 
-**Measurements**: VBUS presence is the chip's VBUS-OK level, as an event or polled. VBUS voltage is the comparator against a threshold, the input divided by ten so the step is 420 mV, rounded up so "above X" is conservative; the policy engine polls it for vSafe0V during a PR_Swap and, as a source, for the new voltage before PS_RDY, giving the comparator back to the CC detach threshold after each look. The Rp a source presents is the two-bit CC level, meaningful only while the line is idle: the CC level event carries the chip's activity flag for that, a polled reading does not and is taken only where the line is known idle (type-c.md §2, §4).
+**Measurements**: VBUS presence is the chip's VBUS-OK level, as an event or polled. VBUS voltage is the comparator against a threshold, the input divided by ten so the step is 420 mV. A threshold is rounded so that the answer never claims more than was asked: "above X" at the step at or over X, "below X" at the step at or under it, so vSafe0V (0.8 V) is read as below 0.42 V. PS_RDY's window for a voltage is its 5% tolerance widened by one step each way, both edges rounded inward. The policy engine polls the comparator for vSafe0V during a PR_Swap and, as a source, for the new voltage before PS_RDY, giving the comparator back to the CC detach threshold after each look. The Rp a source presents is the two-bit CC level, meaningful only while the line is idle: the CC level event carries the chip's activity flag for that, a polled reading does not and is taken only where the line is known idle (type-c.md §2, §4).
 
 ## 3. The pump
 
@@ -119,7 +119,7 @@ The partner was already driving CC when the chip went to transmit, so it did not
 | refused write give-up | 250 ms | longer than the chip's post-swap refusal |
 | pumps per tick | 8 | then a warning; INT_N brings the next tick |
 | toggle gap | 40 ms | the chip's power-saving pause between cycles |
-| VBUS comparator step | 420 mV | rounded up |
+| VBUS comparator step | 420 mV | rounded inward: up for "above", down for "below" |
 
 ## 9. Deliberately not implemented
 
