@@ -151,9 +151,38 @@ static unsigned g_mock_write_fail_count = 0;
 static uint8_t g_mock_read_fail_reg = 0xFFu;
 static unsigned g_mock_read_fail_count = 0;
 
+// The fault sweep (test_fault_sweep): every transaction counts and one of
+// them fails; the interrupt registers clear on read and hold INT_N low, as
+// on the chip, so an event whose read failed is still there for the next.
+static bool g_sweep_on = false;
+static unsigned g_sweep_txns = 0;
+// 1-based; 0 fails none.
+static unsigned g_sweep_fail_at = 0;
+static unsigned g_sweep_fifo_writes = 0;
+
+static bool sweep_txn_fails(void) {
+    if(!g_sweep_on) {
+        return false;
+    }
+    g_sweep_txns++;
+    return g_sweep_txns == g_sweep_fail_at;
+}
+
+static bool sweep_int_latched(void) {
+    return g_sweep_on && (g_mock_regs[Fusb302RegInterrupt] | g_mock_regs[Fusb302RegInterruptA] | g_mock_regs[Fusb302RegInterruptB]) != 0u;
+}
+
+// The log holds the last write only: what a read takes its address from.
+static void sweep_txns_wrap(void) {
+    if(g_sweep_on && g_mock_txn_count >= MOCK_I2C_MAX_TXNS) {
+        g_mock_txns[0] = g_mock_txns[g_mock_txn_count - 1u];
+        g_mock_txn_count = 1u;
+    }
+}
+
 static bool mock_gpio_read_int_n(void* ctx) {
     (void)ctx;
-    return !g_mock_int_n_low;
+    return !g_mock_int_n_low && !sweep_int_latched();
 }
 
 // Once a PPM exists, use this and not mock_i2c_reset(): that one rewinds
@@ -192,7 +221,11 @@ static void mock_i2c_reset(void) {
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
     (void)ctx;
+    sweep_txns_wrap();
     if(g_mock_txn_count >= MOCK_I2C_MAX_TXNS) return UcsiPpmStatusInternal;
+    if(sweep_txn_fails()) {
+        return UcsiPpmStatusHalError;
+    }
     // A one-byte write is the register address of a read: it never fails here.
     if(len >= 2u && g_mock_write_fail_count > 0u) {
         g_mock_write_fail_count--;
@@ -201,6 +234,9 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     if(len >= 2u && data[0] == Fusb302RegFifos && g_mock_fifos_nack_count > 0u) {
         g_mock_fifos_nack_count--;
         return UcsiPpmStatusHalError;
+    }
+    if(len >= 2u && data[0] == Fusb302RegFifos) {
+        g_sweep_fifo_writes++;
     }
     MockI2cTxn* t = &g_mock_txns[g_mock_txn_count++];
     t->is_write = true;
@@ -227,6 +263,9 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
     const uint8_t reg = last->data[0];
     if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
         g_mock_read_fail_count--;
+        return UcsiPpmStatusHalError;
+    }
+    if(sweep_txn_fails()) {
         return UcsiPpmStatusHalError;
     }
     if(reg == Fusb302RegFifos) {
@@ -256,6 +295,9 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
                 }
             }
             data[i] = value;
+            if(g_sweep_on && (cur_reg == Fusb302RegInterrupt || cur_reg == Fusb302RegInterruptA || cur_reg == Fusb302RegInterruptB)) {
+                g_mock_regs[cur_reg] = 0u;
+            }
         }
     }
     if(g_mock_txn_count < MOCK_I2C_MAX_TXNS) {
@@ -12872,6 +12914,388 @@ typedef struct {
     bool (*fn)(void);
 } TestEntry;
 
+// Fault sweep: each scenario runs once per I2C transaction in it, that one
+// failing, and once per step, a detach, Soft_Reset or Hard Reset from the
+// partner cutting it there. Whatever the run left, the port has to keep
+// power safe, never spin on a due timer, and take the next partner.
+
+typedef enum {
+    SweepCutNone,
+    SweepCutDetach,
+    SweepCutSoftReset,
+    SweepCutHardReset,
+} SweepCut;
+
+static SweepCut g_sweep_cut = SweepCutNone;
+static unsigned g_sweep_cut_at = 0;
+static unsigned g_sweep_steps = 0;
+static UcsiPpm* g_sweep_ppm = NULL;
+
+static void sweep_unplug(UcsiPpm* ppm) {
+    g_mock_vbus_mv = 0u;
+    simulate_bc_lvl_changed(ppm, 0u);
+    simulate_vbus_changed(ppm, false);
+    simulate_comp_changed(ppm, true);
+}
+
+// True once the cut went in: the scenario stops there.
+static bool sweep_step(UcsiPpm* ppm) {
+    g_sweep_steps++;
+    if(g_sweep_cut == SweepCutNone || g_sweep_steps != g_sweep_cut_at) {
+        return false;
+    }
+    switch(g_sweep_cut) {
+    case SweepCutDetach:
+        sweep_unplug(ppm);
+        break;
+    case SweepCutSoftReset:
+        simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+        break;
+    case SweepCutHardReset:
+        simulate_hard_reset_rx(ppm);
+        break;
+    case SweepCutNone:
+        break;
+    }
+    return true;
+}
+
+// The cut went in inside a part of the scenario that has returned.
+static bool sweep_cut_done(void) {
+    return g_sweep_cut != SweepCutNone && g_sweep_steps >= g_sweep_cut_at;
+}
+
+#define SWEEP_STEP(ppm, action) \
+    do {                        \
+        action;                 \
+        if(sweep_step(ppm)) {   \
+            return;             \
+        }                       \
+    } while(0)
+
+// The product takes every set of sink limits at once.
+static void sweep_sink_limits(void* ctx, const UcsiPpmSinkLimits* limits) {
+    stub_sink_limits(ctx, limits);
+    ucsi_ppm_notify_sink_limits_applied(g_sweep_ppm, limits->seq);
+}
+
+static void sweep_src_contract(UcsiPpm* ppm, uint8_t pdo_pos, uint16_t ma) {
+    g_mock_vbus_mv = 0u;
+    SWEEP_STEP(ppm, simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1));
+    g_mock_time_ms += 10;
+    SWEEP_STEP(ppm, simulate_vbus_changed(ppm, true));
+    g_mock_time_ms += 140;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // the first advertisement
+    SWEEP_STEP(ppm, simulate_tx_success(ppm));
+    const uint32_t rdo = make_request_rdo(pdo_pos, ma);
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Accept
+    g_mock_time_ms += 30;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // the supply moves
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PS_RDY
+    SWEEP_STEP(ppm, partner_answers_caps_query(ppm, false));
+}
+
+static void sweep_snk_contract(UcsiPpm* ppm, uint16_t voltage_mv) {
+    SWEEP_STEP(ppm, simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1));
+    g_mock_time_ms += 10;
+    SWEEP_STEP(ppm, simulate_vbus_changed(ppm, true));
+    g_mock_time_ms += 140;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Request
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
+    g_mock_vbus_mv = voltage_mv;
+    g_mock_time_ms += 20;
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0));
+    SWEEP_STEP(ppm, partner_answers_caps_query(ppm, false));
+}
+
+static void sweep_scenario_src_9v(UcsiPpm* ppm) {
+    ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2200, true, false, true, true);
+    ppm->config.source_caps.count = 2;
+    sweep_src_contract(ppm, 2u, 2200u);
+}
+
+static bool sweep_check_src_9v(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
+    return true;
+}
+
+static void sweep_scenario_snk_9v(UcsiPpm* ppm) {
+    mock_widen_sink_caps(ppm);
+    sweep_snk_contract(ppm, 9000u);
+}
+
+static bool sweep_check_snk_9v(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
+    return true;
+}
+
+static void sweep_scenario_pr_swap_to_snk(UcsiPpm* ppm) {
+    sweep_src_contract(ppm, 1u, 3000u);
+    if(sweep_cut_done()) {
+        return;
+    }
+    SWEEP_STEP(ppm, mock_src_initiate_pr_swap(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PR_Swap
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
+    g_mock_time_ms += 30;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // our supply off
+    g_mock_vbus_mv = 0u;
+    g_mock_time_ms += 10;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // Rd
+    g_mock_time_ms += 60;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // our PS_RDY
+    SWEEP_STEP(ppm, simulate_tx_success(ppm));
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0));
+    g_mock_vbus_mv = 5000u;
+    SWEEP_STEP(ppm, simulate_vbus_changed(ppm, true));
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Request
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0));
+}
+
+static bool sweep_check_snk_5v(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
+    return true;
+}
+
+static void sweep_scenario_pr_swap_to_src(UcsiPpm* ppm) {
+    sweep_snk_contract(ppm, 5000u);
+    if(sweep_cut_done()) {
+        return;
+    }
+    SWEEP_STEP(ppm, (void)ucsi_ppm_pe_request_pr_swap_to_source(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PR_Swap
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
+    g_mock_vbus_mv = 0u; // the partner's supply is off
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0));
+    Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
+    s0.vbusok = 1u;
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    g_mock_time_ms += 60;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // our PS_RDY
+    SWEEP_STEP(ppm, simulate_tx_success(ppm));
+    g_mock_time_ms += 160;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // the advertisement
+    SWEEP_STEP(ppm, simulate_tx_success(ppm));
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Accept
+    g_mock_time_ms += 30;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PS_RDY
+}
+
+static bool sweep_check_src_5v(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
+    return true;
+}
+
+static void sweep_scenario_dr_swap(UcsiPpm* ppm) {
+    sweep_snk_contract(ppm, 5000u);
+    if(sweep_cut_done()) {
+        return;
+    }
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0));
+    SWEEP_STEP(ppm, let_goodcrc_clear(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Accept
+}
+
+static bool sweep_check_dfp(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    return true;
+}
+
+static void sweep_scenario_src_hard_reset(UcsiPpm* ppm) {
+    sweep_src_contract(ppm, 1u, 3000u);
+    if(sweep_cut_done()) {
+        return;
+    }
+    SWEEP_STEP(ppm, simulate_hard_reset_rx(ppm));
+    SWEEP_STEP(ppm, simulate_src_recovery(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm));
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Accept
+    g_mock_time_ms += 30;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PS_RDY
+}
+
+// What has to hold after every tick, faults or not.
+static bool sweep_power_safe(const UcsiPpm* ppm) {
+    TEST_ASSERT(!(g_mock_vbus_source_last && g_mock_vbus_discharge_last));
+    TEST_ASSERT(g_mock_vbus_source_last == ppm->pwr_source_on);
+    if(ppm->pwr_source_on) {
+        TEST_ASSERT(ppm->tc_role_is_src);
+        const UcsiPpmConnectorState state = ucsi_ppm_get_connector_state(ppm);
+        TEST_ASSERT(state == UcsiPpmStateAttachedSrc || state == UcsiPpmStateAttachedSnk);
+    }
+    return true;
+}
+
+// Runs the port on its own timers, with the partner silent.
+static bool sweep_settle(UcsiPpm* ppm, uint32_t span_ms) {
+    const uint32_t end = g_mock_time_ms + span_ms;
+    unsigned due_in_a_row = 0;
+    for(unsigned i = 0; i < 2000u; i++) {
+        const int32_t left = (int32_t)(end - g_mock_time_ms);
+        if(left <= 0) {
+            return true;
+        }
+        const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+        if(next == 0u) {
+            // A due timer the tick does not take is a spin.
+            due_in_a_row++;
+            TEST_ASSERT(due_in_a_row < 8u);
+        } else {
+            due_in_a_row = 0;
+            g_mock_time_ms += next < (uint32_t)left ? next : (uint32_t)left;
+        }
+        ucsi_ppm_tick(ppm);
+        if(!sweep_power_safe(ppm)) {
+            return false;
+        }
+    }
+    FURI_LOG_E(TAG, "FAIL %s: out of ticks", __func__);
+    return false;
+}
+
+// The roles the chip signs its GoodCRCs with are the ones the port reports.
+static bool sweep_header_roles_match(const UcsiPpm* ppm) {
+    const UcsiPpmConnectorState state = ucsi_ppm_get_connector_state(ppm);
+    if(state != UcsiPpmStateAttachedSrc && state != UcsiPpmStateAttachedSnk) {
+        return true;
+    }
+    const Fusb302Switches1RegBits sw1 = *((const Fusb302Switches1RegBits*)&g_mock_regs[Fusb302RegSwitches1]);
+    TEST_ASSERT(sw1.power_role == (ppm->tc_role_is_src ? 1u : 0u));
+    TEST_ASSERT(sw1.data_role == (ppm->pe_data_role_is_dfp ? 1u : 0u));
+    return true;
+}
+
+// The partner goes, nothing more goes out, and the next one gets a contract.
+static bool sweep_replug(UcsiPpm* ppm) {
+    sweep_unplug(ppm);
+    if(!sweep_settle(ppm, 3000u)) {
+        return false;
+    }
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(!g_mock_vbus_discharge_last);
+    TEST_ASSERT(g_stub_sink_limit_calls == 0 || g_stub_sink_limit_source == UcsiPpmSinkLimitNone);
+    const unsigned fifo_writes = g_sweep_fifo_writes;
+    if(!sweep_settle(ppm, 1000u)) {
+        return false;
+    }
+    TEST_ASSERT(g_sweep_fifo_writes == fifo_writes);
+
+    g_test_partner_msg_id = 0;
+    g_mock_fifo_len = 0;
+    g_mock_fifo_pos = 0;
+    g_mock_vbus_mv = 5000u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
+    g_mock_time_ms += 10;
+    simulate_vbus_changed(ppm, true);
+    g_mock_time_ms += 140;
+    ucsi_ppm_tick(ppm);
+    drive_sink_contract(ppm, 3000u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    return true;
+}
+
+typedef struct {
+    const char* name;
+    void (*run)(UcsiPpm* ppm);
+    bool (*check)(const UcsiPpm* ppm);
+} SweepScenario;
+
+static const SweepScenario k_sweep_scenarios[] = {
+    {"src 9 V", sweep_scenario_src_9v, sweep_check_src_9v},
+    {"snk 9 V", sweep_scenario_snk_9v, sweep_check_snk_9v},
+    {"PR_Swap to sink", sweep_scenario_pr_swap_to_snk, sweep_check_snk_5v},
+    {"PR_Swap to source", sweep_scenario_pr_swap_to_src, sweep_check_src_5v},
+    {"src Hard Reset", sweep_scenario_src_hard_reset, sweep_check_src_5v},
+    {"DR_Swap", sweep_scenario_dr_swap, sweep_check_dfp},
+};
+
+// One run; `*reached` says whether the fault or the cut fell inside the
+// scenario, so the sweep knows where it ends.
+static bool sweep_run(const SweepScenario* sc, unsigned fail_at, SweepCut cut, unsigned cut_at, bool* reached) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    TEST_ASSERT(ppm != NULL);
+    g_sweep_ppm = ppm;
+    g_stub_sink_limit_calls = 0;
+    ppm->config.sink_limits = sweep_sink_limits;
+    g_sweep_on = true;
+    g_sweep_txns = 0;
+    g_sweep_fail_at = fail_at;
+    g_sweep_fifo_writes = 0;
+    g_sweep_cut = cut;
+    g_sweep_cut_at = cut_at;
+    g_sweep_steps = 0;
+
+    sc->run(ppm);
+    *reached = fail_at != 0u ? g_sweep_txns >= fail_at : g_sweep_steps >= cut_at;
+    // One fault per run, inside the scenario.
+    g_sweep_fail_at = 0;
+
+    bool ok = true;
+    if(fail_at == 0u && cut == SweepCutNone) {
+        ok = sc->check(ppm);
+    }
+    ok = ok && sweep_settle(ppm, 3000u) && sweep_header_roles_match(ppm) && sweep_replug(ppm);
+    if(!ok) {
+        FURI_LOG_E(TAG, "sweep %s: fault at txn %u, cut %d at step %u", sc->name, fail_at, (int)cut, cut_at);
+    }
+
+    g_sweep_on = false;
+    g_sweep_cut = SweepCutNone;
+    g_sweep_ppm = NULL;
+    ucsi_ppm_free(ppm);
+    return ok;
+}
+
+static bool test_fault_sweep(void) {
+    unsigned failed = 0;
+    for(size_t i = 0; i < COUNT_OF(k_sweep_scenarios); i++) {
+        const SweepScenario* sc = &k_sweep_scenarios[i];
+        bool reached = false;
+        TEST_ASSERT(sweep_run(sc, 0u, SweepCutNone, 0u, &reached));
+        unsigned runs = 0;
+        for(unsigned n = 1; reached; n++, runs++) {
+            failed += sweep_run(sc, n, SweepCutNone, 0u, &reached) ? 0u : 1u;
+        }
+        for(int cut = SweepCutDetach; cut <= SweepCutHardReset; cut++) {
+            reached = true;
+            for(unsigned k = 1; reached; k++, runs++) {
+                failed += sweep_run(sc, 0u, (SweepCut)cut, k, &reached) ? 0u : 1u;
+            }
+        }
+        FURI_LOG_I(TAG, "sweep %s: %u runs", sc->name, runs);
+    }
+    TEST_ASSERT(failed == 0u);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -13912,6 +14336,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_attach_wait_src_rp_on_both_pins),
     TEST_ENTRY(test_tc_attach_wait_src_waits_for_vsafe0v),
     TEST_ENTRY(test_tc_attach_wait_src_vbus_never_off_is_error_recovery),
+    TEST_ENTRY(test_fault_sweep),
 };
 
 const size_t test_count = COUNT_OF(k_tests);
