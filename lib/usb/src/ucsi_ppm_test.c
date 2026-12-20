@@ -10307,6 +10307,33 @@ static bool test_tc_supply_that_stays_on_holds_error_recovery(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(!g_mock_vbus_source_last);
 
+    // Nor does a PPM reset, from Attached or from an Error Recovery already
+    // waiting for the supply to go.
+    for(unsigned from_recovery = 0; from_recovery < 2u; from_recovery++) {
+        ucsi_ppm_free(ppm);
+        ppm = mock_src_ready_rp_1a5();
+        g_mock_vbus_source_off_fails = 2;
+        if(from_recovery) {
+            ucsi_ppm_tc_connector_reset(ppm);
+            TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+        }
+        TEST_ASSERT(ucsi_ppm_reset(ppm) == UcsiPpmStatusOk);
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+        TEST_ASSERT(ppm->tc_vbus_source_off_pending);
+        g_mock_time_ms += 120;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(g_mock_vbus_source_last);
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+        g_mock_time_ms += 10;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(!g_mock_vbus_source_last);
+        TEST_ASSERT(!ppm->tc_vbus_source_off_pending);
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+        g_mock_time_ms += 100;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+    }
+
     ucsi_ppm_free(ppm);
     return true;
 }

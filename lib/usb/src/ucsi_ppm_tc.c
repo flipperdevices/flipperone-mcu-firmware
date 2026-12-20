@@ -200,11 +200,18 @@ UcsiPpmStatus ucsi_ppm_tc_deinit(UcsiPpm* ppm) {
 }
 
 static void tc_teardown_session(UcsiPpm* ppm);
+static void tc_enter_error_recovery(UcsiPpm* ppm, const char* reason);
 
 UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm) {
     // The teardown's chip re-init is the PHY reset (docs/ucsi-commands.md §7
     // PPM_RESET).
     tc_teardown_session(ppm);
+    if(ppm->tc_vbus_source_off_pending) {
+        // No detection with our supply still on the pin; Error Recovery asks
+        // it off again and starts detection after.
+        tc_enter_error_recovery(ppm, "reset, supply still on");
+        return UcsiPpmStatusOk;
+    }
     return ucsi_ppm_tc_init(ppm);
 }
 
