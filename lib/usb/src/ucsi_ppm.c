@@ -4,6 +4,7 @@
 #include "ucsi_ppm_tc.h"
 #include "ucsi_ppm_prl.h"
 #include "ucsi_ppm_pe.h"
+#include "ucsi_ppm_pwr.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -65,6 +66,9 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     if(c->sink_caps.count == 0 || c->sink_caps.count > UCSI_PPM_MAX_PDOS) return false;
     if(!pdo_is_fixed_5v(c->source_caps.pdos[0])) return false;
     if(!pdo_is_fixed_5v(c->sink_caps.pdos[0])) return false;
+    if(!ucsi_ppm_pdo_source_voltages_separable(&c->source_caps)) {
+        return false;
+    }
 
     // A Source_Capabilities_Extended with VID 0 names nobody.
     if(c->identity.vid == 0u || c->identity.pid == 0u) {
@@ -268,6 +272,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
 
     ucsi_ppm_tc_tick(ppm);
     ucsi_ppm_pe_tick(ppm);
+    ucsi_ppm_pwr_tick(ppm);
 
     // After both state machines, so a contract that just came up is reported
     // instead of the Rp advertisement it replaces; our own Rp likewise
@@ -291,7 +296,11 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
 
     const uint32_t tc = ucsi_ppm_tc_next_timeout_ms(ppm);
     const uint32_t pe = ucsi_ppm_pe_next_timeout_ms(ppm);
+    const uint32_t pwr = ucsi_ppm_pwr_next_timeout_ms(ppm);
     uint32_t next = tc < pe ? tc : pe;
+    if(pwr < next) {
+        next = pwr;
+    }
     if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
         const uint32_t prl = ucsi_ppm_prl_next_timeout_ms(ppm);
         if(prl < next) {

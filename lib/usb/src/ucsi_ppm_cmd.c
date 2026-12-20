@@ -744,6 +744,10 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
     }
+    if(source && !ucsi_ppm_pdo_source_voltages_separable(list)) {
+        UCSI_LOG_W(ppm, "set_pdos: source voltages closer than PS_RDY can tell apart");
+        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    }
     if(ppm->config.pdos_accept && !ppm->config.pdos_accept(ppm->config.hal_ctx, source, list)) {
         UCSI_LOG_W(ppm, "set_pdos: %u %s pdos refused by the product", (unsigned)list->count, source ? "source" : "sink");
         return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);

@@ -29,7 +29,7 @@ The CC operation mode picks the toggle mode: Rp only, Rd only, DRP, or Disabled.
 
 1. **Unattached.** The toggle runs in the configured mode (source only, sink only, DRP) and is set to stop on Rd only, never on Ra alone: Type-C needs Rd before a source may leave Unattached, and an e-marked cable with nothing on its far end presents Ra, which would otherwise have the chip settle, fail the check below and restart every 160 ms for as long as the cable is in. A result that is not one of the four source/sink-on-CC1/CC2 outcomes (the Audio Accessory, Ra on both pins, is not supported) restarts the toggle.
 2. **AttachWait.** The toggle result gives the pin and the role. The measured and transmit pin are locked to it and our termination written: Rp at the configured current (`source_rp_current`, 3 A on the device) on both pins as a source (Type-C R2.5 §4.5.2.2.8.1), Rd on both pins as a sink. A source does not drive VBUS yet, as 5 V on VBUS bleeds into the CC sense during the debounce. After tCCDebounce (100 ms, the spec's lower bound) a source commits or fails; a sink may also wait for VBUS, up to 500 ms from entry, after which the port goes back to Unattached as a failed attach.
-3. **Commit as a source.** After the debounce BC_LVL must read the Rd level that matches our Rp: a partner with Rd on the other pin, an Ra-only adapter or a glitch fails here and the port goes back to Unattached. At Rp 3 A a live Rd sits near 1.68 V, above the 1.23 V where the chip's top code starts, so it reads the same code as "no Rd"; there only Ra fails the check and the comparator (§4) catches a bad attach later. VBUS must be at vSafe0V (0.8 V), read through the comparator: a partner still driving it, or our own from the session before, keeps the port in AttachWait, polled every 10 ms with the product's discharge path on; past tVBUSOFF (650 ms) the attach is given up through Error Recovery (§5). Then Rp stays on the connected pin alone and our VBUS is switched on through the product hook. A hook that reports the supply did not start ends the attach in Error Recovery (§5) as well.
+3. **Commit as a source.** After the debounce BC_LVL must read the Rd level that matches our Rp: a partner with Rd on the other pin, an Ra-only adapter or a glitch fails here and the port goes back to Unattached. At Rp 3 A a live Rd sits near 1.68 V, above the 1.23 V where the chip's top code starts, so it reads the same code as "no Rd"; there the comparator, at the threshold for our Rp (§4), read together with BC_LVL, tells the two apart, and CC above it fails the attach. VBUS must be at vSafe0V (0.8 V), read through the comparator: a partner still driving it, or our own from the session before, keeps the port in AttachWait, polled every 10 ms with the product's discharge path on; past tVBUSOFF (650 ms) the attach is given up through Error Recovery (§5). Then our VBUS is switched on (§9) and Rp stays on the connected pin alone. A supply that does not start ends the attach in Error Recovery (§5) as well.
 4. **Commit as a sink.** VBUS from the partner must be present. The chip's VBUS-OK interrupt reports it while in AttachWait, and a fall there takes it back, so a VBUS that came and went inside the debounce is no attach; if VBUS rose earlier (while still Unattached, or before the chip was initialised, when no edge ever fires) the status register is read instead. The edge commits without another read: a source may send its capabilities a millisecond after VBUS. The current Rp advertisement is read once here, raw rather than through the debouncer (§4), because there is no earlier value to debounce against and the chip only interrupts on a change.
 5. **Attached.** The chip answers received PD frames with GoodCRC on its own; its header is given our power role and the policy engine's data role (at attach the data role follows the power role: source is DFP). PD reception is enabled with the transmit retry count set to 2 (nRetryCount for R3.x), and the policy engine is started in the matching role. The OPM gets Connect Change, Partner Changed and Power Operation Mode Change.
 
@@ -92,11 +92,22 @@ PD R3.x replaced collide-and-retry with a licence the source grants through its 
 - **As a sink**, `ucsi_ppm_tc_sink_tx_allowed` answers "allowed" unless Rp reads SinkTxNG inside a contract with an R3.x partner; before a contract Rp still means Type-C Current, and an R2.0 partner never moves its Rp. It reads the *undebounced* CC level: the spec gives a sink 5 ms to fall silent after the source asserts SinkTxNG, and a 15 ms debounce would open an AMS into a source that has already started one. Not requiring SinkTxOk is deliberate: a source that leaves Rp at USB default inside a contract would otherwise lock us out of renegotiating for the whole connection.
 - **As a source**, with an R3.x partner and a contract, Rp is 1.5 A while an AMS of ours is parked or in flight (a DR_Swap, a PR_Swap, a re-advertise) and 3 A otherwise, including while we answer inside the partner's AMS. Before a contract, or with an R2.0 partner, Rp stays at the configured current, because that is still what it means to the partner. "Contract" is read from the negotiated voltage, latched at Accept rather than PS_RDY; the few milliseconds of difference are harmless, the partner being a PD sink mid-AMS by then. The comparator threshold moves with every Rp write (§4). The tSinkTx wait before a source's own AMS is the policy engine's.
 
-## 9. Chip configuration that failed
+## 9. Our VBUS supply
+
+`src/ucsi_ppm_pwr.c` owns the product's VBUS switch and discharge path: Type-C and the policy engine ask it, and nothing else calls those hooks. It keeps what the pin is known to carry and holds these rules:
+
+- Our supply goes on only onto vSafe0V, looked at through the comparator right before the switch, not trusted from an earlier look. A VBUS above it is someone else's: AttachWait keeps waiting with the discharge path on (§2), anywhere else it is Error Recovery (§5). The discharge path is off whenever our supply goes on.
+- VBUS must be above 4 V within tSrcTurnOn (275 ms) of the switch, seen through the chip's VBUS-OK interrupt or, at the deadline, the comparator; otherwise Error Recovery.
+- Once it was up, VBUS falling while our supply is on is a short or an overload, not a detach (that is the partner's Rd going, §4): Error Recovery.
+- A refused off is remembered and asked again every 10 ms; while it stands no detection starts (§4) and Error Recovery waits for it.
+- The policy engine's voltage changes go through it, so the voltage on the pin is known: a source left above vSafe5V without a contract (a Soft_Reset after a 9 V contract, then a failed negotiation) is brought back by a Hard Reset (policy-engine.md §3).
+- Our source PDOs are at least 1.5 V apart, in the configuration and in SET_PDOS: PS_RDY waits for VBUS within a volt of the new voltage (protocol.md §2), and two closer voltages would let the old one pass for the new.
+
+## 10. Chip configuration that failed
 
 Every register write this layer makes to configure the chip goes through `tc_phy`. If one fails, the configuration is marked pending and the tick re-applies the whole of it for whatever state Type-C is in by then, every 10 ms for the first 10 attempts and once a second after them, until it lands (an attached port is rebuilt from a software reset as in §6). One warning is logged when the episode starts and one line when it ends. The Rp write and the policy engine's PR_Swap writes are outside this and have their own recovery.
 
-## 10. Timers
+## 11. Timers
 
 | Timer | Value | Spec | Why this value |
 |---|---|---|---|
@@ -104,6 +115,8 @@ Every register write this layer makes to configure the chip goes through `tc_phy
 | AttachWait give-up (sink) | 500 ms | none | five debounces without VBUS means the attach was bogus |
 | tVBUSOFF | 650 ms | 650 ms maximum | a source gives up waiting for vSafe0V |
 | VBUS poll in AttachWait.SRC | 10 ms | none | |
+| tSrcTurnOn | 275 ms | 275 ms maximum | our VBUS up after the switch (§9) |
+| supply off retry | 10 ms | none | |
 | tPDDebounce | 15 ms | 10..20 ms | middle of the window |
 | wait for VBUS to return (sink) | 1925 ms | tSafe0V 650 ms + tSrcRecover 0.66..1 s + tSrcTurnOn 275 ms | the upper bounds: a source may use all of each |
 | tErrorRecovery | 100 ms | 25 ms minimum | the Linux tcpm value, with its field experience |
@@ -111,7 +124,7 @@ Every register write this layer makes to configure the chip goes through `tc_phy
 
 All are measured against the host's millisecond clock; `ucsi_ppm_tc_next_timeout_ms` reports the nearest deadline so the service can sleep until it.
 
-## 11. Deliberately not implemented
+## 12. Deliberately not implemented
 
 - Audio Accessory and Debug Accessory modes; a toggle result that is not a plain source or sink attach is ignored and the toggle restarted.
 - VCONN: never sourced, so an e-marked cable's plug is never powered or talked to.

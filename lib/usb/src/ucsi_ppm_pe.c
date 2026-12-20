@@ -1,5 +1,6 @@
 #include "ucsi_ppm_pe.h"
 
+#include "ucsi_ppm_pwr.h"
 #include "ucsi_ppm_prl.h"
 #include "ucsi_ppm_tc.h"
 
@@ -717,6 +718,17 @@ static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
+// A source without a contract stays so only at vSafe5V. One a Soft_Reset left
+// at a contract's higher voltage, whose new negotiation fails, is brought
+// back by the Hard Reset's supply cycle rather than left there.
+static bool pe_src_above_vsafe5v(const UcsiPpm* ppm) {
+    if(ucsi_ppm_pwr_source_mv(ppm) <= PE_VSAFE5V_MV) {
+        return false;
+    }
+    UCSI_LOG_W(ppm, "no contract at %u mV: hard reset to vSafe5V", (unsigned)ucsi_ppm_pwr_source_mv(ppm));
+    return true;
+}
+
 // PE_SRC_Capability_Response after the Reject went out (PD R3.2 §9.2.3.8).
 static void pe_src_after_reject(UcsiPpm* ppm) {
     // The Explicit Contract stands: back to Ready on the old terms.
@@ -725,8 +737,13 @@ static void pe_src_after_reject(UcsiPpm* ppm) {
         pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
         return;
     }
-    // No contract: PE_SRC_Wait_New_Capabilities (docs/policy-engine.md §3).
+    // No contract: PE_SRC_Wait_New_Capabilities (docs/policy-engine.md §3),
+    // at vSafe5V only.
     if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities) {
+        if(pe_src_above_vsafe5v(ppm)) {
+            pe_request_hard_reset(ppm);
+            return;
+        }
         UCSI_LOG_I(ppm, "no contract after the reject, waiting for new capabilities");
         ppm->pe_src_wait_new_caps = true;
     }
@@ -893,7 +910,7 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
     ppm->pe_src_supply_commanded = true;
     const uint16_t voltage_mv = ppm->pe_src_pending_voltage_mv;
     const uint16_t current_ma = ppm->pe_src_pending_current_ma;
-    if(ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma) != UcsiPpmStatusOk) {
+    if(ucsi_ppm_pwr_source_set(ppm, voltage_mv, current_ma) != UcsiPpmStatusOk) {
         UCSI_LOG_W(ppm, "supply refused %u mV %u mA", (unsigned)voltage_mv, (unsigned)current_ma);
         pe_request_hard_reset(ppm);
     }
@@ -1267,19 +1284,18 @@ static bool pe_pr_swap_src_supply_off(UcsiPpm* ppm) {
         return false;
     }
     ppm->pe_src_supply_commanded = true;
-    (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
-    // Nothing else of ours pulls VBUS down once the supply is off.
-    if(ppm->config.gpio_write_vbus_discharge) {
-        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, true);
+    if(!ucsi_ppm_pwr_source_off(ppm)) {
+        pe_error_recovery(ppm, "pr_swap: the supply did not go off");
+        return false;
     }
+    // Nothing else of ours pulls VBUS down once the supply is off.
+    ucsi_ppm_pwr_discharge(ppm, true);
     pe_arm_timer(ppm); // tSafe0V
     return true;
 }
 
 static void pe_pr_swap_src_discharge_done(UcsiPpm* ppm) {
-    if(ppm->config.gpio_write_vbus_discharge) {
-        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, false);
-    }
+    ucsi_ppm_pwr_discharge(ppm, false);
 }
 
 // Our Hard Reset as source: the supply cycle of docs/policy-engine.md §7.
@@ -1291,20 +1307,28 @@ static void pe_src_begin_recover(UcsiPpm* ppm) {
 }
 
 // False with the port already in Error Recovery: a source with no supply
-// has nothing to offer the partner.
+// has nothing to offer the partner, and one with VBUS already on the bus
+// must not add its own.
 static bool pe_vbus_source_on(UcsiPpm* ppm) {
-    if(ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
+    switch(ucsi_ppm_pwr_source_on(ppm)) {
+    case UcsiPpmPwrOk:
         return true;
+    case UcsiPpmPwrVbusPresent:
+        pe_error_recovery(ppm, "vbus not at vSafe0V before our supply");
+        return false;
+    case UcsiPpmPwrFailed:
+    default:
+        pe_error_recovery(ppm, "the supply did not start");
+        return false;
     }
-    pe_error_recovery(ppm, "the supply did not start");
-    return false;
 }
 
 static void pe_src_recover_vbus_off(UcsiPpm* ppm) {
-    (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
-    if(ppm->config.gpio_write_vbus_discharge) {
-        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, true);
+    if(!ucsi_ppm_pwr_source_off(ppm)) {
+        pe_error_recovery(ppm, "hard reset: the supply did not go off");
+        return;
     }
+    ucsi_ppm_pwr_discharge(ppm, true);
     ppm->pe_src_recover_vbus_off = true;
     pe_arm_timer(ppm); // tSafe0V
 }
@@ -1409,6 +1433,12 @@ static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
 
 static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
     // PRL has already reset its MessageID counters on this frame (PD R3.2 §7.7).
+    if(type == PD_MSG_TYPE_SOFT_RESET && ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
+        // Past the swap's Accept the roles and VBUS are mid-change: no
+        // negotiation can restart from there (PD R3.2 §9.2.20.3.6).
+        pe_error_recovery(ppm, "soft reset during a power role swap");
+        return;
+    }
     if(type == PD_MSG_TYPE_SOFT_RESET) {
         if(!pe_send_control(ppm, PD_MSG_TYPE_ACCEPT)) {
             pe_request_hard_reset(ppm);
@@ -1724,10 +1754,6 @@ void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm) {
 
 void ucsi_ppm_pe_on_detach(UcsiPpm* ppm) {
     pe_drop_deferred_ams(ppm, "detach");
-    if(ppm->pe_state == (int)UcsiPpmPeSrcRecover || ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff) {
-        // The discharge path is not left on for an empty port.
-        pe_pr_swap_src_discharge_done(ppm);
-    }
     (void)ucsi_ppm_pe_init(ppm);
 }
 
@@ -2880,7 +2906,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
                 pe_arm_timer(ppm);
                 break;
             }
-            if(ppm->pe_caps_counter >= UCSI_PPM_PE_CAPS_COUNT_MAX) {
+            if(ppm->pe_caps_counter >= UCSI_PPM_PE_CAPS_COUNT_MAX && pe_src_above_vsafe5v(ppm)) {
+                pe_request_hard_reset(ppm);
+            } else if(ppm->pe_caps_counter >= UCSI_PPM_PE_CAPS_COUNT_MAX) {
                 // PE_SRC_Disabled (PD R3.2 §9.2.3.7, §7.32.6): VBUS stays up
                 // and Rp keeps the Type-C current. Error would disown a
                 // working connection to a flash drive.

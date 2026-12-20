@@ -229,6 +229,10 @@ UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv);
 // is idle (docs/type-c.md §2).
 UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl);
 
+// BC_LVL as above and STATUS0.COMP from the same read: with MEASURE on CC,
+// whether the pin is above the MDAC threshold.
+UcsiPpmStatus ucsi_ppm_phy_read_cc_level(UcsiPpm* ppm, uint8_t* out_bc_lvl, bool* out_comp_above);
+
 // One burst read of the interrupt and status registers (the read clears the
 // interrupts), delivered to `sink` as events in the order of
 // docs/protocol.md §3. `sink` runs synchronously and may not call back into

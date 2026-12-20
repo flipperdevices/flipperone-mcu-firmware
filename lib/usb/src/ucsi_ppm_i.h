@@ -253,6 +253,19 @@ struct UcsiPpm {
     bool phy_tx_staged;
     uint16_t phy_tx_staged_header;
 
+    // Power Path (ucsi_ppm_pwr.c): our supply and the VBUS discharge path,
+    // as last told to the product.
+    bool pwr_source_on;
+    // The voltage the supply was last set to, 0 while it is off.
+    uint16_t pwr_source_mv;
+    // The product refused an "off": asked again until it takes it.
+    bool pwr_off_pending;
+    bool pwr_discharge_on;
+    // VBUS seen up since the supply went on at pwr_on_at_ms; until then
+    // the tick looks for it.
+    bool pwr_vbus_up;
+    uint32_t pwr_on_at_ms;
+
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
     // ucsi_ppm_pe.h, to keep this header free of them.
     int tc_state;
@@ -266,16 +279,10 @@ struct UcsiPpm {
     // A fall of VBUS went unheeded because a PR_Swap had it coming; looked
     // at again once the swap no longer explains it.
     bool tc_vbus_fall_unheeded;
-    // The product did not take our supply off at a teardown: Error Recovery
-    // holds, asking again, until it does.
-    bool tc_vbus_source_off_pending;
     // Its VBUSOK read failed at tc_vbus_fall_read_at_ms: tried again a poll
     // period later.
     bool tc_vbus_fall_read_failed;
     uint32_t tc_vbus_fall_read_at_ms;
-    // AttachWait.SRC has the product's discharge path on while VBUS is
-    // above vSafe0V.
-    bool tc_attach_wait_discharging;
     // Debounced STATUS0.BC_LVL of the active CC pin (docs/type-c.md §4).
     // `pending` is a candidate that has not yet held for tPDDebounce.
     uint8_t tc_last_bc_lvl;
@@ -298,7 +305,7 @@ struct UcsiPpm {
     uint32_t tc_error_recovery_start_ms;
 
     // A write of the chip configuration for the current TC state failed; the
-    // tick re-applies all of it until it lands (docs/type-c.md §9). The
+    // tick re-applies all of it until it lands (docs/type-c.md §10). The
     // counter feeds the log line at the end.
     bool tc_phy_config_pending;
     uint16_t tc_phy_config_attempts;
@@ -544,6 +551,11 @@ void ucsi_ppm_cmd_reset_state(UcsiPpm* ppm);
 // Puts a sink path the OPM switched off back on, through the product hook;
 // no-op when it is on.
 void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm);
+
+// Whether every two Fixed voltages of a source list are far enough apart for
+// the comparator check before PS_RDY (ucsi_ppm_tc_src_vbus_at, a volt either
+// side, thresholds rounded up a 420 mV step) to tell the old from the new.
+bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 
 #ifdef __cplusplus
 }

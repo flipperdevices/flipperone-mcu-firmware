@@ -2,6 +2,7 @@
 
 #include "ucsi_ppm_pe.h"
 #include "ucsi_ppm_prl.h"
+#include "ucsi_ppm_pwr.h"
 
 #include "drivers/fusb302/fusb302_reg.h"
 
@@ -11,13 +12,12 @@
 #define UCSI_PPM_TC_CC_DEBOUNCE_MS 100u
 
 // AttachWait.SNK gives up without VBUS after this; not a spec timer
-// (docs/type-c.md §10).
+// (docs/type-c.md §11).
 #define UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS 500u
 
 // tVBUSOFF maximum (Type-C R2.5 Table 4-32): AttachWait.SRC gives up when VBUS
 // is not at vSafe0V by then (§4.5.2.2.8.2).
 #define UCSI_PPM_TC_VBUS_OFF_MS  650u
-#define UCSI_PPM_TC_VSAFE0V_MV   800u
 #define UCSI_PPM_TC_VBUS_POLL_MS 10u
 
 // tPDDebounce (Type-C R2.5 Table 4-34, 10..20 ms).
@@ -29,11 +29,9 @@
 #define UCSI_PPM_TC_VBUS_RETURN_MS (650u + 1000u + 275u)
 
 // tErrorRecovery: 25 ms minimum, no maximum (Type-C R2.5 Table 4-34). Why
-// 100 ms: docs/type-c.md §10.
+// 100 ms: docs/type-c.md §11.
 #define UCSI_PPM_TC_ERROR_RECOVERY_MS 100u
 #define UCSI_PPM_TC_PHY_CONFIG_RETRY_MS 10u
-// How often a supply the product did not take off is asked off again.
-#define UCSI_PPM_TC_VBUS_SOURCE_OFF_RETRY_MS 10u
 
 // STATUS0.BC_LVL as a source, Rp on the measured pin: 0b11 is above 1.23 V,
 // no Rd (but see handle_bc_lvl_changed for Rp 3 A); 0b00 is the vRa range,
@@ -125,28 +123,18 @@ static const char* tc_state_str(int state) {
     return "?";
 }
 
-// The load AttachWait.SRC puts on VBUS until it is at vSafe0V (Type-C R2.5
-// §4.5.2.2.8.1): the product's discharge path, where it has one.
-static void tc_attach_wait_discharge(UcsiPpm* ppm, bool on) {
-    if(ppm->tc_attach_wait_discharging == on) {
-        return;
-    }
-    ppm->tc_attach_wait_discharging = on;
-    if(ppm->config.gpio_write_vbus_discharge) {
-        ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on);
-    }
-}
-
 static void tc_set_state(UcsiPpm* ppm, int new_state, const char* reason) {
     if(ppm->tc_state == new_state) return;
     UCSI_LOG_I(ppm, "%s -> %s (%s)", tc_state_str(ppm->tc_state), tc_state_str(new_state), reason);
+    // The load AttachWait.SRC puts on a VBUS above vSafe0V (Type-C R2.5
+    // §4.5.2.2.8.1) ends with it.
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
-        tc_attach_wait_discharge(ppm, false);
+        ucsi_ppm_pwr_discharge(ppm, false);
     }
     ppm->tc_state = new_state;
 }
 
-// Wraps every chip write of the state's configuration (docs/type-c.md §9).
+// Wraps every chip write of the state's configuration (docs/type-c.md §10).
 static UcsiPpmStatus tc_phy(UcsiPpm* ppm, UcsiPpmStatus s) {
     if(s == UcsiPpmStatusOk) return s;
     // attempts > 0: a retry failed, the episode already has its warning.
@@ -191,7 +179,7 @@ UcsiPpmStatus ucsi_ppm_tc_init(UcsiPpm* ppm) {
 
 UcsiPpmStatus ucsi_ppm_tc_deinit(UcsiPpm* ppm) {
     (void)ucsi_ppm_phy_stop_toggle(ppm);
-    (void)ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false);
+    ucsi_ppm_pwr_teardown(ppm);
     tc_set_state(ppm, (int)UcsiPpmTcStateDisabled, "deinit");
     ppm->tc_orientation = (int)UcsiPpmPhyCcNone;
     ppm->tc_role_is_src = false;
@@ -206,7 +194,7 @@ UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm) {
     // The teardown's chip re-init is the PHY reset (docs/ucsi-commands.md §7
     // PPM_RESET).
     tc_teardown_session(ppm);
-    if(ppm->tc_vbus_source_off_pending) {
+    if(ucsi_ppm_pwr_off_pending(ppm)) {
         // No detection with our supply still on the pin; Error Recovery asks
         // it off again and starts detection after.
         tc_enter_error_recovery(ppm, "reset, supply still on");
@@ -315,8 +303,9 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         // The toggle can settle on a glitch, Ra only or Rd on the other pin:
         // BC_LVL must read the Rd level for our Rp.
         uint8_t bc_lvl = 0u;
-        if(ucsi_ppm_phy_read_bc_lvl(ppm, &bc_lvl) != UcsiPpmStatusOk) {
-            tc_enter_unattached(ppm, "src commit: bc_lvl read failed");
+        bool comp_above = true;
+        if(ucsi_ppm_phy_read_cc_level(ppm, &bc_lvl, &comp_above) != UcsiPpmStatusOk) {
+            tc_enter_unattached(ppm, "src commit: cc level read failed");
             return;
         }
         bool bc_valid;
@@ -340,26 +329,29 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
             tc_enter_unattached(ppm, "src commit: bc_lvl not a valid Rd");
             return;
         }
-        // Attached.SRC needs VBUS at vSafe0V first (Type-C R2.5
-        // §4.5.2.2.8.2); the tick polls for it.
-        bool above = true;
-        if(!ucsi_ppm_tc_src_vbus_look(ppm, UCSI_PPM_TC_VSAFE0V_MV, &above)) {
-            tc_enter_unattached(ppm, "src commit: vbus read failed");
+        // The comparator, on CC at the detach threshold for our Rp, is what
+        // tells Rd from an open pin where BC_LVL cannot (3 A): a cable pulled
+        // during the debounce gets no VBUS.
+        if(comp_above) {
+            tc_enter_unattached(ppm, "src commit: comp says no Rd");
             return;
         }
-        if(above) {
-            tc_attach_wait_discharge(ppm, true);
+        // Attached.SRC needs VBUS at vSafe0V first (Type-C R2.5
+        // §4.5.2.2.8.2): the Power Path looks; above it, the tick polls with
+        // the discharge path on.
+        switch(ucsi_ppm_pwr_source_on(ppm)) {
+        case UcsiPpmPwrOk:
+            break;
+        case UcsiPpmPwrVbusPresent:
+            ucsi_ppm_pwr_discharge(ppm, true);
+            return;
+        case UcsiPpmPwrFailed:
+        default:
+            ucsi_ppm_tc_connector_reset(ppm);
             return;
         }
         // Rp stays on the connected pin alone (§4.5.2.2.9.1).
         (void)tc_phy(ppm, ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false));
-        // Off before the supply goes on against it.
-        tc_attach_wait_discharge(ppm, false);
-        if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
-            UCSI_LOG_W(ppm, "src commit: the supply did not start");
-            ucsi_ppm_tc_connector_reset(ppm);
-            return;
-        }
     } else {
         // VBUS that rose before AttachWait raises no I_VBUSOK edge: read the
         // status instead. A source may speak a millisecond after VBUS, so
@@ -404,13 +396,9 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
 
 // docs/type-c.md §4 Teardown. The caller starts detection.
 static void tc_teardown_session(UcsiPpm* ppm) {
-    const bool was_src = ppm->tc_role_is_src;
     const bool was_attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc || ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
 
-    if(was_src && !ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false)) {
-        UCSI_LOG_W(ppm, "the supply did not go off");
-        ppm->tc_vbus_source_off_pending = true;
-    }
+    ucsi_ppm_pwr_teardown(ppm);
     // A full re-init rather than undoing the session's writes: leftovers such
     // as PU_EN from a source attach, a sticky RXSOP1, a stale MDAC or a mask
     // would poison the next attach.
@@ -464,7 +452,7 @@ static void tc_enter_error_recovery(UcsiPpm* ppm, const char* reason) {
 
 static void tc_enter_unattached(UcsiPpm* ppm, const char* reason) {
     tc_teardown_session(ppm);
-    if(ppm->tc_vbus_source_off_pending) {
+    if(ucsi_ppm_pwr_off_pending(ppm)) {
         // No detection with our supply still on the pin.
         tc_enter_error_recovery(ppm, reason);
         return;
@@ -495,6 +483,12 @@ static void tc_snk_vbus_lost(UcsiPpm* ppm) {
 }
 
 static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
+    if(!ucsi_ppm_pwr_on_vbus(ppm, event->u.vbus_ok)) {
+        // Our supply had VBUS up and lost it: failed, or the bus is shorted.
+        UCSI_LOG_W(ppm, "our vbus lost");
+        ucsi_ppm_tc_connector_reset(ppm);
+        return;
+    }
     if(event->u.vbus_ok) {
         if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait) {
             ppm->tc_vbus_seen = true;
@@ -697,8 +691,9 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
         return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
     }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
-        if(ppm->tc_vbus_source_off_pending) {
-            return UCSI_PPM_TC_VBUS_SOURCE_OFF_RETRY_MS;
+        if(ucsi_ppm_pwr_off_pending(ppm)) {
+            // The Power Path's retry wakes us.
+            return UCSI_PPM_NO_TIMEOUT;
         }
         return tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS);
     }
@@ -854,13 +849,11 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
         tc_read_toggle_result_again(ppm);
     }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
-        if(ppm->tc_vbus_source_off_pending) {
-            if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false)) {
-                return;
-            }
-            ppm->tc_vbus_source_off_pending = false;
-            // tErrorRecovery is owed with VBUS off.
+        if(ucsi_ppm_pwr_off_pending(ppm)) {
+            // tErrorRecovery is owed with VBUS off: it runs from when the
+            // Power Path's retry lands.
             ppm->tc_error_recovery_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+            return;
         }
         if(tc_remaining_ms(ppm, ppm->tc_error_recovery_start_ms, UCSI_PPM_TC_ERROR_RECOVERY_MS) == 0u) {
             tc_start_detection(ppm, "error recovery done");

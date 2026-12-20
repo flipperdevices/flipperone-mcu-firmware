@@ -73,6 +73,8 @@ static uint32_t g_mock_vbus_source_at_ms = 0;
 static uint16_t g_mock_vbus_mv;
 static bool g_mock_vbus_source_refuses = false;
 static unsigned g_mock_vbus_source_off_fails = 0;
+// The switch closes but VBUS stays where it was: a shorted or dead OTG rail.
+static bool g_mock_vbus_source_dead = false;
 static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_source_calls++;
@@ -85,7 +87,7 @@ static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
         return false;
     }
     g_mock_vbus_source_last = value;
-    if(value) {
+    if(value && !g_mock_vbus_source_dead) {
         g_mock_vbus_mv = 5000u;
     }
     return true;
@@ -169,6 +171,7 @@ static void mock_i2c_reset(void) {
     g_mock_time_ms = 0;
     g_mock_time_step_ms = 0;
     g_mock_vbus_source_refuses = false;
+    g_mock_vbus_source_dead = false;
     g_mock_vbus_source_off_fails = 0;
     g_mock_vbus_source_calls = 0;
     g_mock_vbus_source_last = false;
@@ -3205,7 +3208,7 @@ static bool test_tc_toggle_done_audio_rearms_toggle(void) {
     return true;
 }
 
-// docs/type-c.md §9: the re-arm is a configuration write like any other.
+// docs/type-c.md §10: the re-arm is a configuration write like any other.
 // Refused, it is marked pending and the tick puts it on the chip later;
 // without that Unattached has no timer and the port would sit toggle-less.
 static bool test_tc_toggle_rearm_after_audio_is_retried_when_refused(void) {
@@ -8490,6 +8493,10 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
     TEST_ASSERT(ppm->pe_typec_only);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(g_mock_vbus_source_last);
+    // Only the Power Path's look for VBUS after the supply went on is left.
+    g_mock_time_ms += 275;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pwr_vbus_up);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
 
     ucsi_ppm_free(ppm);
@@ -10329,12 +10336,195 @@ static bool test_pe_src_error_is_error_recovery(void) {
 
 // A supply the product did not take off holds the port in Error Recovery,
 // asked off again, and tErrorRecovery runs from when it went.
+// Power Path (docs/type-c.md §9).
+
+// Source at 9 V on a contract, the 5 V + 9 V list advertised.
+static UcsiPpm* mock_src_ready_at_9v(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    return ppm;
+}
+
+// A Soft_Reset from the sink: Accepted, the advertisement goes out again with
+// the supply still at the contract's voltage.
+static void simulate_src_soft_reset_rx(UcsiPpm* ppm) {
+    g_test_partner_msg_id = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+    simulate_tx_success(ppm); // the Accept
+}
+
+static bool test_pwr_src_rejected_at_9v_without_contract_is_a_hard_reset(void) {
+    UcsiPpm* ppm = mock_src_ready_at_9v();
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 9000u);
+    simulate_src_soft_reset_rx(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    simulate_tx_success(ppm); // the advertisement
+
+    const uint32_t bad = make_request_rdo(5u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &bad, 1);
+    simulate_tx_success(ppm); // the Reject
+    TEST_ASSERT(!ppm->pe_src_wait_new_caps);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
+    UcsiPpm* ppm = mock_src_ready_at_9v();
+    simulate_src_soft_reset_rx(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    // nCapsCount advertisements without a GoodCRC.
+    ppm->pe_src_caps_acked = false;
+    ppm->pe_caps_counter = 50u; // nCapsCount
+    g_mock_time_ms += 200;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_typec_only);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pwr_src_commit_needs_the_comparator_to_see_rd(void) {
+    // At Rp 3 A BC_LVL 0b11 is both an Rd and an open CC: the commit asks
+    // the comparator before VBUS goes on.
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    const Fusb302Status0RegBits s0 = {.bc_lvl = 0b11u, .comp = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    g_mock_vbus_source_calls = 0;
+    g_mock_time_ms = 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) != UcsiPpmStateAttachedSrc);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_cmd_set_pdos_refuses_source_voltages_too_close(void) {
+    UcsiPpm* ppm = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    ucsi_ppm_init(ppm, &cfg);
+    const uint8_t count = ppm->config.source_caps.count;
+
+    // A sink cannot tell 5.5 V from 5 V within the tolerances.
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(5500, 3000, false, false, false, false),
+    };
+    send_set_pdos(ppm, true, pdos, 2u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    TEST_ASSERT(ppm->config.source_caps.count == count);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pwr_soft_reset_during_pr_swap_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    mock_src_initiate_pr_swap(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(g_mock_vbus_discharge_last);
+
+    // Our VBUS is already off: a Soft_Reset cannot bring the swap back.
+    g_test_partner_msg_id = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(!g_mock_vbus_discharge_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pwr_our_vbus_lost_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    g_mock_time_ms += 300;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pwr_vbus_up);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+
+    // The Rd is still there, our supply is on, VBUS is gone: an overload.
+    g_mock_vbus_mv = 0u;
+    simulate_vbus_changed(ppm, false);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pwr_vbus_not_up_in_time_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_vbus_source_dead = true;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_time_ms = 150;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 275u);
+
+    g_mock_time_ms += 270;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pwr_vbus_back_before_our_supply_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const uint32_t rdo = make_request_rdo(1u, 3000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    g_mock_time_ms += 600; // PSTransition
+    ucsi_ppm_tick(ppm);
+    simulate_hard_reset_sent(ppm);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm); // VBUS off
+    mock_set_vbus_above_safe0v(false);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm); // drained
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+
+    // Someone else's VBUS while we wait out tSrcRecover.
+    mock_set_vbus_above_safe0v(true);
+    g_mock_vbus_source_calls = 0;
+    g_mock_time_ms += 760;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_tc_supply_that_stays_on_holds_error_recovery(void) {
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     g_mock_vbus_source_off_fails = 3;
     ucsi_ppm_tc_connector_reset(ppm);
     TEST_ASSERT(g_mock_vbus_source_last);
-    TEST_ASSERT(ucsi_ppm_tc_next_timeout_ms(ppm) <= 10u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
     g_mock_time_ms += 100;
@@ -10368,14 +10558,15 @@ static bool test_tc_supply_that_stays_on_holds_error_recovery(void) {
     for(unsigned from_recovery = 0; from_recovery < 2u; from_recovery++) {
         ucsi_ppm_free(ppm);
         ppm = mock_src_ready_rp_1a5();
-        g_mock_vbus_source_off_fails = 2;
+        // The reset's own teardown asks the owed off once more.
+        g_mock_vbus_source_off_fails = from_recovery ? 3u : 2u;
         if(from_recovery) {
             ucsi_ppm_tc_connector_reset(ppm);
             TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
         }
         TEST_ASSERT(ucsi_ppm_reset(ppm) == UcsiPpmStatusOk);
         TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
-        TEST_ASSERT(ppm->tc_vbus_source_off_pending);
+        TEST_ASSERT(ppm->pwr_off_pending);
         g_mock_time_ms += 120;
         ucsi_ppm_tick(ppm);
         TEST_ASSERT(g_mock_vbus_source_last);
@@ -10383,7 +10574,7 @@ static bool test_tc_supply_that_stays_on_holds_error_recovery(void) {
         g_mock_time_ms += 10;
         ucsi_ppm_tick(ppm);
         TEST_ASSERT(!g_mock_vbus_source_last);
-        TEST_ASSERT(!ppm->tc_vbus_source_off_pending);
+        TEST_ASSERT(!ppm->pwr_off_pending);
         TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
         g_mock_time_ms += 100;
         ucsi_ppm_tick(ppm);
@@ -13119,6 +13310,14 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_hard_reset_vbus_never_drains_is_error_recovery),
     TEST_ENTRY(test_pe_src_error_is_error_recovery),
     TEST_ENTRY(test_tc_supply_that_stays_on_holds_error_recovery),
+    TEST_ENTRY(test_pwr_src_rejected_at_9v_without_contract_is_a_hard_reset),
+    TEST_ENTRY(test_pwr_src_unanswered_at_9v_is_a_hard_reset),
+    TEST_ENTRY(test_pwr_src_commit_needs_the_comparator_to_see_rd),
+    TEST_ENTRY(test_cmd_set_pdos_refuses_source_voltages_too_close),
+    TEST_ENTRY(test_pwr_soft_reset_during_pr_swap_is_error_recovery),
+    TEST_ENTRY(test_pwr_our_vbus_lost_is_error_recovery),
+    TEST_ENTRY(test_pwr_vbus_not_up_in_time_is_error_recovery),
+    TEST_ENTRY(test_pwr_vbus_back_before_our_supply_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_snk_rp_not_asserted_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_src_rd_not_asserted_is_error_recovery),
     TEST_ENTRY(test_pe_pr_swap_src_source_on_timeout_is_error_recovery),
