@@ -8874,6 +8874,54 @@ static bool test_pe_src_caps_exhausted_settles_type_c_only(void) {
     return true;
 }
 
+// A new source list for a partner that turns out Type-C only: stored, nothing
+// left waiting for an AMS that cannot start, and the next advertisement
+// carries it.
+static bool test_pe_src_set_pdos_for_a_type_c_only_partner(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    const Fusb302Status0RegBits s0 = {.vbusok = 1};
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    for(unsigned i = 0; i < 3u; ++i) {
+        mock_txns_reset();
+        g_mock_time_ms += 200;
+        ucsi_ppm_tick(ppm);
+    }
+    const uint32_t list[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 1500, true, false, true, true),
+    };
+    // Parked behind the advertisement the partner may hold.
+    send_set_pdos(ppm, true, list, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    for(unsigned i = 0; i < 60u; ++i) {
+        mock_txns_reset();
+        g_mock_time_ms += 200;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ppm->pe_typec_only);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+
+    // And one set after the conclusion.
+    send_set_pdos(ppm, true, list, 1u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_PING, NULL, 0);
+    mock_txns_reset();
+    g_mock_time_ms += 150;
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA);
+    TEST_ASSERT(idx >= 0);
+    const uint8_t* fifo = &g_mock_txns[idx].data[1];
+    const uint16_t hdr = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
+    TEST_ASSERT(((hdr >> 12) & 0x7u) == 1u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A partner that Hard Resets speaks PD: the source that settled for Type-C
 // only advertises again.
 static bool test_pe_src_partner_hard_reset_ends_type_c_only(void) {
@@ -9062,6 +9110,42 @@ static bool test_pe_dr_swap_received_accepted_flips_data_role(void) {
     const uint16_t hdr = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
     TEST_ASSERT((hdr & (1u << 5)) == 0u); // Port Data Role = UFP
     TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_PARTNER_CHANGED);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static void send_set_uor_initiate(UcsiPpm* ppm, bool to_dfp) {
+    uint8_t payload[7] = {0};
+    pack_role3(&payload[1], &payload[2], to_dfp ? 0x01u : 0x02u);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    uint8_t op = UCSI_PPM_OPCODE_SET_UOR;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+}
+
+// SET_UOR for DFP while our Accept to the partner's DR_Swap is on its way:
+// the swap waits for it, and once it makes us DFP none of ours is needed.
+static bool test_pe_set_uor_waits_for_our_dr_swap_accept(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    mock_i2c_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending);
+
+    send_set_uor_initiate(ppm, true);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_COMMAND_COMPLETED);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
+
+    simulate_tx_success(ppm); // the Accept
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -14755,6 +14839,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_soft_reset_timeout_escalates_to_hard_reset),
     TEST_ENTRY(test_pe_src_retry_fail_retries_caps_instead_of_resetting),
     TEST_ENTRY(test_pe_src_caps_exhausted_settles_type_c_only),
+    TEST_ENTRY(test_pe_src_set_pdos_for_a_type_c_only_partner),
     TEST_ENTRY(test_pe_src_partner_hard_reset_ends_type_c_only),
     TEST_ENTRY(test_pe_src_acknowledged_caps_without_request_is_a_hard_reset),
     TEST_ENTRY(test_pe_src_unacknowledged_caps_keep_the_150_ms_cadence),
@@ -14765,6 +14850,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_soft_reset_rx_resets_state_before_dedup),
 
     TEST_ENTRY(test_pe_dr_swap_received_accepted_flips_data_role),
+    TEST_ENTRY(test_pe_set_uor_waits_for_our_dr_swap_accept),
     TEST_ENTRY(test_pe_hard_reset_puts_the_data_role_back),
     TEST_ENTRY(test_tc_rebuild_keeps_the_swapped_data_role),
     TEST_ENTRY(test_pe_dr_swap_received_rejected_by_policy),

@@ -246,6 +246,18 @@ static void pe_flush_pr_swap_notify(UcsiPpm* ppm) {
 
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
 
+// A partner that does not speak PD: no AMS of ours can start. A parked
+// advertisement is moot, the list stays for the next one; anything else
+// parked is lost.
+static void pe_enter_typec_only(UcsiPpm* ppm) {
+    ppm->pe_typec_only = true;
+    pe_flush_pr_swap_notify(ppm);
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsSrcCaps) {
+        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    }
+    pe_drop_deferred_ams(ppm, "the partner does not speak pd");
+}
+
 // Both bounds at once: the lower current, VBUS at any of their voltages.
 static void pe_snk_bound_merge(UcsiPpmPeSnkBound* into, const UcsiPpmPeSnkBound* bound) {
     if(!into->active) {
@@ -333,15 +345,13 @@ static void pe_request_hard_reset(UcsiPpm* ppm) {
             // The source is non-responsive (PD R3.2 §9.2.4.8). Not Error: a
             // plain USB host is a good power source at what Rp allows.
             UCSI_LOG_I(ppm, "partner is not PD capable, staying a type-c only sink");
-            ppm->pe_typec_only = true;
-            pe_flush_pr_swap_notify(ppm);
+            pe_enter_typec_only(ppm);
             return;
         }
         if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities) {
             // Type-C only, as after nCapsCount (docs/policy-engine.md §3).
             UCSI_LOG_I(ppm, "partner is not PD capable, staying a type-c only source");
-            ppm->pe_typec_only = true;
-            pe_flush_pr_swap_notify(ppm);
+            pe_enter_typec_only(ppm);
             return;
         }
         UCSI_LOG_E(ppm, "hard reset counter exhausted → Error");
@@ -1323,6 +1333,13 @@ static bool pe_in_ready(const UcsiPpm* ppm) {
     return ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSrcReady;
 }
 
+// Whether an AMS of ours may begin: Ready, with no answer of ours that ends
+// the partner's AMS still on its way. Our DR_Swap Accept flips the role only
+// once it is through, and a swap started before that would undo it.
+static bool pe_ams_free(const UcsiPpm* ppm) {
+    return pe_in_ready(ppm) && !ppm->pe_dr_swap_accept_pending;
+}
+
 bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm) {
     return ppm->pe_contract.in_place;
 }
@@ -2262,15 +2279,16 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     if(kind == PeDeferredAmsNone) {
         // A capability query of ours goes, or is parked, from Ready with a
         // contract (docs/policy-engine.md §5).
-        if(ppm->pe_contract.in_place && pe_in_ready(ppm) && pe_partner_query_next(ppm) != 0u) {
+        if(ppm->pe_contract.in_place && pe_ams_free(ppm) && pe_partner_query_next(ppm) != 0u) {
             (void)pe_query_partner_caps(ppm);
         }
         return;
     }
 
-    // The replay waits for Ready: the initiators below refuse any other state.
-    // The give-up window and tSinkTx count from Ready.
-    if(!pe_in_ready(ppm)) {
+    // The replay waits for Ready with nothing of ours in flight; each
+    // initiator checks its goal again, so one reached meanwhile sends
+    // nothing. The give-up window and tSinkTx count from then.
+    if(!pe_ams_free(ppm)) {
         ppm->pe_deferred_ams_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
         return;
     }
@@ -2368,7 +2386,7 @@ static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
     if(type == 0u || !ppm->pe_contract.in_place) {
         return UcsiPpmStatusInvalidArg;
     }
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPartnerCaps, 0u, false);
     }
     ppm->pe_ams_opm = false;
@@ -2436,7 +2454,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
         return UcsiPpmStatusOk;
     }
 
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsRenegotiate, operating_current_ma, false);
     }
     ppm->pe_ams_opm = true;
@@ -2458,7 +2476,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
     if(!ppm->pe_contract.in_place) {
         return UcsiPpmStatusInvalidArg;
     }
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, to_dfp);
     }
     ppm->pe_ams_opm = true;
@@ -2478,7 +2496,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
     if(!ppm->pe_contract.in_place || ppm->tc_role_is_src) {
         return UcsiPpmStatusInvalidArg;
     }
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPrSwapToSource, 0u, false);
     }
     ppm->pe_ams_opm = true;
@@ -2498,7 +2516,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
     if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
         return UcsiPpmStatusInvalidArg;
     }
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsPrSwapToSink, 0u, false);
     }
     ppm->pe_ams_opm = true;
@@ -2518,7 +2536,7 @@ static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
     if(!ppm->pe_contract.in_place || !ppm->tc_role_is_src) {
         return UcsiPpmStatusInvalidArg;
     }
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsSrcCaps, 0u, false);
     }
     ppm->pe_ams_opm = true;
@@ -2570,6 +2588,10 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
     // were cut from a list that no longer exists.
     ppm->pe_src_max_power_mw = 0u;
     ppm->pe_src_max_current_ma = 0u;
+    // Stored for the next advertisement, if the partner ever speaks PD.
+    if(ppm->pe_typec_only) {
+        return UcsiPpmStatusOk;
+    }
     if(ppm->pe_src_wait_new_caps) {
         // PE_SRC_Wait_New_Capabilities -> PE_SRC_Send_Capabilities (PD R3.2
         // §9.2.3.13): the new list goes out at once, as the first one did.
@@ -2673,7 +2695,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
         }
         return UcsiPpmStatusOk;
     }
-    if(!pe_in_ready(ppm) || !pe_ams_start_allowed(ppm)) {
+    if(!pe_ams_free(ppm) || !pe_ams_start_allowed(ppm)) {
         return pe_defer_ams(ppm, PeDeferredAmsSnkReselect, 0u, false);
     }
     ppm->pe_ams_opm = true;
@@ -3149,8 +3171,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
                 // and Rp keeps the Type-C current. Error would disown a
                 // working connection to a flash drive.
                 UCSI_LOG_I(ppm, "partner is not PD capable, staying a type-c only source");
-                ppm->pe_typec_only = true;
-                pe_flush_pr_swap_notify(ppm);
+                pe_enter_typec_only(ppm);
             } else {
                 if(!pe_src_send_caps(ppm, true)) {
                     pe_to_error(ppm);
@@ -3284,7 +3305,8 @@ uint32_t ucsi_ppm_pe_next_timeout_ms(const UcsiPpm* ppm) {
         }
     }
 
-    if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone) {
+    // Until the AMS may begin, the event that frees it wakes us.
+    if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone && pe_ams_free(ppm)) {
         // As a source nothing else wakes us when tSinkTx runs out. As a sink
         // the BC_LVL interrupt releases it, but the give-up must be scheduled
         // too, or a source silent at SinkTxNG leaves the request forever.
