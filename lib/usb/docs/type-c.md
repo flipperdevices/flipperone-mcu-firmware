@@ -41,16 +41,16 @@ While Attached.SNK the stack tells the product what it may draw, through `sink_l
 
 | Situation | Limit | Voltage | Source tag |
 |---|---|---|---|
-| from the source's Accept to its PS_RDY (PE_SNK_Transition_Sink) | before a rise in voltage iSnkStdby (500 mA), PD R3.2 §7.2.3; otherwise the lower of the limit before and the new Request's current, §7.3. Never more than before the Accept | 0 | PdContract |
+| from our Request to the source's PS_RDY, Reject, Wait or Not_Supported | before a rise in voltage iSnkStdby (500 mA), PD R3.2 §7.2.3; otherwise the lower of the limit before and the new Request's current, §7.3. Never more than before the Request: the source may move once it has the Request, and a lost Accept does not tell us it did not | the voltage when the Request keeps it, otherwise 0 | PdContract |
 | a contract exists, whether or not an AMS is in flight | the negotiated operating current, or our own sink list's current at the contract voltage when that is lower: a list replaced since binds the draw even if the partner refuses the Request that follows it | the contract's | PdContract |
-| the contract or the transition ended with VBUS still up (a Soft_Reset, a Hard Reset before the source has dropped VBUS, a policy engine error), until a new contract or VBUS going away | the ended contract's current, capped by our sink list as above, or the transition's: Rp still says SinkTxOk or SinkTxNG there, not a current | the contract's, 0 after a transition | PdContract |
+| the contract or the transition ended with VBUS still up (a Soft_Reset, a Hard Reset before the source has dropped VBUS, a PS_RDY that never came, a policy engine error), until a new contract or VBUS going away | the lowest of the ended contract's and the transition's limits: Rp still says SinkTxOk or SinkTxNG there, not a current | the contract's, 0 after a transition | PdContract |
 | no contract otherwise, PD may still be negotiated | from the Rp advertisement: 500 mA for USB default, 1.5 A, 3 A | 0 | TypeC |
 | the policy engine has given up on PD | the same Rp number | 0 | TypeCOnly |
 | not attached as a sink | 0 | 0 | None |
 
-A lower current after an Accept is owed within tSnkStdby (15 ms), and the source does not wait for it. The policy engine looks at the acknowledgement then and logs a warning when the set is not in force yet; there is nothing else it can do about it.
+Where these overlap, a reset in the middle of a transition or a second Request before the first is answered, the lowest limit wins, and our sink list's current at each voltage VBUS may be at caps it. The limit is worked out again after every UCSI command, so a SET_PDOS that cuts the list binds at once, not with the next Request. A lower current after an Accept is owed within tSnkStdby (15 ms), and the source does not wait for it. The policy engine looks at the acknowledgement then and logs a warning when the set is not in force yet; there is nothing else it can do about it.
 
-VBUS going away under a contract with no Hard Reset of ours on the way and no PR_Swap ends the contract (policy-engine.md §7): the source dropped it on its own, and the limit that comes back with VBUS is what Rp says, not the old contract's.
+VBUS going away under a contract or a Request with no Hard Reset of ours on the way and no PR_Swap ends the contract and the Request (policy-engine.md §7): the source dropped it on its own, and the limit that comes back with VBUS is what Rp says, not the old contract's.
 
 "Given up on PD" is the policy engine's conclusion that the partner does not speak it: a sink that spent its Hard Reset budget waiting for Source_Capabilities, a source whose Source_Capabilities were never answered. It is withdrawn if the partner speaks PD after all.
 

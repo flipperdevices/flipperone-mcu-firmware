@@ -992,6 +992,9 @@ void ucsi_ppm_cmd_dispatch(UcsiPpm* ppm) {
     }
     cci_store(ppm, result_cci | (cci_load(ppm) & UCSI_PPM_CCI_CONNECTOR_CHANGE_MASK));
     ppm->cmd_state = stays_idle ? UcsiPpmCmdStateIdle : UcsiPpmCmdStateWaitForAck;
+    // A policy that lowers what we may draw binds from the command, not from
+    // the next tick (docs/type-c.md §3).
+    ucsi_ppm_tc_update_sink_limits(ppm);
 
     // The only trace of the OPM on this side, and rare enough for info.
     UCSI_LOG_I(

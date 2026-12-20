@@ -246,25 +246,36 @@ static void pe_flush_pr_swap_notify(UcsiPpm* ppm) {
 
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
 
-static bool pe_snk_in_transition(const UcsiPpm* ppm) {
-    return ppm->pe_snk_transition && ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy;
+// Both bounds at once: the lower current, VBUS at any of their voltages.
+static void pe_snk_bound_merge(UcsiPpmPeSnkBound* into, const UcsiPpmPeSnkBound* bound) {
+    if(!into->active) {
+        *into = *bound;
+        return;
+    }
+    into->lo_mv = into->lo_mv < bound->lo_mv ? into->lo_mv : bound->lo_mv;
+    into->hi_mv = into->hi_mv > bound->hi_mv ? into->hi_mv : bound->hi_mv;
+    into->ma = into->ma < bound->ma ? into->ma : bound->ma;
 }
 
-// The contract or the transition is about to end with VBUS still up.
+// The contract is about to end with VBUS still at its voltage.
 static void pe_snk_hold_limit(UcsiPpm* ppm) {
-    if(ppm->tc_role_is_src || ppm->tc_vbus_lost) {
+    if(ppm->tc_role_is_src || ppm->tc_vbus_lost || !ppm->pe_contract.in_place) {
         return;
     }
-    if(pe_snk_in_transition(ppm)) {
-        ppm->pe_snk_held_limit_mv = 0u;
-        ppm->pe_snk_held_limit_ma = ppm->pe_snk_transition_ma;
-    } else if(ppm->pe_contract.in_place) {
-        ppm->pe_snk_held_limit_mv = ppm->pe_contract.voltage_mv;
-        ppm->pe_snk_held_limit_ma = ppm->pe_contract.current_ma;
-    } else {
-        return;
-    }
-    ppm->pe_snk_held_limit_valid = true;
+    const UcsiPpmPeSnkBound terms = {
+        .active = true,
+        .lo_mv = ppm->pe_contract.voltage_mv,
+        .hi_mv = ppm->pe_contract.voltage_mv,
+        .ma = ppm->pe_contract.current_ma,
+    };
+    pe_snk_bound_merge(&ppm->pe_snk_held, &terms);
+}
+
+// VBUS went away, or the port stopped sinking: nothing bounds the draw now.
+static void pe_snk_bounds_clear(UcsiPpm* ppm) {
+    ppm->pe_snk_moving.active = false;
+    ppm->pe_snk_held.active = false;
+    ppm->pe_snk_transition_check_due = false;
 }
 
 // Ends the contract and the Request behind it. The OPM reads the contract
@@ -273,7 +284,6 @@ static void pe_snk_hold_limit(UcsiPpm* ppm) {
 static void pe_contract_end(UcsiPpm* ppm, bool tell_opm) {
     const bool was_in_place = ppm->pe_contract.in_place;
     memset(&ppm->pe_contract, 0, sizeof(ppm->pe_contract));
-    ppm->pe_snk_transition = false;
     ppm->pe_requested_pdo_index = 0u;
     ppm->pe_current_rdo = 0u;
     if(was_in_place && tell_opm) {
@@ -624,11 +634,12 @@ static uint16_t pe_sink_allowance_ma(const UcsiPpm* ppm, uint16_t voltage_mv) {
     return 0u;
 }
 
-// PE_SNK_Transition_Sink (PD R3.2 §7.2.3, §7.3, docs/type-c.md §3): from the
-// Accept to PS_RDY the source may move at any time, so we draw iSnkStdby
-// before a rise in voltage and the lower of the old and the new current
-// otherwise. Nothing ever raises the limit here.
-static void pe_snk_transition_begin(UcsiPpm* ppm) {
+// PE_SNK_Transition_Sink (PD R3.2 §7.2.3, §7.3, docs/type-c.md §3): the
+// source may move as soon as it has our Request, and its Accept may be lost
+// on the bus, so from the Request on we draw iSnkStdby before a rise in
+// voltage and the lower of the old and the new current otherwise. Nothing
+// ever raises the limit here.
+static void pe_snk_moving_begin(UcsiPpm* ppm) {
     const uint16_t old_mv = ppm->pe_contract.in_place ? ppm->pe_contract.voltage_mv : PE_VSAFE5V_MV;
     uint16_t new_mv = old_mv;
     const uint8_t pos = ppm->pe_requested_pdo_index;
@@ -636,24 +647,28 @@ static void pe_snk_transition_begin(UcsiPpm* ppm) {
         new_mv = ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]);
     }
     uint16_t new_ma = (uint16_t)(((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & RDO_CURRENT_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
-    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, new_mv);
-    if(allowed_ma < new_ma) {
-        new_ma = allowed_ma;
-    }
     if(new_mv > old_mv && PE_SNK_STANDBY_MA < new_ma) {
         new_ma = PE_SNK_STANDBY_MA;
     }
     const uint16_t now_ma = ppm->sink_limits_valid ? ppm->sink_limits.current_ma : new_ma;
-    ppm->pe_snk_transition = true;
-    ppm->pe_snk_transition_ma = new_ma < now_ma ? new_ma : now_ma;
-    ppm->pe_snk_transition_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-    ppm->pe_snk_transition_check_due = ppm->config.sink_limits != NULL && ppm->pe_snk_transition_ma < now_ma;
+    // A Request still unanswered may have been taken: its bound stays.
+    if(ppm->pe_snk_moving.active) {
+        pe_snk_bound_merge(&ppm->pe_snk_held, &ppm->pe_snk_moving);
+    }
+    ppm->pe_snk_moving = (UcsiPpmPeSnkBound){
+        .active = true,
+        .lo_mv = old_mv < new_mv ? old_mv : new_mv,
+        .hi_mv = old_mv < new_mv ? new_mv : old_mv,
+        .ma = new_ma < now_ma ? new_ma : now_ma,
+    };
+    ppm->pe_snk_transition_check_due = ppm->config.sink_limits != NULL && ppm->pe_snk_moving.ma < now_ma;
 }
 
-// The product owes its acknowledgement of the lower limit by tSnkStdby; the
-// source does not wait for it, so all we can do is say it came late.
+// The product owes its acknowledgement of the lower limit by tSnkStdby from
+// the Accept; the source does not wait for it, so all we can do is say it
+// came late.
 static void pe_snk_transition_check(UcsiPpm* ppm) {
-    if(!pe_snk_in_transition(ppm) || !ppm->pe_snk_transition_check_due) {
+    if(ppm->pe_state != (int)UcsiPpmPeSnkWaitForPsRdy || !ppm->pe_snk_transition_check_due) {
         return;
     }
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -662,12 +677,12 @@ static void pe_snk_transition_check(UcsiPpm* ppm) {
     }
     ppm->pe_snk_transition_check_due = false;
     if(__atomic_load_n(&ppm->sink_limits_applied_seq, __ATOMIC_SEQ_CST) != ppm->sink_limits.seq) {
-        UCSI_LOG_W(ppm, "sink limit %u mA not in force %u ms after the accept", (unsigned)ppm->pe_snk_transition_ma, (unsigned)PE_SNK_STANDBY_MS);
+        UCSI_LOG_W(ppm, "sink limit %u mA not in force %u ms after the accept", (unsigned)ppm->sink_limits.current_ma, (unsigned)PE_SNK_STANDBY_MS);
     }
 }
 
 static uint32_t pe_snk_transition_check_remaining_ms(const UcsiPpm* ppm) {
-    if(!pe_snk_in_transition(ppm) || !ppm->pe_snk_transition_check_due) {
+    if(ppm->pe_state != (int)UcsiPpmPeSnkWaitForPsRdy || !ppm->pe_snk_transition_check_due) {
         return UCSI_PPM_NO_TIMEOUT;
     }
     const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_snk_transition_at_ms);
@@ -744,6 +759,7 @@ static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo) {
 
     ppm->pe_requested_pdo_index = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
     ppm->pe_current_rdo = rdo;
+    pe_snk_moving_begin(ppm);
     // Whatever Wait we were serving out is overtaken by this Request, a
     // retry already parked for SinkTxOk included: its RDO names the list
     // this Request may have replaced.
@@ -1056,8 +1072,7 @@ static void pe_commit_contract(UcsiPpm* ppm) {
         return;
     }
     const uint32_t pdo = ppm->pe_received_pdos[idx - 1u];
-    ppm->pe_snk_held_limit_valid = false;
-    ppm->pe_snk_transition = false;
+    pe_snk_bounds_clear(ppm);
     ppm->pe_contract.voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
     const uint16_t op_units = (uint16_t)((ppm->pe_current_rdo >> RDO_OP_CURRENT_SHIFT) & 0x3FFu);
     ppm->pe_contract.current_ma = (uint16_t)(op_units * PDO_FIXED_CURRENT_UNIT_MA);
@@ -1469,7 +1484,7 @@ static bool pe_pr_swap_snk_vbus_is_off(UcsiPpm* ppm) {
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On.
 static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     ppm->pe_pr_swap_snk_source_off = false;
-    ppm->pe_snk_held_limit_valid = false;
+    pe_snk_bounds_clear(ppm);
     // The partner's Source_Capabilities were ours to evaluate as a
     // sink; as a source they are asked for (docs/policy-engine.md §5).
     ppm->pe_partner_src_known = false;
@@ -1601,8 +1616,11 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         if(type == PD_MSG_TYPE_ACCEPT) {
             pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForPsRdy);
             pe_arm_timer(ppm);
-            pe_snk_transition_begin(ppm);
+            ppm->pe_snk_transition_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
         } else if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
+            // The source stays where it was.
+            ppm->pe_snk_moving.active = false;
+            ppm->pe_snk_transition_check_due = false;
             // PD R3.2 §9.2.4.5; a Not_Supported is taken as a refusal too.
             // Without an Explicit Contract, PE_SNK_Wait_for_Capabilities,
             // where SinkWaitCapTimer decides.
@@ -1735,8 +1753,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
 
 UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     pe_set_state(ppm, (int)UcsiPpmPeStateIdle);
-    ppm->pe_snk_held_limit_valid = false;
-    ppm->pe_snk_transition = false;
+    pe_snk_bounds_clear(ppm);
     ppm->pe_dr_swap_accept_pending = false;
     ppm->pe_timer_start_ms = 0u;
     memset(ppm->pe_received_pdos, 0, sizeof(ppm->pe_received_pdos));
@@ -2658,43 +2675,56 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
-// Terms are capped by our own sink list at their voltage: a list replaced
-// since binds us whether or not the partner granted the Request after it.
-static uint16_t pe_sink_capped_ma(const UcsiPpm* ppm, uint16_t current_ma, uint16_t voltage_mv) {
-    const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, voltage_mv);
-    return current_ma < allowed_ma ? current_ma : allowed_ma;
-}
-
+// Every bound in force, each capped by our own sink list at its voltages: a
+// list replaced since binds us whether or not the partner granted the
+// Request after it (docs/type-c.md §3).
 bool ucsi_ppm_pe_sink_limits(const UcsiPpm* ppm, uint16_t* current_ma, uint16_t* voltage_mv) {
-    if(pe_snk_in_transition(ppm)) {
-        *current_ma = ppm->pe_snk_transition_ma;
-        *voltage_mv = 0u;
-        return true;
-    }
+    UcsiPpmPeSnkBound all = {.active = false};
     if(ppm->pe_contract.in_place) {
-        *current_ma = pe_sink_capped_ma(ppm, ppm->pe_contract.current_ma, ppm->pe_contract.voltage_mv);
-        *voltage_mv = ppm->pe_contract.voltage_mv;
-        return true;
+        const UcsiPpmPeSnkBound terms = {
+            .active = true,
+            .lo_mv = ppm->pe_contract.voltage_mv,
+            .hi_mv = ppm->pe_contract.voltage_mv,
+            .ma = ppm->pe_contract.current_ma,
+        };
+        pe_snk_bound_merge(&all, &terms);
     }
-    if(ppm->pe_snk_held_limit_valid) {
-        const uint16_t mv = ppm->pe_snk_held_limit_mv;
-        *current_ma = mv != 0u ? pe_sink_capped_ma(ppm, ppm->pe_snk_held_limit_ma, mv) : ppm->pe_snk_held_limit_ma;
-        *voltage_mv = mv;
-        return true;
+    if(ppm->pe_snk_held.active) {
+        pe_snk_bound_merge(&all, &ppm->pe_snk_held);
     }
-    return false;
+    if(ppm->pe_snk_moving.active) {
+        pe_snk_bound_merge(&all, &ppm->pe_snk_moving);
+    }
+    if(!all.active) {
+        return false;
+    }
+    uint16_t ma = all.ma;
+    const uint16_t lo_allowed_ma = pe_sink_allowance_ma(ppm, all.lo_mv);
+    const uint16_t hi_allowed_ma = pe_sink_allowance_ma(ppm, all.hi_mv);
+    ma = ma < lo_allowed_ma ? ma : lo_allowed_ma;
+    ma = ma < hi_allowed_ma ? ma : hi_allowed_ma;
+    *current_ma = ma;
+    // A voltage only when VBUS has one place to be.
+    *voltage_mv = all.lo_mv == all.hi_mv ? all.lo_mv : 0u;
+    return true;
 }
 
 void ucsi_ppm_pe_on_vbus_lost(UcsiPpm* ppm) {
-    ppm->pe_snk_held_limit_valid = false;
+    pe_snk_bounds_clear(ppm);
     // Our own Hard Reset is on its way: its restart ends the contract.
-    if(!ppm->pe_contract.in_place || ppm->pe_state == (int)UcsiPpmPePendingHardResetSent) {
+    if(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent) {
+        return;
+    }
+    // A Request in flight was made of a VBUS that is gone: whatever answer
+    // to it comes later is stale (docs/policy-engine.md §7).
+    const bool negotiating = ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept || ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy;
+    if(!ppm->pe_contract.in_place && !negotiating) {
         return;
     }
     // No Hard Reset, no swap: the source dropped VBUS on its own, and the
-    // contract went with it. Whatever comes back starts from scratch
-    // (docs/policy-engine.md §7).
-    UCSI_LOG_W(ppm, "vbus lost under a contract, no reset: contract dropped");
+    // contract and the negotiation went with it. Whatever comes back starts
+    // from scratch.
+    UCSI_LOG_W(ppm, "vbus lost under a contract or a request, no reset: dropped");
     (void)ucsi_ppm_prl_soft_reset(ppm);
     pe_restart_after_reset(ppm, false);
 }

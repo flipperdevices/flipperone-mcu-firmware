@@ -19,6 +19,16 @@
         }                                                                 \
     } while(0)
 
+// The first unsafe thing a mock saw the port do, at the moment it did it;
+// the runner fails the test on it.
+static const char* g_mock_violation = NULL;
+
+static void mock_violation(bool ok, const char* what) {
+    if(!ok && !g_mock_violation) {
+        g_mock_violation = what;
+    }
+}
+
 static uint32_t stub_time_ms(void* ctx) {
     (void)ctx;
     return 0;
@@ -75,8 +85,12 @@ static bool g_mock_vbus_source_refuses = false;
 static unsigned g_mock_vbus_source_off_fails = 0;
 // The switch closes but VBUS stays where it was: a shorted or dead OTG rail.
 static bool g_mock_vbus_source_dead = false;
+// The voltage our supply was last told to make.
+static uint16_t g_mock_rail_target_mv = 0;
+static bool g_mock_vbus_discharge_last = false;
 static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
     (void)ctx;
+    mock_violation(!value || !g_mock_vbus_discharge_last, "supply on with the discharge on");
     g_mock_vbus_source_calls++;
     g_mock_vbus_source_at_ms = g_mock_time_ms;
     if(value && g_mock_vbus_source_refuses) {
@@ -87,17 +101,29 @@ static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
         return false;
     }
     g_mock_vbus_source_last = value;
-    if(value && !g_mock_vbus_source_dead) {
-        g_mock_vbus_mv = 5000u;
+    if(value) {
+        g_mock_rail_target_mv = 5000u;
+        if(!g_mock_vbus_source_dead) {
+            g_mock_vbus_mv = 5000u;
+        }
     }
     return true;
 }
 
 static int g_mock_vbus_discharge_calls = 0;
-static bool g_mock_vbus_discharge_last = false;
+// Offs the discharge switch ignores: it stays on.
+static unsigned g_mock_discharge_off_refusals = 0;
+static bool mock_sweep_discharge_off_fails(void);
 static void mock_gpio_write_vbus_discharge(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_discharge_calls++;
+    if(!value && g_mock_discharge_off_refusals > 0u) {
+        g_mock_discharge_off_refusals--;
+        return;
+    }
+    if(!value && mock_sweep_discharge_off_fails()) {
+        return;
+    }
     g_mock_vbus_discharge_last = value;
 }
 
@@ -106,6 +132,10 @@ static uint32_t g_mock_psu_at_ms = 0;
 static uint16_t g_mock_psu_last_voltage_mv = 0;
 static uint16_t g_mock_psu_last_current_ma = 0;
 static bool g_mock_psu_rail_lags = false;
+// The rail reaches a new setting this long after it: 0 at once.
+static uint32_t g_mock_psu_rail_delay_ms = 0;
+static bool g_mock_rail_moving = false;
+static uint32_t g_mock_rail_set_at_ms = 0;
 static bool g_mock_psu_refuses = false;
 static UcsiPpmStatus
     mock_power_supply_set(void* ctx, uint16_t voltage_mv, uint16_t current_limit_ma) {
@@ -115,8 +145,21 @@ static UcsiPpmStatus
     g_mock_psu_last_voltage_mv = voltage_mv;
     g_mock_psu_last_current_ma = current_limit_ma;
     if(g_mock_psu_refuses) return UcsiPpmStatusHalError;
-    if(!g_mock_psu_rail_lags) g_mock_vbus_mv = voltage_mv;
+    g_mock_rail_target_mv = voltage_mv;
+    if(g_mock_psu_rail_delay_ms != 0u) {
+        g_mock_rail_moving = true;
+        g_mock_rail_set_at_ms = g_mock_time_ms;
+    } else if(!g_mock_psu_rail_lags) {
+        g_mock_vbus_mv = voltage_mv;
+    }
     return UcsiPpmStatusOk;
+}
+
+static void mock_rail_follow(void) {
+    if(g_mock_rail_moving && (uint32_t)(g_mock_time_ms - g_mock_rail_set_at_ms) >= g_mock_psu_rail_delay_ms) {
+        g_mock_rail_moving = false;
+        g_mock_vbus_mv = g_mock_rail_target_mv;
+    }
 }
 
 static int g_mock_alert_calls = 0;
@@ -168,6 +211,19 @@ static bool sweep_txn_fails(void) {
     return g_sweep_txns == g_sweep_fail_at;
 }
 
+// Discharge offs count too: the one at g_sweep_discharge_fail_at is
+// ignored by the switch.
+static unsigned g_sweep_discharge_offs = 0;
+static unsigned g_sweep_discharge_fail_at = 0;
+
+static bool mock_sweep_discharge_off_fails(void) {
+    if(!g_sweep_on) {
+        return false;
+    }
+    g_sweep_discharge_offs++;
+    return g_sweep_discharge_offs == g_sweep_discharge_fail_at;
+}
+
 static bool sweep_int_latched(void) {
     return g_sweep_on && (g_mock_regs[Fusb302RegInterrupt] | g_mock_regs[Fusb302RegInterruptA] | g_mock_regs[Fusb302RegInterruptB]) != 0u;
 }
@@ -177,6 +233,122 @@ static void sweep_txns_wrap(void) {
     if(g_sweep_on && g_mock_txn_count >= MOCK_I2C_MAX_TXNS) {
         g_mock_txns[0] = g_mock_txns[g_mock_txn_count - 1u];
         g_mock_txn_count = 1u;
+    }
+}
+
+// What the partner lets us draw as a sink, kept from the frames on the wire
+// rather than from the port: the contract's terms, and from the Accept of
+// our Request to PS_RDY the transition's (PD R3.2 §7.2.3: iSnkStdby before a
+// rise in voltage, the lower of the old and the new current otherwise). Our
+// own sink list, as SET_PDOS last set it, caps both at its voltages.
+#define MOCK_SNK_STANDBY_MA 500u
+
+typedef struct {
+    uint16_t mv; // 0: no terms
+    uint16_t ma;
+} MockSnkTerms;
+
+static MockSnkTerms g_mock_snk_terms;
+static bool g_mock_snk_moving;
+static MockSnkTerms g_mock_snk_moving_to;
+static uint16_t g_mock_snk_moving_ma;
+static uint32_t g_mock_partner_pdos[UCSI_PPM_MAX_PDOS];
+static uint8_t g_mock_partner_pdo_count;
+static uint32_t g_mock_own_snk_pdos[UCSI_PPM_MAX_PDOS];
+static uint8_t g_mock_own_snk_pdo_count;
+// The header of the frame we last sent, 0 before any, and its first object.
+static uint16_t g_mock_sent_hdr;
+static uint32_t g_mock_sent_obj;
+
+static void mock_snk_terms_reset(void) {
+    memset(&g_mock_snk_terms, 0, sizeof(g_mock_snk_terms));
+    g_mock_snk_moving = false;
+}
+
+static uint16_t mock_min_ma(uint16_t a, uint16_t b) {
+    return a < b ? a : b;
+}
+
+static uint16_t mock_own_snk_cap_ma(uint16_t mv) {
+    for(uint8_t i = 0; i < g_mock_own_snk_pdo_count; i++) {
+        if(ucsi_ppm_pdo_fixed_voltage_mv(g_mock_own_snk_pdos[i]) == mv) {
+            return ucsi_ppm_pdo_fixed_current_ma(g_mock_own_snk_pdos[i]);
+        }
+    }
+    return UINT16_MAX;
+}
+
+// UINT16_MAX while nothing PD said bounds the draw.
+static uint16_t mock_snk_budget_ma(void) {
+    if(g_mock_snk_moving) {
+        const uint16_t from_mv = g_mock_snk_terms.mv != 0u ? g_mock_snk_terms.mv : 5000u;
+        return mock_min_ma(g_mock_snk_moving_ma, mock_min_ma(mock_own_snk_cap_ma(from_mv), mock_own_snk_cap_ma(g_mock_snk_moving_to.mv)));
+    }
+    if(g_mock_snk_terms.mv != 0u) {
+        return mock_min_ma(g_mock_snk_terms.ma, mock_own_snk_cap_ma(g_mock_snk_terms.mv));
+    }
+    return UINT16_MAX;
+}
+
+static bool mock_sent_is(uint8_t type, bool data) {
+    const uint8_t ndo = (uint8_t)((g_mock_sent_hdr >> 12) & 0x07u);
+    return g_mock_sent_hdr != 0u && (g_mock_sent_hdr & 0x1Fu) == type && (ndo != 0u) == data;
+}
+
+static void mock_snk_on_partner_msg(bool we_source, uint8_t type, const uint32_t* objects, uint8_t count) {
+    if(we_source) {
+        return;
+    }
+    if(count != 0u && type == PD_MSG_TYPE_SOURCE_CAPS_DATA) {
+        g_mock_partner_pdo_count = count <= UCSI_PPM_MAX_PDOS ? count : UCSI_PPM_MAX_PDOS;
+        memcpy(g_mock_partner_pdos, objects, g_mock_partner_pdo_count * sizeof(uint32_t));
+        return;
+    }
+    if(count != 0u) {
+        return;
+    }
+    if(type == PD_MSG_TYPE_ACCEPT && mock_sent_is(PD_MSG_TYPE_REQUEST_DATA, true)) {
+        const uint8_t pos = (uint8_t)((g_mock_sent_obj >> 28) & 0x07u);
+        if(pos == 0u || pos > g_mock_partner_pdo_count) {
+            return;
+        }
+        const MockSnkTerms to = {
+            .mv = ucsi_ppm_pdo_fixed_voltage_mv(g_mock_partner_pdos[pos - 1u]),
+            .ma = (uint16_t)(((g_mock_sent_obj >> 10) & 0x3FFu) * 10u),
+        };
+        const uint16_t from_mv = g_mock_snk_terms.mv != 0u ? g_mock_snk_terms.mv : 5000u;
+        const uint16_t from_ma = g_mock_snk_terms.mv != 0u ? g_mock_snk_terms.ma : UINT16_MAX;
+        g_mock_snk_moving_ma = to.mv > from_mv ? mock_min_ma(MOCK_SNK_STANDBY_MA, to.ma) : mock_min_ma(from_ma, to.ma);
+        g_mock_snk_moving_to = to;
+        g_mock_snk_moving = true;
+        return;
+    }
+    if(type == PD_MSG_TYPE_PS_RDY && g_mock_snk_moving) {
+        g_mock_snk_terms = g_mock_snk_moving_to;
+        g_mock_snk_moving = false;
+    }
+}
+
+static bool mock_mv_within(uint16_t mv, uint16_t target_mv) {
+    const uint32_t tolerance_mv = (uint32_t)target_mv * 5u / 100u;
+    return (uint32_t)mv + tolerance_mv >= target_mv && (uint32_t)mv <= (uint32_t)target_mv + tolerance_mv;
+}
+
+// A frame we sent: PS_RDY says the supply is where the transition put it.
+static void mock_on_sent_frame(const uint8_t* fifos, size_t len) {
+    if(len < 8u) {
+        return;
+    }
+    g_mock_sent_hdr = (uint16_t)(fifos[6] | ((uint16_t)fifos[7] << 8));
+    g_mock_sent_obj = len >= 12u ? (uint32_t)fifos[8] | ((uint32_t)fifos[9] << 8) | ((uint32_t)fifos[10] << 16) | ((uint32_t)fifos[11] << 24) : 0u;
+    if(!mock_sent_is(PD_MSG_TYPE_PS_RDY, false)) {
+        return;
+    }
+    mock_rail_follow();
+    if(g_mock_sent_hdr & (1u << 8)) {
+        mock_violation(g_mock_vbus_source_last && mock_mv_within(g_mock_vbus_mv, g_mock_rail_target_mv), "PS_RDY as source with VBUS off the supply's target");
+    } else {
+        mock_violation(!g_mock_vbus_source_last, "PS_RDY as sink with our supply on");
     }
 }
 
@@ -216,7 +388,16 @@ static void mock_i2c_reset(void) {
     g_mock_read_fail_count = 0;
     g_mock_vbus_mv = 5000;
     g_mock_psu_rail_lags = false;
+    g_mock_psu_rail_delay_ms = 0;
+    g_mock_rail_moving = false;
     g_mock_psu_refuses = false;
+    g_mock_rail_target_mv = 0;
+    g_mock_discharge_off_refusals = 0;
+    mock_snk_terms_reset();
+    g_mock_partner_pdo_count = 0;
+    g_mock_own_snk_pdo_count = 0;
+    g_mock_sent_hdr = 0;
+    g_mock_sent_obj = 0;
 }
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
@@ -237,6 +418,9 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     }
     if(len >= 2u && data[0] == Fusb302RegFifos) {
         g_sweep_fifo_writes++;
+        if(data[len - 1u] == FUSB302_TX_TOKEN_TXON) {
+            mock_on_sent_frame(data, len);
+        }
     }
     MockI2cTxn* t = &g_mock_txns[g_mock_txn_count++];
     t->is_write = true;
@@ -261,6 +445,7 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
     const MockI2cTxn* last = &g_mock_txns[g_mock_txn_count - 1u];
     if(!last->is_write || last->len < 1u) return UcsiPpmStatusInternal;
     const uint8_t reg = last->data[0];
+    mock_rail_follow();
     if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
         g_mock_read_fail_count--;
         return UcsiPpmStatusHalError;
@@ -2855,6 +3040,9 @@ static void simulate_toggle_done(UcsiPpm* ppm, uint8_t togss) {
 }
 
 static void simulate_vbus_changed(UcsiPpm* ppm, bool vbus_ok) {
+    if(!vbus_ok) {
+        mock_snk_terms_reset();
+    }
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
     const Fusb302InterruptRegBits intr = {.i_vbusok = 1};
@@ -3934,6 +4122,7 @@ static void simulate_pd_message_rev(
     uint8_t stream[64];
     const size_t n =
         build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, header, objects, obj_count);
+    mock_snk_on_partner_msg(ppm->tc_role_is_src, msg_type, objects, obj_count);
     mock_fifo_load(stream, n);
     simulate_message_rx_event(ppm);
 }
@@ -6231,6 +6420,10 @@ static void send_set_pdos_chunk(UcsiPpm* ppm, bool source, const uint32_t* pdos,
 
 static void send_set_pdos(UcsiPpm* ppm, bool source, const uint32_t* pdos, uint8_t count) {
     send_set_pdos_chunk(ppm, source, pdos, count, count, 0u, true);
+    if(!source && count <= UCSI_PPM_MAX_PDOS && !(read_cci(ppm) & UCSI_PPM_CCI_ERROR)) {
+        memcpy(g_mock_own_snk_pdos, pdos, count * sizeof(uint32_t));
+        g_mock_own_snk_pdo_count = count;
+    }
 }
 
 static bool test_cmd_set_pdos_source_readvertises(void) {
@@ -12113,6 +12306,7 @@ static void stub_sink_limits(void* ctx, const UcsiPpmSinkLimits* limits) {
     g_stub_sink_limit_source = limits->source;
     g_stub_sink_limit_seq = limits->seq;
     g_stub_sink_limit_calls++;
+    mock_violation(limits->current_ma <= mock_snk_budget_ma(), "sink limit above what the partner allows");
 }
 
 // Our own sink list binds the charger whether or not the partner grants the
@@ -12226,19 +12420,19 @@ static UcsiPpm* mock_snk_requesting_20v(void) {
     return ppm;
 }
 
-// PD R3.2 §7.2.3: from the Accept of a rise in voltage the sink draws
-// iSnkStdby; the new terms count from PS_RDY.
+// PD R3.2 §7.2.3: before a rise in voltage the sink draws iSnkStdby, from
+// the Request on, as the Accept that lets the source move may be lost; the
+// new terms count from PS_RDY.
 static bool test_sink_limit_is_standby_while_the_voltage_rises(void) {
     UcsiPpm* ppm = mock_snk_requesting_20v();
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
-    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
-    TEST_ASSERT(g_stub_sink_limit_mv == 5000u);
-
-    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     TEST_ASSERT(g_stub_sink_limit_ma == 500u);
     TEST_ASSERT(g_stub_sink_limit_mv == 0u);
     TEST_ASSERT(g_stub_sink_limit_source == UcsiPpmSinkLimitPdContract);
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
     // The product owes the acknowledgement by tSnkStdby.
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
     ucsi_ppm_notify_sink_limits_applied(ppm, g_stub_sink_limit_seq);
@@ -12246,6 +12440,139 @@ static bool test_sink_limit_is_standby_while_the_voltage_rises(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
     TEST_ASSERT(g_stub_sink_limit_mv == 20000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our Request went out and the source took it, but its Accept never reached
+// us: VBUS may be on its way up already, and the limit says so.
+static bool test_sink_limit_holds_through_a_lost_accept(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    g_mock_vbus_mv = 20000u;
+    simulate_tx_success(ppm); // the Request's GoodCRC
+    g_mock_time_ms += 31; // SenderResponse: a Hard Reset
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A refused Request leaves VBUS where it was, and the contract's current with
+// it.
+static bool test_sink_limit_comes_back_on_a_reject(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 5000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PS_RDY never came: our Hard Reset is not a fall of VBUS, and until VBUS is
+// seen to go the source may be at the new voltage.
+static bool test_sink_limit_holds_through_a_ps_rdy_timeout(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    ucsi_ppm_notify_sink_limits_applied(ppm, g_stub_sink_limit_seq);
+    g_mock_vbus_mv = 20000u;
+    g_mock_time_ms += 501;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+    simulate_hard_reset_sent(ppm);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 0u);
+
+    g_mock_vbus_mv = 0u;
+    simulate_vbus_changed(ppm, false);
+    TEST_ASSERT(g_stub_sink_limit_source != UcsiPpmSinkLimitPdContract);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same with no contract before: Rp's 3 A is a 5 V figure.
+static bool test_sink_limit_holds_through_a_first_ps_rdy_timeout(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.sink_limits = stub_sink_limits;
+    mock_widen_sink_caps(ppm);
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 3000u);
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 9000u;
+    g_mock_time_ms += 501;
+    ucsi_ppm_tick(ppm);
+    simulate_hard_reset_sent(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    TEST_ASSERT(g_stub_sink_limit_ma == 500u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// VBUS gone and back before the first contract, no reset heard: the Request
+// was made of the old VBUS, and a PS_RDY that comes now is stale.
+static bool test_sink_vbus_loss_cancels_the_first_request(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.sink_limits = stub_sink_limits;
+    mock_widen_sink_caps(ppm);
+    // Rp stays: VBUS alone going is not a detach.
+    mock_snk_rp_settled(ppm);
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForPsRdy);
+
+    g_mock_vbus_mv = 0u;
+    simulate_vbus_changed(ppm, false);
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    g_mock_vbus_mv = 5000u;
+    simulate_vbus_changed(ppm, true);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(!ppm->pe_contract.in_place);
+    TEST_ASSERT(g_stub_sink_limit_source != UcsiPpmSinkLimitPdContract);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The OPM cuts our sink list under a transition already accepted: the cut
+// binds at once, and still after a Soft_Reset.
+static bool test_sink_list_cut_binds_a_transition(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(send_set_power_level(ppm, false, 2000u) == UcsiPpmStatusOk);
+    ack_command_completed(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 2000u);
+
+    const uint32_t cut = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    send_set_pdos(ppm, false, &cut, 1);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
+
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1000u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -12915,21 +13242,39 @@ typedef struct {
 } TestEntry;
 
 // Fault sweep: each scenario runs once per I2C transaction in it, that one
-// failing, and once per step, a detach, Soft_Reset or Hard Reset from the
-// partner cutting it there. Whatever the run left, the port has to keep
-// power safe, never spin on a due timer, and take the next partner.
+// failing; once per discharge off, that one ignored by the switch; and once
+// per step, the partner cutting it there, with the product acknowledging the
+// sink limits and without. Power stays safe at every step and every tick,
+// no due timer spins, and the next partner gets a contract.
 
 typedef enum {
     SweepCutNone,
     SweepCutDetach,
     SweepCutSoftReset,
     SweepCutHardReset,
+    // The partner says nothing more: a lost PS_RDY, Accept, GoodCRC.
+    SweepCutSilence,
+    // VBUS gone and back without a word, then a PS_RDY from before.
+    SweepCutVbusBounce,
 } SweepCut;
+
+typedef struct {
+    unsigned fail_txn; // 1-based; 0 fails none
+    unsigned fail_discharge_off; // 1-based; 0 fails none
+    SweepCut cut;
+    unsigned cut_at;
+    bool limits_unacknowledged;
+} SweepFaults;
 
 static SweepCut g_sweep_cut = SweepCutNone;
 static unsigned g_sweep_cut_at = 0;
 static unsigned g_sweep_steps = 0;
 static UcsiPpm* g_sweep_ppm = NULL;
+static bool g_sweep_limits_acknowledged = true;
+// A step left power unsafe.
+static bool g_sweep_unsafe = false;
+
+static bool sweep_power_safe(const UcsiPpm* ppm);
 
 static void sweep_unplug(UcsiPpm* ppm) {
     g_mock_vbus_mv = 0u;
@@ -12938,9 +13283,27 @@ static void sweep_unplug(UcsiPpm* ppm) {
     simulate_comp_changed(ppm, true);
 }
 
+static void sweep_vbus_bounce(UcsiPpm* ppm) {
+    const uint16_t back_mv = g_mock_vbus_source_last ? g_mock_rail_target_mv : 5000u;
+    g_mock_vbus_mv = 0u;
+    simulate_vbus_changed(ppm, false);
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    g_mock_vbus_mv = back_mv;
+    simulate_vbus_changed(ppm, true);
+    // A chip with PD off after a detach hears nothing.
+    const UcsiPpmConnectorState state = ucsi_ppm_get_connector_state(ppm);
+    if(state == UcsiPpmStateAttachedSrc || state == UcsiPpmStateAttachedSnk) {
+        simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    }
+}
+
 // True once the cut went in: the scenario stops there.
 static bool sweep_step(UcsiPpm* ppm) {
     g_sweep_steps++;
+    if(!g_sweep_unsafe && !sweep_power_safe(ppm)) {
+        g_sweep_unsafe = true;
+    }
     if(g_sweep_cut == SweepCutNone || g_sweep_steps != g_sweep_cut_at) {
         return false;
     }
@@ -12954,8 +13317,15 @@ static bool sweep_step(UcsiPpm* ppm) {
     case SweepCutHardReset:
         simulate_hard_reset_rx(ppm);
         break;
+    case SweepCutVbusBounce:
+        sweep_vbus_bounce(ppm);
+        break;
+    case SweepCutSilence:
     case SweepCutNone:
         break;
+    }
+    if(!g_sweep_unsafe && !sweep_power_safe(ppm)) {
+        g_sweep_unsafe = true;
     }
     return true;
 }
@@ -12973,10 +13343,13 @@ static bool sweep_cut_done(void) {
         }                       \
     } while(0)
 
-// The product takes every set of sink limits at once.
+// The product takes every set of sink limits at once, or never says so.
 static void sweep_sink_limits(void* ctx, const UcsiPpmSinkLimits* limits) {
     stub_sink_limits(ctx, limits);
-    ucsi_ppm_notify_sink_limits_applied(g_sweep_ppm, limits->seq);
+    mock_violation(limits->voltage_mv == 0u || mock_mv_within(g_mock_vbus_mv, limits->voltage_mv), "sink limit for a voltage not on the bus");
+    if(g_sweep_limits_acknowledged) {
+        ucsi_ppm_notify_sink_limits_applied(g_sweep_ppm, limits->seq);
+    }
 }
 
 static void sweep_src_contract(UcsiPpm* ppm, uint8_t pdo_pos, uint16_t ma) {
@@ -12998,17 +13371,19 @@ static void sweep_src_contract(UcsiPpm* ppm, uint8_t pdo_pos, uint16_t ma) {
     SWEEP_STEP(ppm, partner_answers_caps_query(ppm, false));
 }
 
-static void sweep_snk_contract(UcsiPpm* ppm, uint16_t voltage_mv) {
+// The partner offers its first `offers` PDOs of 5 and 9 V.
+static void sweep_snk_contract(UcsiPpm* ppm, uint16_t voltage_mv, uint8_t offers) {
     SWEEP_STEP(ppm, simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1));
     g_mock_time_ms += 10;
     SWEEP_STEP(ppm, simulate_vbus_changed(ppm, true));
+    SWEEP_STEP(ppm, simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK));
     g_mock_time_ms += 140;
     SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
     const uint32_t pdos[2] = {
         ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
         ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
     };
-    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2));
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, offers));
     SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Request
     SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
     g_mock_vbus_mv = voltage_mv;
@@ -13031,7 +13406,7 @@ static bool sweep_check_src_9v(const UcsiPpm* ppm) {
 
 static void sweep_scenario_snk_9v(UcsiPpm* ppm) {
     mock_widen_sink_caps(ppm);
-    sweep_snk_contract(ppm, 9000u);
+    sweep_snk_contract(ppm, 9000u, 2u);
 }
 
 static bool sweep_check_snk_9v(const UcsiPpm* ppm) {
@@ -13073,7 +13448,7 @@ static bool sweep_check_snk_5v(const UcsiPpm* ppm) {
 }
 
 static void sweep_scenario_pr_swap_to_src(UcsiPpm* ppm) {
-    sweep_snk_contract(ppm, 5000u);
+    sweep_snk_contract(ppm, 5000u, 1u);
     if(sweep_cut_done()) {
         return;
     }
@@ -13108,7 +13483,7 @@ static bool sweep_check_src_5v(const UcsiPpm* ppm) {
 }
 
 static void sweep_scenario_dr_swap(UcsiPpm* ppm) {
-    sweep_snk_contract(ppm, 5000u);
+    sweep_snk_contract(ppm, 5000u, 1u);
     if(sweep_cut_done()) {
         return;
     }
@@ -13120,6 +13495,77 @@ static void sweep_scenario_dr_swap(UcsiPpm* ppm) {
 static bool sweep_check_dfp(const UcsiPpm* ppm) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    return true;
+}
+
+// A 5 V contract first, then 9 V on new capabilities.
+static void sweep_scenario_snk_5_to_9v(UcsiPpm* ppm) {
+    mock_widen_sink_caps(ppm);
+    sweep_snk_contract(ppm, 5000u, 1u);
+    if(sweep_cut_done()) {
+        return;
+    }
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Request
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
+    g_mock_vbus_mv = 9000u;
+    g_mock_time_ms += 20;
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0));
+}
+
+// At 9 V the OPM swaps 9 V for 8.5 V and the partner takes it; the rail
+// takes its time.
+static void sweep_scenario_src_9_to_8v5(UcsiPpm* ppm) {
+    sweep_scenario_src_9v(ppm);
+    if(sweep_cut_done()) {
+        return;
+    }
+    g_mock_psu_rail_delay_ms = 20u;
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(8500, 2200, true, false, true, true),
+    };
+    SWEEP_STEP(ppm, send_set_pdos(ppm, true, pdos, 2));
+    g_mock_time_ms += 25;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // the new list
+    SWEEP_STEP(ppm, simulate_tx_success(ppm));
+    const uint32_t rdo = make_request_rdo(2u, 2200u);
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Accept
+    g_mock_time_ms += 30;
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // the supply moves
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    SWEEP_STEP(ppm, ucsi_ppm_tick(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PS_RDY
+}
+
+static bool sweep_check_src_ready(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    return true;
+}
+
+// Our sink list cut below the current we asked for, between the Accept and
+// PS_RDY.
+static void sweep_scenario_snk_list_cut(UcsiPpm* ppm) {
+    sweep_snk_contract(ppm, 5000u, 1u);
+    if(sweep_cut_done()) {
+        return;
+    }
+    SWEEP_STEP(ppm, (void)send_set_power_level(ppm, false, 2000u); ack_command_completed(ppm));
+    SWEEP_STEP(ppm, simulate_tx_success(ppm)); // Request
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0));
+    const uint32_t cut = ucsi_ppm_pdo_fixed_sink(5000, 1000, true, false, false, true, true);
+    SWEEP_STEP(ppm, send_set_pdos(ppm, false, &cut, 1));
+    SWEEP_STEP(ppm, simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0));
+}
+
+static bool sweep_check_list_cut(const UcsiPpm* ppm) {
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 5000u);
+    TEST_ASSERT(g_stub_sink_limit_ma <= 1000u);
     return true;
 }
 
@@ -13141,8 +13587,14 @@ static void sweep_scenario_src_hard_reset(UcsiPpm* ppm) {
     SWEEP_STEP(ppm, simulate_tx_success(ppm)); // PS_RDY
 }
 
-// What has to hold after every tick, faults or not.
+// What has to hold after every step and tick, faults or not.
 static bool sweep_power_safe(const UcsiPpm* ppm) {
+    mock_rail_follow();
+    if(g_mock_violation) {
+        FURI_LOG_E(TAG, "FAIL %s: %s", __func__, g_mock_violation);
+        return false;
+    }
+    TEST_ASSERT(g_stub_sink_limit_calls == 0 || g_stub_sink_limit_ma <= mock_snk_budget_ma());
     TEST_ASSERT(!(g_mock_vbus_source_last && g_mock_vbus_discharge_last));
     TEST_ASSERT(g_mock_vbus_source_last == ppm->pwr_source_on);
     if(ppm->pwr_source_on) {
@@ -13235,41 +13687,66 @@ static const SweepScenario k_sweep_scenarios[] = {
     {"PR_Swap to source", sweep_scenario_pr_swap_to_src, sweep_check_src_5v},
     {"src Hard Reset", sweep_scenario_src_hard_reset, sweep_check_src_5v},
     {"DR_Swap", sweep_scenario_dr_swap, sweep_check_dfp},
+    {"snk list cut", sweep_scenario_snk_list_cut, sweep_check_list_cut},
+    {"snk 5 to 9 V", sweep_scenario_snk_5_to_9v, sweep_check_snk_9v},
+    {"src 9 to 8.5 V", sweep_scenario_src_9_to_8v5, sweep_check_src_ready},
 };
 
-// One run; `*reached` says whether the fault or the cut fell inside the
-// scenario, so the sweep knows where it ends.
-static bool sweep_run(const SweepScenario* sc, unsigned fail_at, SweepCut cut, unsigned cut_at, bool* reached) {
+// One run; `*reached` says whether the fault or the cut fell inside it, so
+// the sweep knows where to stop.
+static bool sweep_run(const SweepScenario* sc, const SweepFaults* f, bool* reached) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     TEST_ASSERT(ppm != NULL);
     g_sweep_ppm = ppm;
+    g_mock_violation = NULL;
     g_stub_sink_limit_calls = 0;
     ppm->config.sink_limits = sweep_sink_limits;
+    g_sweep_limits_acknowledged = !f->limits_unacknowledged;
     g_sweep_on = true;
+    g_sweep_unsafe = false;
     g_sweep_txns = 0;
-    g_sweep_fail_at = fail_at;
+    g_sweep_fail_at = f->fail_txn;
+    g_sweep_discharge_offs = 0;
+    g_sweep_discharge_fail_at = f->fail_discharge_off;
     g_sweep_fifo_writes = 0;
-    g_sweep_cut = cut;
-    g_sweep_cut_at = cut_at;
+    g_sweep_cut = f->cut;
+    g_sweep_cut_at = f->cut_at;
     g_sweep_steps = 0;
 
     sc->run(ppm);
-    *reached = fail_at != 0u ? g_sweep_txns >= fail_at : g_sweep_steps >= cut_at;
-    // One fault per run, inside the scenario.
+    // An I2C fault inside the scenario; a discharge one up to the replug.
     g_sweep_fail_at = 0;
 
-    bool ok = true;
-    if(fail_at == 0u && cut == SweepCutNone) {
+    bool ok = !g_sweep_unsafe;
+    if(ok && f->fail_txn == 0u && f->fail_discharge_off == 0u && f->cut == SweepCutNone) {
         ok = sc->check(ppm);
     }
-    ok = ok && sweep_settle(ppm, 3000u) && sweep_header_roles_match(ppm) && sweep_replug(ppm);
+    ok = ok && sweep_settle(ppm, 3000u) && sweep_header_roles_match(ppm);
+    if(f->fail_txn != 0u) {
+        *reached = g_sweep_txns >= f->fail_txn;
+    } else if(f->fail_discharge_off != 0u) {
+        *reached = g_sweep_discharge_offs >= f->fail_discharge_off;
+    } else {
+        *reached = g_sweep_steps >= f->cut_at;
+    }
+    g_sweep_discharge_fail_at = 0;
+    ok = ok && sweep_replug(ppm);
     if(!ok) {
-        FURI_LOG_E(TAG, "sweep %s: fault at txn %u, cut %d at step %u", sc->name, fail_at, (int)cut, cut_at);
+        FURI_LOG_E(
+            TAG,
+            "sweep %s: txn %u, discharge off %u, cut %d at step %u%s",
+            sc->name,
+            f->fail_txn,
+            f->fail_discharge_off,
+            (int)f->cut,
+            f->cut_at,
+            f->limits_unacknowledged ? ", limits unacknowledged" : "");
     }
 
     g_sweep_on = false;
     g_sweep_cut = SweepCutNone;
     g_sweep_ppm = NULL;
+    g_sweep_limits_acknowledged = true;
     ucsi_ppm_free(ppm);
     return ok;
 }
@@ -13279,15 +13756,28 @@ static bool test_fault_sweep(void) {
     for(size_t i = 0; i < COUNT_OF(k_sweep_scenarios); i++) {
         const SweepScenario* sc = &k_sweep_scenarios[i];
         bool reached = false;
-        TEST_ASSERT(sweep_run(sc, 0u, SweepCutNone, 0u, &reached));
-        unsigned runs = 0;
-        for(unsigned n = 1; reached; n++, runs++) {
-            failed += sweep_run(sc, n, SweepCutNone, 0u, &reached) ? 0u : 1u;
+        const SweepFaults none = {0};
+        if(!sweep_run(sc, &none, &reached)) {
+            failed++;
         }
-        for(int cut = SweepCutDetach; cut <= SweepCutHardReset; cut++) {
-            reached = true;
-            for(unsigned k = 1; reached; k++, runs++) {
-                failed += sweep_run(sc, 0u, (SweepCut)cut, k, &reached) ? 0u : 1u;
+        unsigned runs = 1;
+        reached = true;
+        for(unsigned n = 1; reached; n++, runs++) {
+            const SweepFaults f = {.fail_txn = n};
+            failed += sweep_run(sc, &f, &reached) ? 0u : 1u;
+        }
+        reached = true;
+        for(unsigned n = 1; reached; n++, runs++) {
+            const SweepFaults f = {.fail_discharge_off = n};
+            failed += sweep_run(sc, &f, &reached) ? 0u : 1u;
+        }
+        for(int unacked = 0; unacked <= 1; unacked++) {
+            for(int cut = SweepCutDetach; cut <= SweepCutVbusBounce; cut++) {
+                reached = true;
+                for(unsigned k = 1; reached; k++, runs++) {
+                    const SweepFaults f = {.cut = (SweepCut)cut, .cut_at = k, .limits_unacknowledged = unacked != 0};
+                    failed += sweep_run(sc, &f, &reached) ? 0u : 1u;
+                }
             }
         }
         FURI_LOG_I(TAG, "sweep %s: %u runs", sc->name, runs);
@@ -14268,6 +14758,12 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_contract_outlives_an_ams_in_flight),
     TEST_ENTRY(test_sink_limit_and_status_follow_the_contract_during_an_ams),
     TEST_ENTRY(test_sink_limit_is_standby_while_the_voltage_rises),
+    TEST_ENTRY(test_sink_limit_holds_through_a_lost_accept),
+    TEST_ENTRY(test_sink_limit_comes_back_on_a_reject),
+    TEST_ENTRY(test_sink_limit_holds_through_a_ps_rdy_timeout),
+    TEST_ENTRY(test_sink_limit_holds_through_a_first_ps_rdy_timeout),
+    TEST_ENTRY(test_sink_vbus_loss_cancels_the_first_request),
+    TEST_ENTRY(test_sink_list_cut_binds_a_transition),
     TEST_ENTRY(test_sink_limit_steps_down_at_the_accept),
     TEST_ENTRY(test_sink_limit_stays_standby_through_a_reset_mid_transition),
     TEST_ENTRY(test_soft_reset_tells_the_opm_the_contract_ended),
@@ -14345,7 +14841,13 @@ bool ucsi_ppm_test_run(void) {
     FURI_LOG_I(TAG, "suite: start (%zu tests)", test_count);
     unsigned failed = 0;
     for(size_t i = 0; i < test_count; ++i) {
-        if(!k_tests[i].fn()) {
+        g_mock_violation = NULL;
+        bool ok = k_tests[i].fn();
+        if(g_mock_violation) {
+            FURI_LOG_E(TAG, "FAIL %s: %s", k_tests[i].name, g_mock_violation);
+            ok = false;
+        }
+        if(!ok) {
             FURI_LOG_E(TAG, "FAIL: %s", k_tests[i].name);
             failed++;
         }

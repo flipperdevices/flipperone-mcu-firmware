@@ -198,6 +198,15 @@ typedef struct {
     uint32_t rdo; // GET_CONNECTOR_STATUS reports it
 } UcsiPpmPeContract;
 
+// A bound on what we may draw as a sink: `ma` with VBUS at `lo_mv`, at
+// `hi_mv` or on its way between them (docs/type-c.md §3).
+typedef struct {
+    bool active;
+    uint16_t lo_mv;
+    uint16_t hi_mv;
+    uint16_t ma;
+} UcsiPpmPeSnkBound;
+
 struct UcsiPpm {
     UcsiPpmLifecycle lifecycle;
     UcsiPpmConfig config;
@@ -416,18 +425,15 @@ struct UcsiPpm {
     // pe_timer_start_ms while the PE sits in SnkReady.
     bool pe_snk_request_retry_pending;
     uint32_t pe_snk_request_retry_rdo;
-    // The terms of a sink contract that ended with VBUS still at its voltage
-    // (a reset, a policy engine error): Rp says SinkTxOk/NG there, not a
-    // current. Until the next contract or VBUS going away.
-    // _mv is 0 for terms held from a transition, VBUS not known there.
-    bool pe_snk_held_limit_valid;
-    uint16_t pe_snk_held_limit_mv;
-    uint16_t pe_snk_held_limit_ma;
-    // SnkWaitForPsRdy: what we may draw while the source moves to the new
-    // terms (docs/type-c.md §3), from the Accept at _at_ms. _check_due: the
-    // limit went down and the product owes its acknowledgement by tSnkStdby.
-    bool pe_snk_transition;
-    uint16_t pe_snk_transition_ma;
+    // Sink bounds that outlive the policy engine's states (docs/type-c.md
+    // §3). _moving: from our Request until the partner refuses it, its PS_RDY
+    // or VBUS going away; the source may move from the moment the Request is
+    // out. _held: the terms of a contract, or of a transition, that ended
+    // with VBUS still up; until the next contract or VBUS going away.
+    UcsiPpmPeSnkBound pe_snk_moving;
+    UcsiPpmPeSnkBound pe_snk_held;
+    // The Accept's time; _check_due: the limit went down and the product
+    // owes its acknowledgement by tSnkStdby from it.
     uint32_t pe_snk_transition_at_ms;
     bool pe_snk_transition_check_due;
     // Source_Capabilities sent while waiting for a Request, bounded by
