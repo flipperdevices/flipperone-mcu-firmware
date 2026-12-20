@@ -507,11 +507,13 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->source_rp_current = UcsiPpmRpCurrent3A;
 
     // The VIF's list less PPS, 20 W PDP: 9 V at the current the Power Rules
-    // allow (PD R3.2 §3.2.4, Table 3.1). Unconstrained Power (4th arg) is
-    // false: we run off one cell (PD R3.2 Table 6.8). The flags are reserved
-    // past the first PDO (PD R3.2 Table 6.10).
+    // allow (PD R3.2 §3.2.4, Table 3.1), cut to the 40 mA step of the
+    // BQ2579x OTG current limit so the PDO promises what the charger sets.
+    // Unconstrained Power (4th arg) is false: we run off one cell (PD R3.2
+    // Table 6.8). The flags are reserved past the first PDO (PD R3.2 Table
+    // 6.10).
     config->source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
-    config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2220, false, false, false, false);
+    config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2200, false, false, false, false);
     config->source_caps.count = 2;
 
     // The VIF's list less PPS, 25 W at most (PD_Power_As_Sink). 12 V is the
