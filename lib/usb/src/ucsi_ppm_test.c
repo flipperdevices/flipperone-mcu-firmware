@@ -9574,6 +9574,54 @@ static bool test_tc_snk_vbus_gone_after_a_failed_pr_swap_survives_a_failed_read(
     return true;
 }
 
+// The roles in SWITCHES1 sign the chip's GoodCRCs: a write that failed at the
+// DR_Swap is retried until they are there.
+static bool test_tc_header_roles_retried_after_a_failed_write(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    // The write at the commit and the retry of the same tick.
+    g_mock_read_fail_reg = Fusb302RegSwitches1;
+    g_mock_read_fail_count = 2;
+    simulate_tx_success(ppm); // GoodCRC to the Accept
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) == 0u);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT((g_mock_regs[Fusb302RegSwitches1] & (1u << 4)) != 0u); // DATAROLE = DFP
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our PS_RDY as the new source goes out only with the chip signing GoodCRCs
+// as a source; without that the swap ends in Error Recovery.
+static bool test_pe_pr_swap_roles_not_in_the_chip_is_error_recovery(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
+    Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
+    s0.vbusok = 1u;
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    mock_txns_reset();
+
+    g_mock_read_fail_reg = Fusb302RegSwitches1;
+    g_mock_read_fail_count = 1000;
+    for(unsigned i = 0; i < 20u && ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The verdict PE hears names the frame it is about: a PS_RDY the chip never
 // took is not the frame written before it.
 static bool test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery(void) {
@@ -13404,6 +13452,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_snk_unsent_swap_gives_way_to_new_source_caps),
     TEST_ENTRY(test_tc_snk_vbus_gone_after_a_failed_pr_swap_survives_a_failed_read),
     TEST_ENTRY(test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery),
+    TEST_ENTRY(test_tc_header_roles_retried_after_a_failed_write),
+    TEST_ENTRY(test_pe_pr_swap_roles_not_in_the_chip_is_error_recovery),
     TEST_ENTRY(test_set_power_level_refuses_a_position_that_changed_voltage),
     TEST_ENTRY(test_pe_snk_wait_cap_timeout_triggers_hard_reset),
     TEST_ENTRY(test_pe_snk_sender_response_timeout_triggers_hard_reset),

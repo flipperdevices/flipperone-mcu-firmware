@@ -291,6 +291,17 @@ UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src
     return phy_rmw_reg(ppm, Fusb302RegSwitches1, mask, value);
 }
 
+UcsiPpmStatus ucsi_ppm_phy_check_msg_header_bits(UcsiPpm* ppm, bool power_role_src, bool data_role_dfp) {
+    uint8_t sw1;
+    const UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegSwitches1, &sw1);
+    if(s != UcsiPpmStatusOk) {
+        return s;
+    }
+    const bool src = (sw1 & (1u << 7)) != 0u;
+    const bool dfp = (sw1 & (1u << 4)) != 0u;
+    return src == power_role_src && dfp == data_role_dfp ? UcsiPpmStatusOk : UcsiPpmStatusHalError;
+}
+
 UcsiPpmStatus ucsi_ppm_phy_enable_pd(UcsiPpm* ppm, uint8_t n_retries) {
     // The receiver is off while the toggle runs and stays off until the last
     // write below, so every FIFO flush goes first: a flush during a reception

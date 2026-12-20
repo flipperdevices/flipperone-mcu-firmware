@@ -1273,17 +1273,12 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     pe_reply_not_supported(ppm, type, false);
 }
 
-// The roles in SWITCHES1, which the chip's auto-GoodCRC headers carry. Must
-// follow every change to either role.
-static void pe_sync_phy_header_bits(UcsiPpm* ppm) {
-    (void)ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp);
-}
-
 // The data role flips once the swap's Accept is through (PD R3.2 §6.3.9).
 static void pe_dr_swap_commit(UcsiPpm* ppm) {
     ppm->pe_dr_swap_accept_pending = false;
     ppm->pe_data_role_is_dfp = !ppm->pe_data_role_is_dfp;
-    pe_sync_phy_header_bits(ppm);
+    // A failed write is retried by TC (docs/type-c.md §7).
+    (void)ucsi_ppm_tc_apply_header_roles(ppm);
     ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_PARTNER_CHANGED);
 }
 
@@ -1451,31 +1446,14 @@ static void pe_src_recover_done(UcsiPpm* ppm) {
     pe_arm_timer(ppm);
 }
 
-// PE_PRS_SRC_SNK_Assert_Rd. The role flips before any register write: the
-// COMP-based source detach and the source Rp policy key off tc_state, and
-// neither applies once Rd is on the pin.
+// PE_PRS_SRC_SNK_Assert_Rd.
 static void pe_pr_swap_src_assert_rd(UcsiPpm* ppm) {
-    ppm->tc_role_is_src = false;
-    // tc_set_state is private to TC; logged here so the trace shows every
-    // Type-C change.
-    UCSI_LOG_I(ppm, "Attached.SRC -> Attached.SNK (pr_swap)");
-    ppm->tc_state = (int)UcsiPpmTcStateAttachedSnk;
-    ppm->tc_source_rp_applied_valid = false;
-    // The source side's cached CC level means nothing to a sink; re-read in
-    // the AssertRd tick once the line has settled.
-    ppm->tc_last_bc_lvl = 0u;
-    ppm->tc_bc_lvl_pending_valid = false;
-    // A sink without VBUS until the partner powers us: if its PS_RDY never
-    // comes, TC's tSrcRecover declares the detach; I_VBUSOK clears it as usual.
-    ppm->tc_vbus_lost = true;
-    ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-
-    if(ucsi_ppm_phy_set_sink_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation) != UcsiPpmStatusOk) {
-        // Our PS_RDY would call a port still showing Rp a sink.
-        pe_error_recovery(ppm, "pr_swap: Rd not asserted");
+    if(!ucsi_ppm_tc_pr_swap_to_sink(ppm)) {
+        // Our PS_RDY would call a port still showing Rp, or GoodCRCs still
+        // signed as a source, a sink.
+        pe_error_recovery(ppm, "pr_swap: Rd or roles not in the chip");
         return;
     }
-    pe_sync_phy_header_bits(ppm);
 
     pe_set_state(ppm, (int)UcsiPpmPePrSwapSrcAssertRd);
     pe_arm_timer(ppm); // UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS
@@ -1492,14 +1470,6 @@ static bool pe_pr_swap_snk_vbus_is_off(UcsiPpm* ppm) {
 static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     ppm->pe_pr_swap_snk_source_off = false;
     ppm->pe_snk_held_limit_valid = false;
-    // The role flips before TC's handle_vbus_changed sees the
-    // partner's VBUS gone, or its AttachedSnk detach path tears us
-    // down.
-    ppm->tc_role_is_src = true;
-    // tc_set_state is private to TC; logged here so the trace shows
-    // every Type-C change.
-    UCSI_LOG_I(ppm, "Attached.SNK -> Attached.SRC (pr_swap)");
-    ppm->tc_state = (int)UcsiPpmTcStateAttachedSrc;
     // The partner's Source_Capabilities were ours to evaluate as a
     // sink; as a source they are asked for (docs/policy-engine.md §5).
     ppm->pe_partner_src_known = false;
@@ -1509,8 +1479,7 @@ static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     // Current owed a partner we have no contract with.
     ppm->pe_received_pdo_count = 0u;
     pe_contract_end(ppm, false);
-    ucsi_ppm_tc_apply_source_rp(ppm);
-    if(ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false) != UcsiPpmStatusOk) {
+    if(!ucsi_ppm_tc_pr_swap_to_source(ppm)) {
         // No supply from a port still showing Rd.
         pe_error_recovery(ppm, "pr_swap: Rp not asserted");
         return;
@@ -2958,7 +2927,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             // Only the power role in SWITCHES1; the termination flipped at the
             // partner's PS_RDY. No SW_RESET here: after one the chip NACKs the
             // next FIFOS push, for reasons the datasheet does not give.
-            pe_sync_phy_header_bits(ppm);
+            if(!ucsi_ppm_tc_apply_header_roles(ppm)) {
+                pe_error_recovery(ppm, "pr_swap: roles not in the chip");
+                break;
+            }
             if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
                 pe_request_hard_reset(ppm);
                 break;

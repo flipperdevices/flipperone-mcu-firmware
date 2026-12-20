@@ -81,7 +81,7 @@ Extended messages are sent only when they fit one chunk (26 bytes), which everyt
 
 ## 5. Swaps we start
 
-**DR_Swap** (SET_UOR): from Ready, DR_Swap goes out and the answer is awaited; Accept flips the data role, ours and the one in the chip's auto-GoodCRC; Reject, Wait and Not_Supported leave it; all four return to Ready. A timeout is a Hard Reset.
+**DR_Swap** (SET_UOR): from Ready, DR_Swap goes out and the answer is awaited; Accept flips the data role, ours and the one in the chip's auto-GoodCRC (type-c.md §7); Reject, Wait and Not_Supported leave it; all four return to Ready. A timeout is a Hard Reset.
 
 **PR_Swap sink to source** (SET_PDR Initiate Source): PR_Swap from SnkReady; Accept, then the partner's PS_RDY saying its VBUS is off. The PS_RDY is not taken on its word: our supply goes on only once the chip's comparator shows VBUS under vSafe0V, looked at every 10 ms for up to 150 ms, and a VBUS still up after that is Error Recovery. Once it is down the Type-C role flips to source before the chip reports VBUS gone, the old sink contract is dropped so Rp means Type-C Current again, Rp goes on the pin, our VBUS is switched on, and once VBUS-OK is seen and a 50 ms settle has passed (the chip's TX path is not trusted right after a termination flip) our PS_RDY goes out. Source_Capabilities follow on the normal 150 ms cadence, not back to back with PS_RDY.
 

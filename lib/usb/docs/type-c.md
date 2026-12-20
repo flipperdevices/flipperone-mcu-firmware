@@ -86,7 +86,9 @@ A PD Hard Reset, sent or received, does not change the Type-C state: the port st
 
 ## 7. PR_Swap
 
-The policy engine flips the Type-C role and state in the middle of a PR_Swap, because the detach logic keys off them: when we assert Rd on the way from source to sink the comparator-based detach must stop applying at once, and when the partner's VBUS goes away on the way from sink to source the VBUS-loss clock must not start. The policy engine also writes the termination and header roles for the new role itself, and switches our VBUS and its discharge path.
+The policy engine has Type-C flip the role and state in the middle of a PR_Swap (`ucsi_ppm_tc_pr_swap_to_sink`, `ucsi_ppm_tc_pr_swap_to_source`), because the detach logic keys off them: when we assert Rd on the way from source to sink the comparator-based detach must stop applying at once, and when the partner's VBUS goes away on the way from sink to source the VBUS-loss clock must not start. Type-C writes the termination for the new role, and on the way to sink the roles in SWITCHES1 too; on the way to source those follow just before our PS_RDY. A write that fails there is Error Recovery: our PS_RDY must not reach a partner while the pin or the chip's GoodCRCs still speak for the old role. The policy engine switches our VBUS and its discharge path.
+
+**The roles in SWITCHES1** sign every GoodCRC the chip sends. Every change of either role goes through `ucsi_ppm_tc_apply_header_roles`, which writes them and reads them back. If they are not there, the tick writes them again every 10 ms until they are. Outside a PR_Swap, such as at a DR_Swap, the role change stands meanwhile.
 
 While a swap is in progress Type-C ignores the comparator; the raw BC_LVL source detach stays active. VBUS loss and the sink-side tick (CC debounce and detach evaluation) are set aside only in the stages where VBUS is off by agreement, from the Accept to the new source's supply; before the Accept a swap we merely asked for does not hide a cable pulled out. A VBUS fall passed over in those stages is remembered, and when the swap ends without the role change the status register is read again, every 10 ms until a read succeeds, so a VBUS that never came back starts the VBUS-loss clock then (VBUS coming back clears both). On the way from source to sink the policy engine starts the VBUS-loss clock itself when it asserts Rd, so that if the partner's PS_RDY and VBUS never come, tSrcRecover declares the detach once the swap has timed out, instead of leaving us attached to nothing.
 
@@ -110,7 +112,7 @@ PD R3.x replaced collide-and-retry with a licence the source grants through its 
 
 ## 10. Chip configuration that failed
 
-Every register write this layer makes to configure the chip goes through `tc_phy`. If one fails, the configuration is marked pending and the tick re-applies the whole of it for whatever state Type-C is in by then, every 10 ms for the first 10 attempts and once a second after them, until it lands (an attached port is rebuilt from a software reset as in §6). One warning is logged when the episode starts and one line when it ends. The Rp write and the policy engine's PR_Swap writes are outside this and have their own recovery.
+Every register write this layer makes to configure the chip goes through `tc_phy`. If one fails, the configuration is marked pending and the tick re-applies the whole of it for whatever state Type-C is in by then, every 10 ms for the first 10 attempts and once a second after them, until it lands (an attached port is rebuilt from a software reset as in §6). One warning is logged when the episode starts and one line when it ends. The Rp write, the roles in SWITCHES1 and the PR_Swap writes are outside this and have their own recovery (§7, §8).
 
 ## 11. Timers
 

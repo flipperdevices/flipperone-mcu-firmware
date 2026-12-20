@@ -78,6 +78,19 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm);
 // call from every ucsi_ppm_tick.
 void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm);
 
+// Writes our power and data roles into SWITCHES1, which signs the chip's
+// GoodCRCs, and reads them back. False when they are not there yet; the tick
+// retries until they are.
+bool ucsi_ppm_tc_apply_header_roles(UcsiPpm* ppm);
+
+// PR_Swap, source to sink (PE_PRS_SRC_SNK_Assert_Rd): Attached.SNK, Rd on the
+// pin and the roles in the chip. False when a write failed.
+bool ucsi_ppm_tc_pr_swap_to_sink(UcsiPpm* ppm);
+
+// PR_Swap, sink to source (PE_PRS_SNK_SRC_Assert_Rp): Attached.SRC and Rp on
+// the pin; the roles follow with our PS_RDY. False when a write failed.
+bool ucsi_ppm_tc_pr_swap_to_source(UcsiPpm* ppm);
+
 // True while our Rp reads SinkTxNG on the pin, `at_ms` when the write that
 // put it there succeeded.
 bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms);

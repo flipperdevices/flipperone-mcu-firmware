@@ -161,6 +161,7 @@ static bool cc_mode_to_toggle(UcsiPpmCcOperationMode mode, UcsiPpmPhyToggleMode*
 UcsiPpmStatus ucsi_ppm_tc_init(UcsiPpm* ppm) {
     ppm->tc_orientation = (int)UcsiPpmPhyCcNone;
     ppm->tc_role_is_src = false;
+    ppm->tc_header_roles_pending = false;
 
     UcsiPpmPhyToggleMode toggle_mode;
     if(!cc_mode_to_toggle(ppm->current_cc_operation_mode, &toggle_mode)) {
@@ -286,6 +287,7 @@ static void tc_enter_unattached(UcsiPpm* ppm, const char* reason);
 
 static void tc_apply_attached_pd_config(UcsiPpm* ppm) {
     if(tc_phy(ppm, ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp)) != UcsiPpmStatusOk) return;
+    ppm->tc_header_roles_pending = false;
     (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, ucsi_ppm_prl_retry_count(ppm)));
 }
 
@@ -402,6 +404,7 @@ static void tc_teardown_session(UcsiPpm* ppm) {
 
     ppm->tc_orientation = (int)UcsiPpmPhyCcNone;
     ppm->tc_role_is_src = false;
+    ppm->tc_header_roles_pending = false;
     ppm->tc_vbus_seen = false;
     ppm->tc_last_bc_lvl = 0u;
     ppm->tc_bc_lvl_pending_valid = false;
@@ -686,6 +689,9 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
     if(ppm->phy_toggle_result_pending && ppm->tc_state == (int)UcsiPpmTcStateUnattached) {
         return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
     }
+    if(ppm->tc_header_roles_pending) {
+        return UCSI_PPM_TC_PHY_CONFIG_RETRY_MS;
+    }
     if(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) {
         if(ucsi_ppm_pwr_off_pending(ppm)) {
             // The Power Path's retry wakes us.
@@ -851,9 +857,56 @@ void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm) {
     tc_write_source_rp(ppm, tc_desired_source_rp(ppm));
 }
 
+bool ucsi_ppm_tc_apply_header_roles(UcsiPpm* ppm) {
+    // Read back: a write the bus garbled would sign GoodCRCs wrong unnoticed.
+    if(ucsi_ppm_phy_set_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp) != UcsiPpmStatusOk ||
+       ucsi_ppm_phy_check_msg_header_bits(ppm, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp) != UcsiPpmStatusOk) {
+        if(!ppm->tc_header_roles_pending) {
+            UCSI_LOG_W(ppm, "roles not written to the chip, will be retried");
+        }
+        ppm->tc_header_roles_pending = true;
+        return false;
+    }
+    ppm->tc_header_roles_pending = false;
+    return true;
+}
+
+bool ucsi_ppm_tc_pr_swap_to_sink(UcsiPpm* ppm) {
+    // The role flips before any register write: the COMP-based source detach
+    // and the source Rp policy key off it, and neither applies once Rd is on
+    // the pin.
+    ppm->tc_role_is_src = false;
+    tc_set_state(ppm, (int)UcsiPpmTcStateAttachedSnk, "pr_swap");
+    ppm->tc_source_rp_applied_valid = false;
+    // The source side's cached CC level means nothing to a sink; PE re-reads
+    // it once the line has settled.
+    ppm->tc_last_bc_lvl = 0u;
+    ppm->tc_bc_lvl_pending_valid = false;
+    // A sink without VBUS until the partner powers us: if its PS_RDY never
+    // comes, tSrcRecover declares the detach; I_VBUSOK clears it as usual.
+    ppm->tc_vbus_lost = true;
+    ppm->tc_vbus_lost_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    if(ucsi_ppm_phy_set_sink_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation) != UcsiPpmStatusOk) {
+        return false;
+    }
+    return ucsi_ppm_tc_apply_header_roles(ppm);
+}
+
+bool ucsi_ppm_tc_pr_swap_to_source(UcsiPpm* ppm) {
+    // Before handle_vbus_changed sees the partner's VBUS gone, or the
+    // Attached.SNK detach tears us down.
+    ppm->tc_role_is_src = true;
+    tc_set_state(ppm, (int)UcsiPpmTcStateAttachedSrc, "pr_swap");
+    ucsi_ppm_tc_apply_source_rp(ppm);
+    return ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false) == UcsiPpmStatusOk;
+}
+
 void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     if(ppm->tc_phy_config_pending) {
         tc_apply_phy_config(ppm);
+    }
+    if(ppm->tc_header_roles_pending && !ppm->tc_phy_config_pending) {
+        (void)ucsi_ppm_tc_apply_header_roles(ppm);
     }
     if(ppm->phy_toggle_result_pending) {
         tc_read_toggle_result_again(ppm);

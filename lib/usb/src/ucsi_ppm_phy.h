@@ -157,6 +157,9 @@ UcsiPpmStatus ucsi_ppm_phy_read_vbusok(UcsiPpm* ppm, bool* out_vbus_ok);
 // (SWITCHES1_SPEC_REV_R2_0 in ucsi_ppm_phy.c).
 UcsiPpmStatus ucsi_ppm_phy_set_msg_header_bits(UcsiPpm* ppm, bool power_role_src, bool data_role_dfp);
 
+// HalError unless SWITCHES1 reads back these roles.
+UcsiPpmStatus ucsi_ppm_phy_check_msg_header_bits(UcsiPpm* ppm, bool power_role_src, bool data_role_dfp);
+
 // UcsiPpmPhyPdMsg and its SOP type are in ucsi_ppm_i.h: UcsiPpm holds a
 // message by value.
 

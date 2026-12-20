@@ -324,6 +324,9 @@ struct UcsiPpm {
     // tick re-applies all of it until it lands (docs/type-c.md §10). The
     // counter feeds the log line at the end.
     bool tc_phy_config_pending;
+    // The roles in SWITCHES1 are not what PE says: a write failed, the tick
+    // retries it (docs/type-c.md §7).
+    bool tc_header_roles_pending;
     uint16_t tc_phy_config_attempts;
     uint32_t tc_phy_config_at_ms; // the last attempt
 
