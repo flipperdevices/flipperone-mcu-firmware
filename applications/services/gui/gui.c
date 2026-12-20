@@ -296,15 +296,14 @@ bool gui_touch_dispatch(GuiTouchTarget* target, const InputTouchEvent* event) {
         return false;
     }
 
-    // A blocked target gets a release, not the new recipient's coordinates.
     InputTouchEvent sample = {.type = InputTouchTypeEnd};
     if(event) {
         sample = *event;
     }
-    if(!target->active) {
-        if(sample.type == InputTouchTypeEnd) {
-            return false;
-        }
+    if(!target->active && sample.type == InputTouchTypeEnd) {
+        return false;
+    }
+    if(!target->active && sample.type == InputTouchTypeMove) {
         sample.type = InputTouchTypeStart;
     }
     target->active = sample.type != InputTouchTypeEnd;
@@ -317,22 +316,13 @@ static void gui_input_touch(Gui* gui, InputTouchEvent* input_event) {
 
     gui_lock(gui);
 
-    bool consumed = false;
+    // Even after consumption, lower views may need to release a previous touch.
+    ViewTouchRoute route = {.event = input_event};
     ViewHandleArray_it_t it;
-    bool blocked = false;
     for(ViewHandleArray_it_last(it, gui->views); !ViewHandleArray_end_p(it); ViewHandleArray_previous(it)) {
-        View* view = gui_view_from_it(&it);
-        if(!view_is_enabled(view)) {
-            continue;
-        }
-        if(blocked) {
-            view_input_touch(view, NULL);
-        } else {
-            consumed = view_input_touch(view, input_event);
-            blocked = consumed || !view_is_transparent(view);
-        }
+        view_input_touch(gui_view_from_it(&it), &route);
     }
-    gui_touch_dispatch(&gui->unhandled.touch, consumed ? NULL : input_event);
+    gui_touch_dispatch(&gui->unhandled.touch, route.consumed ? NULL : input_event);
 
     gui_unlock(gui);
 }

@@ -24,5 +24,10 @@ void view_post_layout(View* view);
  */
 bool view_input(View* view, InputEvent* event);
 
-// NULL ends a gesture when a higher view blocks further samples.
-bool view_input_touch(View* view, InputTouchEvent* event);
+typedef struct {
+    const InputTouchEvent* event;
+    bool blocked;
+    bool consumed;
+} ViewTouchRoute;
+
+void view_input_touch(View* view, ViewTouchRoute* route);

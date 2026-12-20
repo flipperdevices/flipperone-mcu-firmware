@@ -8,6 +8,7 @@ typedef struct {
     bool active;
 } GuiTouchTarget;
 
+// NULL ends an active gesture with zero coordinates and pressure.
 bool gui_touch_dispatch(GuiTouchTarget* target, const InputTouchEvent* event);
 
 void gui_update(Gui* gui);

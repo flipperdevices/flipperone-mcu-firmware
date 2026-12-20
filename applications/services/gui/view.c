@@ -240,14 +240,21 @@ bool view_input(View* view, InputEvent* event) {
     return consumed;
 }
 
-bool view_input_touch(View* view, InputTouchEvent* event) {
+void view_input_touch(View* view, ViewTouchRoute* route) {
     furi_assert(view);
+    furi_assert(route);
 
     furi_check(furi_mutex_acquire(view->mutex, FuriWaitForever) == FuriStatusOk);
     furi_check(view->gui);
-    bool consumed = view->is_enabled && gui_touch_dispatch(&view->input_touch, event);
+    if(view->is_enabled) {
+        if(route->blocked) {
+            gui_touch_dispatch(&view->input_touch, NULL);
+        } else {
+            route->consumed = gui_touch_dispatch(&view->input_touch, route->event);
+            route->blocked = route->consumed || !view->is_transparent;
+        }
+    }
     furi_check(furi_mutex_release(view->mutex) == FuriStatusOk);
-    return consumed;
 }
 
 void view_gui_set(View* view, Gui* gui) {
