@@ -41,7 +41,7 @@ static void input_touch_event_isr(void* context) {
     furi_assert(context);
     InputTouch* instance = (InputTouch*)context;
 
-    // TODO: Sequenced touch events, to send TouchTypeEnd/TouchTypeStart in case of app switch
+    // The GUI handles view changes; subscribers here see the physical gesture.
     {
         uint8_t finger_present = iqs7211e_get_fingers_num(instance->iqs7211e);
 

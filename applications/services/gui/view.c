@@ -17,11 +17,6 @@ typedef struct {
 } InputCallback;
 
 typedef struct {
-    ViewInputTouchCallback callback;
-    void* context;
-} InputTouchCallback;
-
-typedef struct {
     FuriMutex* mutex;
     uint8_t data[];
 } ViewModelLocking;
@@ -35,7 +30,7 @@ struct View {
     LayoutCallback layout;
     PostLayoutCallback post_layout;
     InputCallback input;
-    InputTouchCallback input_touch;
+    GuiTouchTarget input_touch;
 
     ViewModelType model_type;
     void* model;
@@ -126,8 +121,7 @@ void view_set_input_touch_callback(View* view, ViewInputTouchCallback input_touc
     furi_check(view);
     furi_check(furi_mutex_acquire(view->mutex, FuriWaitForever) == FuriStatusOk);
     furi_check(view->input_touch.callback == NULL || input_touch_callback == NULL);
-    view->input_touch.callback = input_touch_callback;
-    view->input_touch.context = input_touch_context;
+    view->input_touch = (GuiTouchTarget){.callback = input_touch_callback, .context = input_touch_context};
     furi_check(furi_mutex_release(view->mutex) == FuriStatusOk);
 }
 
@@ -169,6 +163,9 @@ void view_set_enabled(View* view, bool enabled) {
 
     furi_check(furi_mutex_acquire(view->mutex, FuriWaitForever) == FuriStatusOk);
     view->is_enabled = enabled;
+    if(!enabled) {
+        view->input_touch.active = false;
+    }
     furi_check(furi_mutex_release(view->mutex) == FuriStatusOk);
 
     if(view->gui && was_enabled != enabled) {
@@ -245,14 +242,10 @@ bool view_input(View* view, InputEvent* event) {
 
 bool view_input_touch(View* view, InputTouchEvent* event) {
     furi_assert(view);
-    furi_assert(event);
-    bool consumed = false;
 
     furi_check(furi_mutex_acquire(view->mutex, FuriWaitForever) == FuriStatusOk);
     furi_check(view->gui);
-    if(view->input_touch.callback) {
-        consumed = view->input_touch.callback(event, view->input_touch.context);
-    }
+    bool consumed = view->is_enabled && gui_touch_dispatch(&view->input_touch, event);
     furi_check(furi_mutex_release(view->mutex) == FuriStatusOk);
     return consumed;
 }
@@ -261,6 +254,9 @@ void view_gui_set(View* view, Gui* gui) {
     furi_check(view);
     furi_check(furi_mutex_acquire(view->mutex, FuriWaitForever) == FuriStatusOk);
     view->gui = gui;
+    if(!gui) {
+        view->input_touch.active = false;
+    }
     furi_check(furi_mutex_release(view->mutex) == FuriStatusOk);
 }
 

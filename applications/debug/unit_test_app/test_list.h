@@ -1,6 +1,6 @@
 /**
  * @file test_list.h
- * @brief Lists the tests
+ * Unit test suite registry.
  */
 
 #pragma once
@@ -16,6 +16,7 @@ extern "C" {
 #include "cb_test/circular_buffer_test.h"
 #include "nvm_test/nvm_test.h"
 #include "clay_test/clay_test.h"
+#include "gui_test/gui_touch_test.h"
 #include "power_test/power_test.h"
 #undef TEST_FUNCTION_DECLS
 
@@ -27,6 +28,7 @@ static TestCallback unit_test_callbacks[] = {
 #include "cb_test/circular_buffer_test.h"
 #include "nvm_test/nvm_test.h"
 #include "clay_test/clay_test.h"
+#include "gui_test/gui_touch_test.h"
 #include "power_test/power_test.h"
 #undef TEST_FUNCTION_REFS
 };

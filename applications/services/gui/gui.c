@@ -70,8 +70,7 @@ struct Gui {
     struct {
         ViewInputCallback input_callback;
         void* input_context;
-        ViewInputTouchCallback input_touch_callback;
-        void* input_touch_context;
+        GuiTouchTarget touch;
     } unhandled;
 
     FuriMutex* callback_mutex;
@@ -292,6 +291,26 @@ static void gui_redraw(Gui* gui) {
     }
 }
 
+bool gui_touch_dispatch(GuiTouchTarget* target, const InputTouchEvent* event) {
+    if(!target->callback) {
+        return false;
+    }
+
+    // A blocked target gets a release, not the new recipient's coordinates.
+    InputTouchEvent sample = {.type = InputTouchTypeEnd};
+    if(event) {
+        sample = *event;
+    }
+    if(!target->active) {
+        if(sample.type == InputTouchTypeEnd) {
+            return false;
+        }
+        sample.type = InputTouchTypeStart;
+    }
+    target->active = sample.type != InputTouchTypeEnd;
+    return target->callback(&sample, target->context);
+}
+
 static void gui_input_touch(Gui* gui, InputTouchEvent* input_event) {
     furi_assert(gui);
     furi_assert(input_event);
@@ -300,26 +319,20 @@ static void gui_input_touch(Gui* gui, InputTouchEvent* input_event) {
 
     bool consumed = false;
     ViewHandleArray_it_t it;
-    if(gui_view_find_any_from_top(gui->views, &it)) {
-        do {
-            View* view = gui_view_from_it(&it);
-
-            // Break if input was consumed
-            if(view_input_touch(view, input_event)) {
-                consumed = true;
-                break;
-            }
-
-            // Break if view port is opaque
-            if(!view_is_transparent(view)) break;
-
-        } while(gui_view_find_any_previous(&it));
+    bool blocked = false;
+    for(ViewHandleArray_it_last(it, gui->views); !ViewHandleArray_end_p(it); ViewHandleArray_previous(it)) {
+        View* view = gui_view_from_it(&it);
+        if(!view_is_enabled(view)) {
+            continue;
+        }
+        if(blocked) {
+            view_input_touch(view, NULL);
+        } else {
+            consumed = view_input_touch(view, input_event);
+            blocked = consumed || !view_is_transparent(view);
+        }
     }
-
-    // If input was not consumed by any view, send to unhandled callback
-    if(!consumed && gui->unhandled.input_touch_callback) {
-        gui->unhandled.input_touch_callback(input_event, gui->unhandled.input_touch_context);
-    }
+    gui_touch_dispatch(&gui->unhandled.touch, consumed ? NULL : input_event);
 
     gui_unlock(gui);
 }
@@ -374,8 +387,7 @@ void gui_add_unhandled_input_callback(Gui* gui, ViewInputCallback callback, void
 
 void gui_add_unhandled_touch_input_callback(Gui* gui, ViewInputTouchCallback callback, void* context) {
     gui_lock(gui);
-    gui->unhandled.input_touch_callback = callback;
-    gui->unhandled.input_touch_context = context;
+    gui->unhandled.touch = (GuiTouchTarget){.callback = callback, .context = context};
     gui_unlock(gui);
 }
 
