@@ -520,6 +520,10 @@ struct UcsiPpm {
     // Our Accept to the partner's DR_Swap is queued: the role flips at its
     // GoodCRC, or once its verdict window is over (docs/policy-engine.md §4).
     bool pe_dr_swap_accept_pending;
+    // When the chip took that Accept: its verdict window runs from there,
+    // whatever is written after it.
+    bool pe_dr_swap_accept_written;
+    uint32_t pe_dr_swap_accept_written_ms;
     // The first message of the AMS this state waits on has been acknowledged.
     // From then on a message the state does not expect is a Protocol Error;
     // before, the partner never saw ours and its message is handled as from

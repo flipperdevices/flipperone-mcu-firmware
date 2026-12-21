@@ -1338,11 +1338,10 @@ static void pe_dr_swap_commit(UcsiPpm* ppm) {
 // Milliseconds until our DR_Swap Accept with no verdict from the chip counts
 // as delivered; UCSI_PPM_NO_TIMEOUT while it is unwritten or none is out.
 static uint32_t pe_dr_swap_accept_remaining_ms(const UcsiPpm* ppm) {
-    uint32_t written_at;
-    if(!ppm->pe_dr_swap_accept_pending || !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+    if(!ppm->pe_dr_swap_accept_pending || !ppm->pe_dr_swap_accept_written) {
         return UCSI_PPM_NO_TIMEOUT;
     }
-    const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - written_at);
+    const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_dr_swap_accept_written_ms);
     return since >= UCSI_PPM_PE_TX_VERDICT_MS ? 0u : UCSI_PPM_PE_TX_VERDICT_MS - since;
 }
 
@@ -1607,13 +1606,15 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
             return;
         }
-        if(!pe_send_control(ppm, PD_MSG_TYPE_ACCEPT)) {
-            pe_request_hard_reset(ppm);
-            return;
-        }
         // Not yet: an Accept the chip never sends leaves the roles as they
         // were, and the Soft_Reset that follows keeps them.
         ppm->pe_dr_swap_accept_pending = true;
+        ppm->pe_dr_swap_accept_written = false;
+        if(!pe_send_control(ppm, PD_MSG_TYPE_ACCEPT)) {
+            ppm->pe_dr_swap_accept_pending = false;
+            pe_request_hard_reset(ppm);
+            return;
+        }
         return;
     }
     if(type == PD_MSG_TYPE_VCONN_SWAP) {
@@ -2124,11 +2125,15 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         pe_src_contract_in_place(ppm);
     }
 
-    // Our DR_Swap Accept the chip has not taken yet goes with the AMS a new
-    // message ends (PD R3.2 PRL_Tx_Discard_Message): the roles
-    // stay, and the message is taken from Ready.
-    uint32_t written_at;
-    if(ppm->pe_dr_swap_accept_pending && !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+    // Our DR_Swap Accept past its verdict window is delivered whether or not
+    // the tick has said so yet: the message is taken in the new role.
+    if(pe_dr_swap_accept_remaining_ms(ppm) == 0u) {
+        pe_dr_swap_commit(ppm);
+    }
+    // One the chip has not taken yet goes with the AMS a new message ends
+    // (PD R3.2 PRL_Tx_Discard_Message): the roles stay, and the message is
+    // taken from Ready.
+    if(ppm->pe_dr_swap_accept_pending && !ppm->pe_dr_swap_accept_written) {
         UCSI_LOG_W(ppm, "dr_swap accept not sent before the partner spoke: dropped, roles stay");
         (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_ACCEPT, false);
         ppm->pe_dr_swap_accept_pending = false;
@@ -2957,6 +2962,16 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         break;
     default:
         break;
+    }
+}
+
+void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    // Nothing else queues an Accept while ours waits: a new message drops
+    // ours first.
+    const bool accept = (msg->header & PD_HDR_MSG_TYPE_MASK) == PD_MSG_TYPE_ACCEPT && (msg->header & (PD_HDR_NUM_OBJ_MASK | PD_HDR_EXTENDED_BIT)) == 0u;
+    if(ppm->pe_dr_swap_accept_pending && accept) {
+        ppm->pe_dr_swap_accept_written = true;
+        ppm->pe_dr_swap_accept_written_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     }
 }
 

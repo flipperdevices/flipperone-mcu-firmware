@@ -8237,6 +8237,58 @@ static bool test_pe_unsent_dr_swap_accept_goes_with_a_pr_swap(void) {
     return true;
 }
 
+static bool fifo_burst_dfp(int idx) {
+    const uint8_t* fifo = &g_mock_txns[idx].data[1];
+    const uint16_t hdr = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
+    return (hdr & (1u << 5)) != 0u;
+}
+
+// Our DR_Swap Accept written, its GoodCRC lost, and the partner's next
+// message comes `after_ms` later with no tick in between: past the verdict
+// window the swap is done, and the answer goes out in the new role.
+static bool pe_written_dr_swap_accept_ends_before_the_next_message(uint32_t after_ms) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending && ppm->pe_dr_swap_accept_written);
+    g_mock_time_ms += after_ms;
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_dfp(idx));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_written_dr_swap_accept_ends_at_15_ms(void) {
+    return pe_written_dr_swap_accept_ends_before_the_next_message(15u);
+}
+
+static bool test_pe_written_dr_swap_accept_ends_at_18_ms(void) {
+    return pe_written_dr_swap_accept_ends_before_the_next_message(18u);
+}
+
+// Two DR_Swaps, the first Accept's GoodCRC lost: two swaps, back to UFP.
+static bool test_pe_two_dr_swaps_after_a_lost_goodcrc_end_where_they_began(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    g_mock_time_ms += 18;
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_dfp(idx));
+    simulate_tx_success(ppm);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The same with a second DR_Swap: one Accept goes, and the role flips once.
 static bool test_pe_unsent_dr_swap_accept_goes_with_a_second_dr_swap(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -15305,6 +15357,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_dr_swap_accept_never_sent_keeps_the_role),
     TEST_ENTRY(test_pe_unsent_dr_swap_accept_goes_with_a_pr_swap),
     TEST_ENTRY(test_pe_unsent_dr_swap_accept_goes_with_a_second_dr_swap),
+    TEST_ENTRY(test_pe_written_dr_swap_accept_ends_at_15_ms),
+    TEST_ENTRY(test_pe_written_dr_swap_accept_ends_at_18_ms),
+    TEST_ENTRY(test_pe_two_dr_swaps_after_a_lost_goodcrc_end_where_they_began),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),

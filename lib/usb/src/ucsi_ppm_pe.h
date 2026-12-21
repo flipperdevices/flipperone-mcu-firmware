@@ -166,6 +166,9 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 // measures the partner's answer to it restarts (docs/policy-engine.md §1).
 void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 
+// PRL had the chip take a frame of ours, first try or retry.
+void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
+
 // PRL read the partner's message where the GoodCRC to a frame of ours was
 // due, and that frame was not the first of an AMS of ours: the AMS under way
 // is cut short, a Protocol Error (PD R3.2 §7.1.1). PE starts the reset the

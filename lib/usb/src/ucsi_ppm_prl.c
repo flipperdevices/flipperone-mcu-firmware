@@ -189,6 +189,7 @@ static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     ppm->prl_tx_inflight_msg = *msg;
     ppm->prl_tx_inflight_valid = true;
     ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
+    ucsi_ppm_pe_on_tx_written(ppm, msg);
     return UcsiPpmStatusOk;
 }
 
@@ -210,6 +211,7 @@ static UcsiPpmStatus prl_retransmit(UcsiPpm* ppm) {
     ppm->prl_tx_inflight_msg = ppm->prl_tx_retry_msg;
     ppm->prl_tx_inflight_valid = true;
     ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
+    ucsi_ppm_pe_on_tx_written(ppm, &ppm->prl_tx_retry_msg);
     // PE's response timer ran from a transmission that never happened.
     ucsi_ppm_pe_on_tx_retried(ppm);
     return UcsiPpmStatusOk;
