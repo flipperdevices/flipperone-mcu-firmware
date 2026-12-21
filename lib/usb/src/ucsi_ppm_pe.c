@@ -257,14 +257,35 @@ static void pe_enter_typec_only(UcsiPpm* ppm) {
     pe_drop_deferred_ams(ppm, "the partner does not speak pd");
 }
 
+static void pe_snk_bound_add_mv(UcsiPpmPeSnkBound* bound, uint16_t mv) {
+    for(uint8_t i = 0; i < bound->count; ++i) {
+        if(bound->mv[i] == mv) {
+            return;
+        }
+    }
+    if(bound->count == UCSI_PPM_PE_SNK_BOUND_VOLTAGES) {
+        bound->overflow = true;
+        return;
+    }
+    bound->mv[bound->count++] = mv;
+}
+
+static UcsiPpmPeSnkBound pe_snk_bound_at(uint16_t mv, uint16_t ma) {
+    UcsiPpmPeSnkBound bound = {.active = true, .ma = ma};
+    pe_snk_bound_add_mv(&bound, mv);
+    return bound;
+}
+
 // Both bounds at once: the lower current, VBUS at any of their voltages.
 static void pe_snk_bound_merge(UcsiPpmPeSnkBound* into, const UcsiPpmPeSnkBound* bound) {
     if(!into->active) {
         *into = *bound;
         return;
     }
-    into->lo_mv = into->lo_mv < bound->lo_mv ? into->lo_mv : bound->lo_mv;
-    into->hi_mv = into->hi_mv > bound->hi_mv ? into->hi_mv : bound->hi_mv;
+    for(uint8_t i = 0; i < bound->count; ++i) {
+        pe_snk_bound_add_mv(into, bound->mv[i]);
+    }
+    into->overflow = into->overflow || bound->overflow;
     into->ma = into->ma < bound->ma ? into->ma : bound->ma;
 }
 
@@ -273,12 +294,7 @@ static void pe_snk_hold_limit(UcsiPpm* ppm) {
     if(ppm->tc_role_is_src || ppm->tc_vbus_lost || !ppm->pe_contract.in_place) {
         return;
     }
-    const UcsiPpmPeSnkBound terms = {
-        .active = true,
-        .lo_mv = ppm->pe_contract.voltage_mv,
-        .hi_mv = ppm->pe_contract.voltage_mv,
-        .ma = ppm->pe_contract.current_ma,
-    };
+    const UcsiPpmPeSnkBound terms = pe_snk_bound_at(ppm->pe_contract.voltage_mv, ppm->pe_contract.current_ma);
     pe_snk_bound_merge(&ppm->pe_snk_held, &terms);
 }
 
@@ -664,12 +680,8 @@ static void pe_snk_moving_begin(UcsiPpm* ppm) {
     if(ppm->pe_snk_moving.active) {
         pe_snk_bound_merge(&ppm->pe_snk_held, &ppm->pe_snk_moving);
     }
-    ppm->pe_snk_moving = (UcsiPpmPeSnkBound){
-        .active = true,
-        .lo_mv = old_mv < new_mv ? old_mv : new_mv,
-        .hi_mv = old_mv < new_mv ? new_mv : old_mv,
-        .ma = new_ma < now_ma ? new_ma : now_ma,
-    };
+    ppm->pe_snk_moving = pe_snk_bound_at(old_mv, new_ma < now_ma ? new_ma : now_ma);
+    pe_snk_bound_add_mv(&ppm->pe_snk_moving, new_mv);
     ppm->pe_snk_transition_check_due = ppm->config.sink_limits != NULL && ppm->pe_snk_moving.ma < now_ma;
 }
 
@@ -2707,18 +2719,13 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     return UcsiPpmStatusOk;
 }
 
-// Every bound in force, each capped by our own sink list at its voltages: a
-// list replaced since binds us whether or not the partner granted the
-// Request after it (docs/type-c.md §3).
+// Every bound in force, capped by our own sink list at every voltage VBUS
+// may be at: a list replaced since binds us whether or not the partner
+// granted the Request after it (docs/type-c.md §3).
 bool ucsi_ppm_pe_sink_limits(const UcsiPpm* ppm, uint16_t* current_ma, uint16_t* voltage_mv) {
     UcsiPpmPeSnkBound all = {.active = false};
     if(ppm->pe_contract.in_place) {
-        const UcsiPpmPeSnkBound terms = {
-            .active = true,
-            .lo_mv = ppm->pe_contract.voltage_mv,
-            .hi_mv = ppm->pe_contract.voltage_mv,
-            .ma = ppm->pe_contract.current_ma,
-        };
+        const UcsiPpmPeSnkBound terms = pe_snk_bound_at(ppm->pe_contract.voltage_mv, ppm->pe_contract.current_ma);
         pe_snk_bound_merge(&all, &terms);
     }
     if(ppm->pe_snk_held.active) {
@@ -2731,13 +2738,16 @@ bool ucsi_ppm_pe_sink_limits(const UcsiPpm* ppm, uint16_t* current_ma, uint16_t*
         return false;
     }
     uint16_t ma = all.ma;
-    const uint16_t lo_allowed_ma = pe_sink_allowance_ma(ppm, all.lo_mv);
-    const uint16_t hi_allowed_ma = pe_sink_allowance_ma(ppm, all.hi_mv);
-    ma = ma < lo_allowed_ma ? ma : lo_allowed_ma;
-    ma = ma < hi_allowed_ma ? ma : hi_allowed_ma;
+    for(uint8_t i = 0; i < all.count; ++i) {
+        const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, all.mv[i]);
+        ma = ma < allowed_ma ? ma : allowed_ma;
+    }
+    if(all.overflow && ma > PE_SNK_STANDBY_MA) {
+        ma = PE_SNK_STANDBY_MA;
+    }
     *current_ma = ma;
     // A voltage only when VBUS has one place to be.
-    *voltage_mv = all.lo_mv == all.hi_mv ? all.lo_mv : 0u;
+    *voltage_mv = all.count == 1u && !all.overflow ? all.mv[0] : 0u;
     return true;
 }
 

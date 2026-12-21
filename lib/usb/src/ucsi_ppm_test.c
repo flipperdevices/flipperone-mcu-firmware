@@ -12797,6 +12797,132 @@ static bool test_sink_limit_holds_through_a_ps_rdy_timeout(void) {
     return true;
 }
 
+static uint32_t mock_snk_pdo(uint16_t mv, uint16_t ma) {
+    return ucsi_ppm_pdo_fixed_sink(mv, ma, false, false, false, false, false);
+}
+
+static void mock_snk_offer(UcsiPpm* ppm, uint16_t mv, uint16_t ma) {
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(mv, ma, false, false, false, false),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+}
+
+// A sink at 5 V that Requested 15 V and then, unanswered, 20 V, our list
+// 5, 15 and 20 V; a Soft_Reset between the two when `soft_reset`.
+static UcsiPpm* mock_snk_two_requests_unanswered(bool soft_reset, uint32_t* list) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    ucsi_ppm_tick(ppm);
+    list[0] = ppm->config.sink_caps.pdos[0];
+    list[1] = mock_snk_pdo(15000, 1250);
+    list[2] = mock_snk_pdo(20000, 1250);
+    send_set_pdos(ppm, false, list, 3);
+    ack_command_completed(ppm);
+    mock_snk_offer(ppm, 15000, 1250);
+    if(soft_reset) {
+        simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+        simulate_tx_success(ppm);
+    }
+    mock_snk_offer(ppm, 20000, 1250);
+    return ppm;
+}
+
+// Either Request may have been granted: VBUS may be at 5, 15 or 20 V, and
+// a cut at 15 V binds though it is neither the lowest nor the highest.
+static bool sink_limit_binds_at_every_requested_voltage(bool soft_reset) {
+    uint32_t list[3];
+    UcsiPpm* ppm = mock_snk_two_requests_unanswered(soft_reset, list);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    list[1] = mock_snk_pdo(15000, 200);
+    send_set_pdos(ppm, false, list, 3);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma <= 200u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_sink_limit_binds_at_every_requested_voltage(void) {
+    return sink_limit_binds_at_every_requested_voltage(false);
+}
+
+static bool test_sink_limit_binds_at_every_requested_voltage_across_a_soft_reset(void) {
+    return sink_limit_binds_at_every_requested_voltage(true);
+}
+
+// 15 V gone from our list: VBUS may still be there, and we may draw nothing.
+static bool test_sink_limit_is_zero_for_a_requested_voltage_dropped_from_the_list(void) {
+    uint32_t list[3];
+    UcsiPpm* ppm = mock_snk_two_requests_unanswered(false, list);
+    list[1] = list[2];
+    send_set_pdos(ppm, false, list, 2);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Three Requests unanswered, 9, 15 and 20 V: a cut at the first binds.
+static bool test_sink_limit_binds_through_three_requests(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    ucsi_ppm_tick(ppm);
+    uint32_t list[4] = {
+        ppm->config.sink_caps.pdos[0],
+        mock_snk_pdo(9000, 2000),
+        mock_snk_pdo(15000, 1250),
+        mock_snk_pdo(20000, 1250),
+    };
+    send_set_pdos(ppm, false, list, 4);
+    ack_command_completed(ppm);
+    mock_snk_offer(ppm, 9000, 2000);
+    mock_snk_offer(ppm, 15000, 1250);
+    mock_snk_offer(ppm, 20000, 1250);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(ppm->pe_requested_pdo_index == 2u);
+    list[1] = mock_snk_pdo(9000, 100);
+    send_set_pdos(ppm, false, list, 4);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_stub_sink_limit_ma <= 100u);
+
+    // The last Request's PS_RDY: VBUS is at 20 V, and only that binds.
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_contract.in_place && ppm->pe_contract.voltage_mv == 20000u);
+    TEST_ASSERT(g_stub_sink_limit_ma == 1250u);
+    TEST_ASSERT(g_stub_sink_limit_mv == 20000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// More voltages than a bound keeps: iSnkStdby, at no voltage.
+static bool test_sink_limit_past_the_voltages_kept_is_standby(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.sink_limits = stub_sink_limits;
+    ucsi_ppm_tick(ppm);
+    for(uint16_t mv = 6000u; mv <= 14000u; mv += 1000u) {
+        ppm->config.sink_caps.pdos[1] = mock_snk_pdo(mv, 3000);
+        ppm->config.sink_caps.count = 2;
+        mock_snk_offer(ppm, mv, 3000);
+    }
+    TEST_ASSERT(ppm->pe_snk_held.overflow);
+    uint16_t ma = 0u, mv = 1u;
+    TEST_ASSERT(ucsi_ppm_pe_sink_limits(ppm, &ma, &mv));
+    TEST_ASSERT(ma <= 500u);
+    TEST_ASSERT(mv == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The same with no contract before: Rp's 3 A is a 5 V figure.
 static bool test_sink_limit_holds_through_a_first_ps_rdy_timeout(void) {
     UcsiPpm* ppm = mock_attach(false);
@@ -15070,6 +15196,11 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_sink_limit_comes_back_on_a_reject),
     TEST_ENTRY(test_sink_limit_holds_through_a_ps_rdy_timeout),
     TEST_ENTRY(test_sink_limit_holds_through_a_first_ps_rdy_timeout),
+    TEST_ENTRY(test_sink_limit_binds_at_every_requested_voltage),
+    TEST_ENTRY(test_sink_limit_binds_at_every_requested_voltage_across_a_soft_reset),
+    TEST_ENTRY(test_sink_limit_is_zero_for_a_requested_voltage_dropped_from_the_list),
+    TEST_ENTRY(test_sink_limit_binds_through_three_requests),
+    TEST_ENTRY(test_sink_limit_past_the_voltages_kept_is_standby),
     TEST_ENTRY(test_sink_vbus_loss_cancels_the_first_request),
     TEST_ENTRY(test_sink_list_cut_binds_a_transition),
     TEST_ENTRY(test_sink_limit_steps_down_at_the_accept),

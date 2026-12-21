@@ -198,12 +198,16 @@ typedef struct {
     uint32_t rdo; // GET_CONNECTOR_STATUS reports it
 } UcsiPpmPeContract;
 
-// A bound on what we may draw as a sink: `ma` with VBUS at `lo_mv`, at
-// `hi_mv` or on its way between them (docs/type-c.md §3).
+#define UCSI_PPM_PE_SNK_BOUND_VOLTAGES 8u
+
+// A bound on what we may draw as a sink: `ma` with VBUS at any of `mv` or on
+// its way between them (docs/type-c.md §3). Voltages past the array set
+// `overflow`, and the draw falls to iSnkStdby.
 typedef struct {
     bool active;
-    uint16_t lo_mv;
-    uint16_t hi_mv;
+    bool overflow;
+    uint8_t count;
+    uint16_t mv[UCSI_PPM_PE_SNK_BOUND_VOLTAGES];
     uint16_t ma;
 } UcsiPpmPeSnkBound;
 
