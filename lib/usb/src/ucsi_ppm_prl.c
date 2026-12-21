@@ -753,8 +753,10 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     case UcsiPpmPhyEventCollision:
         // The chip found the bus busy and did not transmit (PD R3.2 §5.2.2);
         // the retry is ours (docs/protocol.md §6). The partner's frame is
-        // drained right after this event.
-        if(!prl_frame_in_flight(ppm)) {
+        // drained right after this event. The frame written last is the one
+        // that collided however late the event is served: the verdict window
+        // presumes a frame sent only for want of a verdict.
+        if(!ppm->prl_tx_inflight_valid) {
             // So the collided frame was a GoodCRC, which the partner's
             // retransmission will draw again. The chip may keep the aborted
             // frame's bytes, and a staged GoodCRC that collided is spent.

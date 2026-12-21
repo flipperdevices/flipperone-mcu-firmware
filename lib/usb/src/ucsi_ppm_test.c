@@ -12421,6 +12421,94 @@ static bool test_pe_dr_swap_accept_retried_after_a_collision_ends_from_the_retry
     return true;
 }
 
+// Our Accept to a 9 V Request collides, and the worker serves the collision
+// `age_ms` after the write, at or past the verdict window too: the Accept is
+// retried, and the supply waits for tSrcTransition from the retry.
+static bool pe_src_accept_collision_served_late(uint32_t age_ms) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    const uint32_t written_ms = ppm->prl_tx_inflight_at_ms;
+    g_mock_time_ms = written_ms + age_ms;
+    mock_txns_reset();
+    simulate_collision_alone(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    g_mock_time_ms = written_ms + age_ms + 40u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_src_supply_commanded);
+    TEST_ASSERT(g_mock_vbus_mv == 5000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_accept_collision_served_late(void) {
+    const uint32_t ages_ms[] = {14u, 15u, 16u, 30u};
+    for(unsigned i = 0; i < COUNT_OF(ages_ms); i++) {
+        TEST_ASSERT(pe_src_accept_collision_served_late(ages_ms[i]));
+    }
+    return true;
+}
+
+// The same with every retry refused by the chip: no Accept goes out, so the
+// supply stays.
+static bool test_pe_src_accept_collision_served_late_and_retry_refused(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    g_mock_time_ms = ppm->prl_tx_inflight_at_ms + 15u;
+    g_mock_fifos_nack_count = 100;
+    simulate_collision_alone(ppm);
+    for(int i = 0; i < 10; i++) {
+        g_mock_time_ms += 5u;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(!ppm->pe_src_supply_commanded);
+    TEST_ASSERT(g_mock_vbus_mv == 5000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our DR_Swap Accept collides with the partner's message, the collision served
+// at or past the verdict window: the message drops the Accept, and is answered
+// in the old role.
+static bool test_pe_dr_swap_accept_collision_served_late_keeps_the_roles(void) {
+    for(uint32_t age_ms = 15u; age_ms <= 16u; age_ms++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->accept_dr_swap = true;
+        simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+        g_mock_time_ms = ppm->pe_dr_swap_accept_written_ms + age_ms;
+        mock_txns_reset();
+        simulate_collision_with_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+        TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+        TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+        const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA);
+        TEST_ASSERT(idx >= 0 && !fifo_burst_dfp(idx));
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// Collided alone and served late: the Accept is retried, and the role waits
+// for the retry's verdict.
+static bool test_pe_dr_swap_accept_collision_alone_served_late_is_retried(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->accept_dr_swap = true;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    g_mock_time_ms = ppm->pe_dr_swap_accept_written_ms + 15u;
+    mock_txns_reset();
+    simulate_collision_alone(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // Every retry collides: the chip gives up, and the roles stay.
 static bool test_pe_dr_swap_accept_out_of_collision_retries_keeps_the_roles(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -15627,6 +15715,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_dr_swap_accept_collided_with_a_message_is_dropped),
     TEST_ENTRY(test_pe_dr_swap_accept_retried_after_a_collision_ends_from_the_retry),
     TEST_ENTRY(test_pe_dr_swap_accept_out_of_collision_retries_keeps_the_roles),
+    TEST_ENTRY(test_pe_src_accept_collision_served_late),
+    TEST_ENTRY(test_pe_src_accept_collision_served_late_and_retry_refused),
+    TEST_ENTRY(test_pe_dr_swap_accept_collision_served_late_keeps_the_roles),
+    TEST_ENTRY(test_pe_dr_swap_accept_collision_alone_served_late_is_retried),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),
