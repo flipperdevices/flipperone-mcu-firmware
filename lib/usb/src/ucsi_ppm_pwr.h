@@ -5,8 +5,8 @@
 // engine ask; it checks the bus before the supply goes on and watches VBUS
 // while it is on.
 
+#include "ucsi_ppm_cmp.h"
 #include "ucsi_ppm_i.h"
-#include "ucsi_ppm_tc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,19 +14,35 @@ extern "C" {
 
 typedef enum {
     UcsiPpmPwrOk,
-    // The look at VBUS is under way: nothing went on, asked again from a
-    // later tick.
+    // The switch-on is under way: nothing went on, asked again from a later
+    // tick.
     UcsiPpmPwrPending,
     // VBUS is above vSafe0V: nothing went on.
     UcsiPpmPwrVbusPresent,
+    // CC, checked first, does not show the Rd the commit needs: nothing
+    // went on.
+    UcsiPpmPwrCcInvalid,
+    // The caller's prepare step said no: nothing went on.
+    UcsiPpmPwrAborted,
     // The bus could not be read or the product refused: nothing is on.
     UcsiPpmPwrFailed,
 } UcsiPpmPwrResult;
 
-// Our supply on at vSafe5V, after a look at VBUS made now: the discharge
-// path off first, nothing on if it will not go off, VBUS then expected up
-// within tSrcTurnOn.
-UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm);
+// The caller's last step before the supply goes on, VBUS seen at vSafe0V in
+// the same pass: false stops the switch-on.
+typedef bool (*UcsiPpmPwrPrepareFn)(UcsiPpm* ppm);
+
+// Our supply on at vSafe5V, one transaction polled from the tick
+// (docs/type-c.md §9): with `check_cc`, CC on the settled detach watch
+// (its verdict from ucsi_ppm_tc_src_attach_cc_verdict, the reason in
+// `*cc_reason`), then VBUS against vSafe0V right after, then `prepare`, then
+// the discharge path off and the supply on, all in the pass the look
+// answers. A VBUS-OK edge or a CC event meanwhile (ucsi_ppm_pwr_on_cc_event)
+// starts it over. VBUS is then expected up within tSrcTurnOn.
+UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
+
+// CC moved under a switch-on that checks it: it starts over.
+void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm);
 
 // Our supply off. False when the product refused: the off stays owed
 // (ucsi_ppm_pwr_off_pending) and the caller goes to Error Recovery.
@@ -58,9 +74,10 @@ bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm);
 bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
 
 // Whether VBUS is below vSafe0V, its threshold rounded down: `*safe` holds
-// only when the look is Done. A caller polling against a give-up timer gives
-// up only on an answer, not while the look is Pending.
-UcsiPpmTcLook ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe);
+// only when the measurement is Done. A caller polling against a give-up
+// timer gives up on an answer, or past the grace (ucsi_ppm_cmp_grace_left_ms
+// for UcsiPpmCmpOwnerPeSafe0v).
+UcsiPpmCmpResult ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe);
 
 // Whether a supply anywhere in `from_mv`'s ±5 % lies outside the window
 // ucsi_ppm_pwr_vbus_at accepts for `to_mv`: PS_RDY for `to_mv` cannot be

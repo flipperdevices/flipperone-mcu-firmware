@@ -130,9 +130,13 @@ UcsiPpmStatus ucsi_ppm_phy_read_toggle_result(UcsiPpm* ppm, UcsiPpmPhyTogss* out
 // UcsiPpmPhyCcNone clears both.
 UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc);
 
-// CONTROL0.HOST_CUR, and the CC detach threshold in MEASURE that goes with
-// it (docs/protocol.md §2). Rp is on the pin only with PU_EN set.
-UcsiPpmStatus ucsi_ppm_phy_set_rp_current(UcsiPpm* ppm, UcsiPpmRpCurrent current);
+// CONTROL0.HOST_CUR. Rp is on the pin only with PU_EN set; its CC detach
+// threshold goes with it (ucsi_ppm_phy_set_cc_threshold), written by the
+// comparator manager (ucsi_ppm_cmp.c).
+UcsiPpmStatus ucsi_ppm_phy_set_host_cur(UcsiPpm* ppm, UcsiPpmRpCurrent current);
+
+// MEASURE on CC at the detach threshold for `current` (docs/protocol.md §2).
+UcsiPpmStatus ucsi_ppm_phy_set_cc_threshold(UcsiPpm* ppm, UcsiPpmRpCurrent current);
 
 // Source role on the given CC: sink PDWN bits off, PU_EN on it (on both pins
 // when `rp_on_both`, as AttachWait.SRC wants), MEAS_CC* and TX_CC* on it,
@@ -225,8 +229,8 @@ uint16_t ucsi_ppm_phy_vbus_threshold_mv(uint16_t voltage_mv, bool round_up);
 // MEASURE on VBUS with the lowest MDAC threshold >= `voltage_mv` (exact for
 // one ucsi_ppm_phy_vbus_threshold_mv returns). COMP follows only after the
 // comparator settles (docs/protocol.md §8): ucsi_ppm_phy_read_comp comes a
-// tick later, and the CC detach threshold goes back after it. TC owns the
-// sequence (ucsi_ppm_tc_vbus_look).
+// tick later, and the CC detach threshold goes back after it. The comparator
+// manager owns the sequence (ucsi_ppm_cmp.c).
 UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv);
 
 // STATUS0.COMP: whether the input MEASURE selects is above its threshold.

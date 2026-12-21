@@ -296,6 +296,11 @@ struct UcsiPpm {
     // the tick looks for it.
     bool pwr_vbus_up;
     uint32_t pwr_on_at_ms;
+    // A switch-on under way (ucsi_ppm_pwr_source_on), and an event since its
+    // checks began that has them made again.
+    bool pwr_on_active;
+    bool pwr_on_check_cc;
+    bool pwr_on_disturbed;
 
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
     // ucsi_ppm_pe.h, to keep this header free of them.
@@ -307,9 +312,6 @@ struct UcsiPpm {
     uint32_t tc_attach_wait_start_ms;
     // AttachWait.SNK saw VBUS; the commit to Attached.SNK waits for it.
     bool tc_vbus_seen;
-    // AttachWait.SRC: this attempt's CC checks passed, its look at VBUS
-    // decides.
-    bool tc_attach_cc_ok;
     // A fall of VBUS went unheeded because a PR_Swap had it coming; looked
     // at again once the swap no longer explains it.
     bool tc_vbus_fall_unheeded;
@@ -328,40 +330,44 @@ struct UcsiPpm {
     // hold it: a reset, a failed write.
     uint8_t tc_source_rp_applied;
     bool tc_source_rp_applied_valid;
-    // The last HOST_CUR write failed: retried once the comparator is free.
-    bool tc_source_rp_write_failed;
     // When Rp last went to SinkTxNG, by a write that succeeded: tSinkTx runs
     // from here (docs/type-c.md §8).
     uint32_t tc_source_rp_ng_at_ms;
 
-    // The comparator (docs/protocol.md §8). COMP counts only once it has
-    // settled from the last write that moved it, at tc_comp_moved_at_ms; the
-    // flag drops with the CC detach read that ends the settle, once it
-    // succeeds (tc_comp_read_failures in a row so far).
-    bool tc_comp_settling;
-    uint32_t tc_comp_moved_at_ms;
-    uint8_t tc_comp_read_failures;
-    // A look at VBUS borrowing it: tc_look_count thresholds (0: none), one
-    // after the other, tc_look_next on the comparator now.
-    uint8_t tc_look_count;
-    uint8_t tc_look_next;
-    uint16_t tc_look_mv[2];
-    bool tc_look_above[2];
-    // The last look's outcome, given to a request for the same thresholds
-    // until the worker pass it finished in ends or VBUSOK moves.
-    uint8_t tc_look_done_count; // 0: none
-    bool tc_look_done_ok;
-    uint16_t tc_look_done_mv[2];
-    bool tc_look_done_above[2];
-    // A request has been told Pending since tc_look_wait_since_ms, asked
-    // again every pass (tc_look_asked) and not answered yet.
-    bool tc_look_waiting;
-    bool tc_look_asked;
-    uint32_t tc_look_wait_since_ms;
-    // The last look ended at tc_look_finished_at_ms: the next starts
-    // UCSI_PPM_TC_LOOK_GAP_MS later.
-    bool tc_look_finished;
-    uint32_t tc_look_finished_at_ms;
+    // The comparator manager (ucsi_ppm_cmp.c). cmp_setting is what MEASURE
+    // holds (UcsiPpmCmpSetting), moved at cmp_moved_at_ms.
+    uint8_t cmp_setting;
+    uint32_t cmp_moved_at_ms;
+    // The source's CC detach watch, at the threshold for cmp_watch_rp; the
+    // one on the comparator is for cmp_watch_written_rp. It is read once
+    // settled after every move (read_owed); failures count writes and reads
+    // in a row.
+    bool cmp_watch;
+    uint8_t cmp_watch_rp;
+    uint8_t cmp_watch_written_rp;
+    bool cmp_watch_read_owed;
+    uint8_t cmp_watch_failures;
+    // The measurement holding the comparator, for cmp_owner
+    // (UcsiPpmCmpOwner): running, or done (1 ok, 2 failed) with its outcome
+    // waiting for the owner.
+    uint8_t cmp_owner;
+    bool cmp_running;
+    uint8_t cmp_done;
+    uint8_t cmp_req_count;
+    uint8_t cmp_next;
+    uint16_t cmp_req_mv[2];
+    bool cmp_above[2];
+    uint32_t cmp_read_at_ms[2];
+    uint8_t cmp_cc_bc_lvl;
+    bool cmp_cc_comp_above;
+    // The last measurement ended at cmp_ended_at_ms.
+    bool cmp_ended;
+    uint32_t cmp_ended_at_ms;
+    // Owners waiting for an outcome since cmp_wait_since_ms[owner], and those
+    // that asked this pass.
+    uint8_t cmp_waiting_mask;
+    uint8_t cmp_asked_mask;
+    uint32_t cmp_wait_since_ms[8];
 
     // Sink-side VBUS loss: a detach only if VBUS does not return within
     // tSrcRecover (docs/type-c.md §4). The timestamp is valid while

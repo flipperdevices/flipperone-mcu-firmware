@@ -220,16 +220,16 @@ UcsiPpmStatus ucsi_ppm_phy_lock_polarity(UcsiPpm* ppm, UcsiPpmPhyCc cc) {
 
 static uint8_t rp_current_to_mdac(UcsiPpmRpCurrent c);
 
-UcsiPpmStatus ucsi_ppm_phy_set_rp_current(UcsiPpm* ppm, UcsiPpmRpCurrent current) {
+UcsiPpmStatus ucsi_ppm_phy_set_host_cur(UcsiPpm* ppm, UcsiPpmRpCurrent current) {
     const uint8_t v = (uint8_t)((rp_current_to_field(current) & 0x3u) << FUSB302_CONTROL0_HOST_CUR_SHIFT);
-    UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl0, FUSB302_CONTROL0_HOST_CUR_MASK, v);
-    if(s != UcsiPpmStatusOk) return s;
+    return phy_rmw_reg(ppm, Fusb302RegControl0, FUSB302_CONTROL0_HOST_CUR_MASK, v);
+}
 
+UcsiPpmStatus ucsi_ppm_phy_set_cc_threshold(UcsiPpm* ppm, UcsiPpmRpCurrent current) {
     // Rp and the detach threshold are one setting (docs/protocol.md §2): a
     // threshold left from a lower Rp declares a detach on a partner that is
     // still there. MEAS_VBUS stays 0, so the comparator watches MEAS_CC*.
-    return phy_write_reg(
-        ppm, Fusb302RegMeasure, (uint8_t)(rp_current_to_mdac(current) & MDAC_FIELD_MASK));
+    return phy_write_reg(ppm, Fusb302RegMeasure, (uint8_t)(rp_current_to_mdac(current) & MDAC_FIELD_MASK));
 }
 
 UcsiPpmStatus ucsi_ppm_phy_read_vbusok(UcsiPpm* ppm, bool* out_vbus_ok) {

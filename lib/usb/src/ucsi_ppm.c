@@ -285,7 +285,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // follows what PE just decided.
     ucsi_ppm_tc_update_sink_limits(ppm);
     ucsi_ppm_tc_update_source_rp(ppm);
-    ucsi_ppm_tc_pass_end(ppm);
+    ucsi_ppm_cmp_pass_end(ppm);
 
     // What the tick itself queued; the loop above only sent what PE answered
     // while reading.
@@ -304,9 +304,13 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
     const uint32_t tc = ucsi_ppm_tc_next_timeout_ms(ppm);
     const uint32_t pe = ucsi_ppm_pe_next_timeout_ms(ppm);
     const uint32_t pwr = ucsi_ppm_pwr_next_timeout_ms(ppm);
+    const uint32_t cmp = ucsi_ppm_cmp_next_timeout_ms(ppm);
     uint32_t next = tc < pe ? tc : pe;
     if(pwr < next) {
         next = pwr;
+    }
+    if(cmp < next) {
+        next = cmp;
     }
     if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
         const uint32_t prl = ucsi_ppm_prl_next_timeout_ms(ppm);

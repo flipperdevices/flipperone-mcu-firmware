@@ -29,16 +29,19 @@ static uint32_t pwr_now_ms(const UcsiPpm* ppm) {
 // The comparator's thresholds are steps of its DAC. One VBUS must be above is
 // rounded up and one it must be below rounded down: a step never widens what
 // passes.
-static UcsiPpmTcLook pwr_vbus_above(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
-    const uint16_t mv = ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, true);
-    return ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, above);
+static UcsiPpmCmpResult pwr_vbus_above(UcsiPpm* ppm, UcsiPpmCmpOwner owner, uint16_t voltage_mv, bool* above) {
+    const UcsiPpmCmpRequest req = {.mv = {ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, true)}, .count = 1u};
+    UcsiPpmCmpOutcome out = {0};
+    const UcsiPpmCmpResult r = ucsi_ppm_cmp_measure(ppm, owner, &req, &out);
+    *above = r == UcsiPpmCmpDone && out.above[0];
+    return r;
 }
 
-static UcsiPpmTcLook pwr_vbus_below(UcsiPpm* ppm, uint16_t voltage_mv, bool* below) {
-    const uint16_t mv = ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, false);
-    bool above = true;
-    const UcsiPpmTcLook r = ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, &above);
-    *below = r == UcsiPpmTcLookDone && !above;
+static UcsiPpmCmpResult pwr_vbus_below(UcsiPpm* ppm, UcsiPpmCmpOwner owner, uint16_t voltage_mv, bool* below) {
+    const UcsiPpmCmpRequest req = {.mv = {ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, false)}, .count = 1u};
+    UcsiPpmCmpOutcome out = {0};
+    const UcsiPpmCmpResult r = ucsi_ppm_cmp_measure(ppm, owner, &req, &out);
+    *below = r == UcsiPpmCmpDone && !out.above[0];
     return r;
 }
 
@@ -60,26 +63,63 @@ static void pwr_window(uint16_t voltage_mv, uint16_t* lo_mv, uint16_t* hi_mv) {
     *hi_mv = ucsi_ppm_phy_vbus_threshold_mv((uint16_t)(hi > UINT16_MAX ? UINT16_MAX : hi), false);
 }
 
-UcsiPpmTcLook ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
-    return pwr_vbus_below(ppm, UCSI_PPM_PWR_VSAFE0V_MV, safe);
+UcsiPpmCmpResult ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
+    return pwr_vbus_below(ppm, UcsiPpmCmpOwnerPeSafe0v, UCSI_PPM_PWR_VSAFE0V_MV, safe);
 }
 
-UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm) {
-    // Looked at now, not at some earlier step: the bus may have been
+static void pwr_source_on_cancel(UcsiPpm* ppm) {
+    ppm->pwr_on_active = false;
+    ppm->pwr_on_disturbed = false;
+    ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerSourceOn);
+}
+
+void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm) {
+    if(ppm->pwr_on_active && ppm->pwr_on_check_cc) {
+        ppm->pwr_on_disturbed = true;
+    }
+}
+
+UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
+    // An event since the checks began: they are made again, from CC.
+    if(ppm->pwr_on_disturbed) {
+        pwr_source_on_cancel(ppm);
+    }
+    ppm->pwr_on_active = true;
+    ppm->pwr_on_check_cc = check_cc;
+    // VBUS looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
-    bool safe = false;
-    switch(pwr_vbus_below(ppm, UCSI_PPM_PWR_VSAFE0V_MV, &safe)) {
-    case UcsiPpmTcLookDone:
+    const UcsiPpmCmpRequest req = {
+        .mv = {ucsi_ppm_phy_vbus_threshold_mv(UCSI_PPM_PWR_VSAFE0V_MV, false)},
+        .count = 1u,
+        .check_cc = check_cc,
+    };
+    UcsiPpmCmpOutcome out = {0};
+    switch(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerSourceOn, &req, &out)) {
+    case UcsiPpmCmpDone:
         break;
-    case UcsiPpmTcLookPending:
+    case UcsiPpmCmpPending:
         return UcsiPpmPwrPending;
-    case UcsiPpmTcLookFailed:
+    case UcsiPpmCmpFailed:
     default:
+        pwr_source_on_cancel(ppm);
         UCSI_LOG_W(ppm, "supply on: vbus not readable");
         return UcsiPpmPwrFailed;
     }
-    if(!safe) {
+    pwr_source_on_cancel(ppm);
+    if(check_cc) {
+        const char* reason = ucsi_ppm_tc_src_attach_cc_verdict(ppm, out.cc_bc_lvl, out.cc_comp_above);
+        if(reason != NULL) {
+            if(cc_reason != NULL) {
+                *cc_reason = reason;
+            }
+            return UcsiPpmPwrCcInvalid;
+        }
+    }
+    if(out.above[0]) {
         return UcsiPpmPwrVbusPresent;
+    }
+    if(prepare != NULL && !prepare(ppm)) {
+        return UcsiPpmPwrAborted;
     }
     if(!ucsi_ppm_pwr_discharge(ppm, false)) {
         UCSI_LOG_W(ppm, "supply on: the discharge path did not go off");
@@ -150,6 +190,7 @@ static bool pwr_discharge_off_owed(const UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
+    pwr_source_on_cancel(ppm);
     if(ppm->pwr_source_on || ppm->pwr_off_pending) {
         (void)ucsi_ppm_pwr_source_off(ppm);
     }
@@ -160,11 +201,11 @@ bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) {
         return false;
     }
-    uint16_t edges[2];
-    pwr_window(voltage_mv, &edges[0], &edges[1]);
-    // The window's edges are thresholds already.
-    bool above[2] = {false, true};
-    return ucsi_ppm_tc_vbus_look(ppm, edges, 2u, above) == UcsiPpmTcLookDone && above[0] && !above[1];
+    // The window's edges are thresholds already; the upper is read last.
+    UcsiPpmCmpRequest req = {.count = 2u};
+    pwr_window(voltage_mv, &req.mv[0], &req.mv[1]);
+    UcsiPpmCmpOutcome out = {0};
+    return ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &req, &out) == UcsiPpmCmpDone && out.above[0] && !out.above[1];
 }
 
 bool ucsi_ppm_pwr_voltages_distinguishable(uint16_t from_mv, uint16_t to_mv) {
@@ -189,6 +230,10 @@ uint16_t ucsi_ppm_pwr_source_mv(const UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_pwr_on_vbus(UcsiPpm* ppm, bool vbus_ok) {
+    // A switch-on under way looked at the bus before this edge.
+    if(ppm->pwr_on_active) {
+        ppm->pwr_on_disturbed = true;
+    }
     if(!ppm->pwr_source_on) {
         return true;
     }
@@ -213,11 +258,12 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
         return;
     }
     bool above = false;
-    const UcsiPpmTcLook look = pwr_vbus_above(ppm, UCSI_PPM_PWR_VBUS_UP_MV, &above);
-    if(look == UcsiPpmTcLookPending && ucsi_ppm_tc_look_grace_left_ms(ppm) != 0u) {
+    const UcsiPpmCmpResult look = pwr_vbus_above(ppm, UcsiPpmCmpOwnerVbusUp, UCSI_PPM_PWR_VBUS_UP_MV, &above);
+    if(look == UcsiPpmCmpPending && ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerVbusUp) != 0u) {
         return;
     }
-    if(look == UcsiPpmTcLookDone && above) {
+    ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerVbusUp);
+    if(look == UcsiPpmCmpDone && above) {
         ppm->pwr_vbus_up = true;
         return;
     }
@@ -237,5 +283,5 @@ uint32_t ucsi_ppm_pwr_next_timeout_ms(const UcsiPpm* ppm) {
         return UCSI_PPM_PWR_VBUS_ON_MS - since;
     }
     // The look's own deadline wakes us, the grace's end at the latest.
-    return ucsi_ppm_tc_look_waiting(ppm) ? ucsi_ppm_tc_look_grace_left_ms(ppm) : 0u;
+    return ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerVbusUp) ? ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerVbusUp) : 0u;
 }
