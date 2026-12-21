@@ -109,6 +109,8 @@ static uint32_t mock_time_ms(void* ctx) {
 }
 
 static int g_mock_vbus_source_calls = 0;
+// Every switch-on that took, however briefly.
+static unsigned g_mock_vbus_source_ons = 0;
 static bool g_mock_vbus_source_last = false;
 static uint32_t g_mock_vbus_source_at_ms = 0;
 // VBUS as the comparator sees it with MEASURE.MEAS_VBUS set.
@@ -134,6 +136,7 @@ static bool mock_gpio_write_vbus_source(void* ctx, bool value) {
     }
     g_mock_vbus_source_last = value;
     if(value) {
+        g_mock_vbus_source_ons++;
         g_mock_rail_target_mv = 5000u;
         if(!g_mock_vbus_source_dead) {
             g_mock_vbus_mv = 5000u;
@@ -224,6 +227,9 @@ static bool g_mock_int_n_low = false;
 // power-role flip.
 static unsigned g_mock_fifos_nack_count = 0;
 static unsigned g_mock_write_fail_count = 0;
+// Writes to this register still to fail, whatever the others do.
+static uint8_t g_mock_write_fail_reg = 0xFFu;
+static unsigned g_mock_write_fail_reg_count = 0;
 // The comparator's settle (docs/protocol.md §8): for this many ms after a
 // MEASURE write, STATUS0.COMP still answers for the MEASURE before it. 0:
 // at once.
@@ -423,6 +429,9 @@ static void mock_i2c_reset(void) {
     g_mock_int_n_low = false;
     g_mock_fifos_nack_count = 0;
     g_mock_write_fail_count = 0;
+    g_mock_write_fail_reg = 0xFFu;
+    g_mock_write_fail_reg_count = 0;
+    g_mock_vbus_source_ons = 0;
     g_mock_comp_settle_ms = 0;
     g_mock_measure_at_ms = 0;
     g_mock_measure_before = 0;
@@ -453,6 +462,10 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     // A one-byte write is the register address of a read: it never fails here.
     if(len >= 2u && g_mock_write_fail_count > 0u) {
         g_mock_write_fail_count--;
+        return UcsiPpmStatusHalError;
+    }
+    if(len >= 2u && data[0] == g_mock_write_fail_reg && g_mock_write_fail_reg_count > 0u) {
+        g_mock_write_fail_reg_count--;
         return UcsiPpmStatusHalError;
     }
     if(len >= 2u && data[0] == Fusb302RegFifos && g_mock_fifos_nack_count > 0u) {
@@ -5185,6 +5198,71 @@ static bool test_tc_src_attach_with_a_slow_worker(void) {
     TEST_ASSERT(g_mock_vbus_source_last);
 
     ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The partner leaves at any moment before our supply would go on, VBUS from
+// elsewhere still draining: the supply never goes on, not even briefly.
+static bool test_tc_src_attach_cc_open_before_the_supply_gets_none(void) {
+    for(uint32_t open_at = 151u; open_at <= 175u; open_at++) {
+        UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+        g_mock_time_ms = 0;
+        g_mock_vbus_mv = 1500u;
+        simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+        g_mock_time_ms = 150;
+        (ucsi_ppm_tick)(ppm);
+        while(g_mock_time_ms < open_at) {
+            g_mock_time_ms++;
+            (ucsi_ppm_tick)(ppm);
+        }
+        // CC open: COMP above the threshold on CC, BC_LVL at the top code.
+        g_mock_regs[Fusb302RegStatus0] = (uint8_t)((g_mock_regs[Fusb302RegStatus0] & ~0x23u) | 0x23u);
+        g_mock_regs[Fusb302RegInterruptA] = 0;
+        g_mock_regs[Fusb302RegInterruptB] = 0;
+        const Fusb302InterruptRegBits intr = {.i_comp_chng = 1, .i_bc_lvl = 1};
+        g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+        ucsi_ppm_notify_fusb302_irq(ppm);
+        g_mock_vbus_mv = 0u;
+        for(unsigned i = 0u; i < 40u; i++) {
+            g_mock_time_ms++;
+            (ucsi_ppm_tick)(ppm);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The write that puts the comparator back on CC after the look at vSafe0V
+// is refused once, at either register: the port attaches all the same, our
+// own VBUS not taken for an open CC.
+static bool test_tc_src_attach_with_the_cc_restore_refused_stays(void) {
+    const uint8_t regs[2] = {Fusb302RegControl0, Fusb302RegMeasure};
+    for(unsigned r = 0u; r < 2u; r++) {
+        UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+        g_mock_time_ms = 0;
+        g_mock_vbus_mv = 0u;
+        simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+        g_mock_time_ms = 150;
+        (ucsi_ppm_tick)(ppm);
+        g_mock_write_fail_reg = regs[r];
+        g_mock_write_fail_reg_count = 1u;
+        bool vbus_seen = false;
+        for(unsigned i = 0u; i < 60u; i++) {
+            g_mock_time_ms++;
+            (ucsi_ppm_tick)(ppm);
+            if(g_mock_vbus_source_last && !vbus_seen) {
+                vbus_seen = true;
+                simulate_vbus_changed(ppm, true);
+            }
+        }
+        TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+        TEST_ASSERT(g_mock_vbus_source_last);
+        TEST_ASSERT((g_mock_regs[Fusb302RegMeasure] & (1u << 6)) == 0u); // back on CC
+        g_mock_write_fail_reg = 0xFFu;
+        ucsi_ppm_free(ppm);
+    }
     return true;
 }
 
@@ -11599,6 +11677,24 @@ static bool mock_pwr_vbus_at(UcsiPpm* ppm, uint16_t mv) {
     return at;
 }
 
+// The window's two reads far apart, the worker late between them: VBUS at
+// the target for the first and off it for the second is no PS_RDY, nor is
+// a pair that old at all.
+static bool test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy(void) {
+    UcsiPpm* ppm = mock_src_mid_look();
+    g_mock_vbus_mv = 9000u;
+    g_mock_time_ms += 2u;
+    (ucsi_ppm_tick)(ppm); // the lower edge read at 9 V
+    g_mock_vbus_mv = 5000u;
+    g_mock_time_ms += 40u;
+    (ucsi_ppm_tick)(ppm); // the upper edge, 40 ms later
+    TEST_ASSERT(!ppm->pe_src_ps_rdy_sent);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The window's upper edge is read last: VBUS that overshoots after the lower
 // edge was read is no PS_RDY.
 static bool test_pwr_vbus_window_upper_edge_is_read_last(void) {
@@ -16044,6 +16140,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_pr_swap_vbus_wait_ends_with_writes_failing),
     TEST_ENTRY(test_pwr_hard_reset_vbus_wait_ends_with_writes_failing),
     TEST_ENTRY(test_pwr_vbus_window_upper_edge_is_read_last),
+    TEST_ENTRY(test_tc_src_attach_cc_open_before_the_supply_gets_none),
+    TEST_ENTRY(test_tc_src_attach_with_the_cc_restore_refused_stays),
+    TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
     TEST_ENTRY(test_pe_src_settle_counts_from_this_transitions_supply_set),
