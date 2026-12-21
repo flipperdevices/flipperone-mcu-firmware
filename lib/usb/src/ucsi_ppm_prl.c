@@ -83,6 +83,7 @@ UcsiPpmStatus ucsi_ppm_prl_reset(UcsiPpm* ppm) {
     // of ours is on the wire. Not so after our Soft_Reset, which leaves the
     // chip alone; hence not in ucsi_ppm_prl_soft_reset.
     ppm->prl_tx_goodcrc_recent = false;
+    ppm->prl_tx_goodcrc_last = false;
     // A Hard Reset reruns the detection (PD R3.2 §6.1.3.1).
     ucsi_ppm_prl_reset_spec_rev(ppm);
     return UcsiPpmStatusOk;
@@ -189,6 +190,7 @@ static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     ppm->prl_tx_inflight_msg = *msg;
     ppm->prl_tx_inflight_valid = true;
     ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
+    ppm->prl_tx_goodcrc_last = false;
     ucsi_ppm_pe_on_tx_written(ppm, msg);
     return UcsiPpmStatusOk;
 }
@@ -211,6 +213,7 @@ static UcsiPpmStatus prl_retransmit(UcsiPpm* ppm) {
     ppm->prl_tx_inflight_msg = ppm->prl_tx_retry_msg;
     ppm->prl_tx_inflight_valid = true;
     ppm->prl_tx_inflight_at_ms = prl_now_ms(ppm);
+    ppm->prl_tx_goodcrc_last = false;
     ucsi_ppm_pe_on_tx_written(ppm, &ppm->prl_tx_retry_msg);
     // PE's response timer ran from a transmission that never happened.
     ucsi_ppm_pe_on_tx_retried(ppm);
@@ -555,6 +558,7 @@ static void prl_on_rx_head(void* ctx, const UcsiPpmPhyPdMsg* rx) {
     // queue waits on this clock.
     ppm->prl_tx_goodcrc_recent = true;
     ppm->prl_tx_goodcrc_at_ms = prl_now_ms(ppm);
+    ppm->prl_tx_goodcrc_last = true;
     // Compare with tReceive, 1.1 ms from the frame's end; for a frame
     // announced by BC_LVL the edge comes a little before that end.
     const uint32_t irq_age_us = ppm->config.irq_age_us ? ppm->config.irq_age_us(ppm->config.hal_ctx) : 0u;
@@ -754,16 +758,19 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     case UcsiPpmPhyEventCollision:
         // The chip found the bus busy and did not transmit (PD R3.2 §5.2.2);
         // the retry is ours (docs/protocol.md §6). The partner's frame is
-        // drained right after this event. The frame written last is the one
-        // that collided however late the event is served: the verdict window
+        // drained right after this event. What the chip was given last
+        // collided, however late the event is served: the verdict window
         // presumes a frame sent only for want of a verdict.
-        if(!ppm->prl_tx_inflight_valid) {
-            // So the collided frame was a GoodCRC, which the partner's
-            // retransmission will draw again. The chip may keep the aborted
-            // frame's bytes, and a staged GoodCRC that collided is spent.
-            UCSI_LOG_I(ppm, "collision with no message in flight: a goodcrc, flushed");
+        if(ppm->prl_tx_goodcrc_last || !ppm->prl_tx_inflight_valid) {
+            // So the collided frame was a GoodCRC, ours or the chip's, which
+            // the partner's retransmission will draw again; a frame of ours
+            // still awaiting its verdict was given to the chip before it. The
+            // chip may keep the aborted frame's bytes, and a staged GoodCRC
+            // that collided is spent.
+            UCSI_LOG_I(ppm, "collision of a goodcrc, flushed");
             (void)ucsi_ppm_phy_flush_tx(ppm);
             ppm->prl_tx_goodcrc_recent = false;
+            ppm->prl_tx_goodcrc_last = false;
             break;
         }
         // The datasheet does not say whether the aborted bytes stay in the

@@ -12541,6 +12541,29 @@ static bool test_pe_dr_swap_accept_dropped_on_a_full_retry_slot_frees_the_ams(vo
     return true;
 }
 
+// Our extended answer to Get_Source_Cap_Extended is written and awaits its
+// verdict when the partner repeats the request; our software GoodCRC for the
+// repeat is the last thing the chip was given, so the collision that follows,
+// served soon or late, is the GoodCRC's: the answer is not sent again.
+static bool test_prl_collision_after_a_goodcrc_for_a_repeat_is_the_goodcrcs(void) {
+    for(uint32_t age_ms = 3u; age_ms <= 18u; age_ms += 15u) {
+        UcsiPpm* ppm = mock_snk_ready();
+        simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP_EXT, NULL, 0);
+        g_mock_time_ms += 2u;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(ppm->prl_tx_inflight_valid);
+        g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id - 1u) & 0x07u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP_EXT, NULL, 0);
+        g_mock_time_ms += age_ms;
+        mock_txns_reset();
+        simulate_collision_alone(ppm);
+        TEST_ASSERT(find_extended_fifo_burst(PD_EXT_MSG_TYPE_SOURCE_CAPS) < 0);
+        TEST_ASSERT(!ppm->prl_tx_retry_pending);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // Every retry collides: the chip gives up, and the roles stay.
 static bool test_pe_dr_swap_accept_out_of_collision_retries_keeps_the_roles(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -15752,6 +15775,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_dr_swap_accept_collision_served_late_keeps_the_roles),
     TEST_ENTRY(test_pe_dr_swap_accept_collision_alone_served_late_is_retried),
     TEST_ENTRY(test_pe_dr_swap_accept_dropped_on_a_full_retry_slot_frees_the_ams),
+    TEST_ENTRY(test_prl_collision_after_a_goodcrc_for_a_repeat_is_the_goodcrcs),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),

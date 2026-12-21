@@ -380,6 +380,9 @@ struct UcsiPpm {
     // window is the GoodCRC's.
     bool prl_tx_goodcrc_recent;
     uint32_t prl_tx_goodcrc_at_ms;
+    // The chip was last given a software GoodCRC, not a frame: a collision is
+    // the GoodCRC's, whatever frame still awaits its verdict.
+    bool prl_tx_goodcrc_last;
     // A frame that collided, to go out again with the same MessageID; the
     // counter is consecutive collisions of this frame (docs/protocol.md §6).
     bool prl_tx_retry_pending;
