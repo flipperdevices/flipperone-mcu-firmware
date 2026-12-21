@@ -79,7 +79,6 @@
 // tPSHardReset (PD R3.2 Table 7.9, §4.4.1), from the Hard Reset signalling to
 // VBUS starting down.
 #define UCSI_PPM_PE_PS_HARD_RESET_MS          30u
-#define UCSI_PPM_PE_VBUS_AT_POLL_MS 10u
 // tSrcTransition (PD R3.2 Table 4.6) from the Accept's GoodCRC to the supply
 // starting to move; a few ms of tick latency fit in the window.
 #define UCSI_PPM_PE_SRC_TRANSITION_MS         27u
@@ -1027,7 +1026,6 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 
     // The supply moves from the tick (pe_src_command_supply), never with the
     // Accept: a sink that has not heard it yet still draws on the old terms.
-    ppm->pe_src_supply_ready = false;
     ppm->pe_src_supply_commanded = false;
     ppm->pe_src_accept_acked = false;
     ppm->pe_src_ps_rdy_sent = false;
@@ -1070,18 +1068,14 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
     }
 }
 
-// PS_RDY needs the product's ready report, the settle time since this
-// transition's power_supply_set returned, and VBUS at the new voltage on the
-// comparator: it is a statement about the wire.
+// PS_RDY needs our supply confirmed at the new voltage by the Power Path:
+// it is a statement about the wire.
 static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
-    if(!ppm->pe_src_supply_commanded || !ppm->pe_src_supply_ready || ppm->pe_src_ps_rdy_sent) {
+    if(!ppm->pe_src_supply_commanded || ppm->pe_src_ps_rdy_sent) {
         return;
     }
-    if(ucsi_ppm_pwr_settle_remaining_ms(ppm) != 0u) {
-        return;
-    }
-    if(!ucsi_ppm_pwr_vbus_at(ppm, ppm->pe_src_pending_voltage_mv)) {
+    if(!ucsi_ppm_pwr_supply_confirmed(ppm, ppm->pe_src_pending_voltage_mv)) {
         return;
     }
     if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
@@ -1867,7 +1861,6 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_ams_opm = false;
     ppm->pe_src_caps_acked = false;
     ppm->pe_src_recover_drained = false;
-    ppm->pe_src_supply_ready = false;
     ppm->pe_src_supply_commanded = false;
     ppm->pe_src_accept_acked = false;
     ppm->pe_ams_started = false;
@@ -1936,7 +1929,7 @@ void ucsi_ppm_pe_on_power_supply_ready(UcsiPpm* ppm) {
         UCSI_LOG_W(ppm, "supply ready before it was told to move, ignored");
         return;
     }
-    ppm->pe_src_supply_ready = true;
+    ucsi_ppm_pwr_on_supply_ready(ppm);
     // If VBUS is not there yet, the tick polls for it.
     pe_src_try_ps_rdy(ppm);
 }
@@ -3392,12 +3385,8 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
             const uint32_t wait = pe_src_ps_rdy_remaining_ms(ppm);
             return wait < give_up ? wait : give_up;
         }
-        if(!ppm->pe_src_supply_ready) return give_up;
-        const uint32_t settle = ucsi_ppm_pwr_settle_remaining_ms(ppm);
-        if(settle != 0u) {
-            return settle < give_up ? settle : give_up;
-        }
-        return UCSI_PPM_PE_VBUS_AT_POLL_MS < give_up ? UCSI_PPM_PE_VBUS_AT_POLL_MS : give_up;
+        const uint32_t confirm = ucsi_ppm_pwr_supply_confirm_timeout_ms(ppm);
+        return confirm < give_up ? confirm : give_up;
     }
     case(int)UcsiPpmPeSnkWaitForPsRdy: {
         const uint32_t ps = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);

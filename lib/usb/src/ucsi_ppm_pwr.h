@@ -73,6 +73,20 @@ bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm);
 // while the look is under way: the caller polls.
 bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
 
+// The product reported the supply last set (ucsi_ppm_pwr_source_set) ready.
+void ucsi_ppm_pwr_on_supply_ready(UcsiPpm* ppm);
+
+// Whether our supply is confirmed at `voltage_mv`: reported ready since it
+// was last set, settled (ucsi_ppm_pwr_settle_remaining_ms), and VBUS inside
+// the window on the comparator (ucsi_ppm_pwr_vbus_at). False until then: the
+// caller polls, waking at ucsi_ppm_pwr_supply_confirm_timeout_ms.
+bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv);
+
+// Milliseconds until ucsi_ppm_pwr_supply_confirmed may answer otherwise:
+// the settle's end, then the poll period; UCSI_PPM_NO_TIMEOUT until the
+// product has reported the supply ready.
+uint32_t ucsi_ppm_pwr_supply_confirm_timeout_ms(const UcsiPpm* ppm);
+
 // Whether VBUS is below vSafe0V, its threshold rounded down: `*safe` holds
 // only when the measurement is Done. A caller polling against a give-up
 // timer gives up on an answer, or past the grace (ucsi_ppm_cmp_grace_left_ms

@@ -21,6 +21,9 @@
 // How often an off the product refused, of the supply or of the discharge
 // path, is asked again.
 #define UCSI_PPM_PWR_OFF_RETRY_MS 10u
+// How often VBUS is measured against a new voltage's window once the supply
+// has been reported ready and has settled.
+#define UCSI_PPM_PWR_CONFIRM_POLL_MS  10u
 
 static uint32_t pwr_now_ms(const UcsiPpm* ppm) {
     return ppm->config.time_ms(ppm->config.hal_ctx);
@@ -140,6 +143,7 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
 
 bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm) {
     ppm->pwr_source_on = false;
+    ppm->pwr_supply_ready = false;
     ppm->pwr_source_mv = 0u;
     ppm->pwr_vbus_up = false;
     if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, false)) {
@@ -154,6 +158,8 @@ bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pwr_source_set(UcsiPpm* ppm, uint16_t voltage_mv, uint16_t current_ma) {
+    // A ready report speaks for the setting before.
+    ppm->pwr_supply_ready = false;
     const UcsiPpmStatus s = ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma);
     if(s == UcsiPpmStatusOk) {
         ppm->pwr_source_mv = voltage_mv;
@@ -206,6 +212,22 @@ bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     pwr_window(voltage_mv, &req.mv[0], &req.mv[1]);
     UcsiPpmCmpOutcome out = {0};
     return ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &req, &out) == UcsiPpmCmpDone && out.above[0] && !out.above[1];
+}
+
+void ucsi_ppm_pwr_on_supply_ready(UcsiPpm* ppm) {
+    ppm->pwr_supply_ready = true;
+}
+
+bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv) {
+    return ppm->pwr_supply_ready && ucsi_ppm_pwr_settle_remaining_ms(ppm) == 0u && ucsi_ppm_pwr_vbus_at(ppm, voltage_mv);
+}
+
+uint32_t ucsi_ppm_pwr_supply_confirm_timeout_ms(const UcsiPpm* ppm) {
+    if(!ppm->pwr_supply_ready) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    const uint32_t settle = ucsi_ppm_pwr_settle_remaining_ms(ppm);
+    return settle != 0u ? settle : UCSI_PPM_PWR_CONFIRM_POLL_MS;
 }
 
 bool ucsi_ppm_pwr_voltages_distinguishable(uint16_t from_mv, uint16_t to_mv) {

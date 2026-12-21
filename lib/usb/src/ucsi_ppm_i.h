@@ -286,6 +286,8 @@ struct UcsiPpm {
     // the last power_supply_set returned.
     uint16_t pwr_source_mv;
     uint32_t pwr_source_set_at_ms;
+    // The product reported the supply last set ready.
+    bool pwr_supply_ready;
     // The product refused an "off": asked again until it takes it.
     bool pwr_off_pending;
     // The discharge path as asked, and whether it may be on: a refused off
@@ -553,9 +555,6 @@ struct UcsiPpm {
     // none): the Linux ucsi driver reads it as "swap finished", checks that
     // the connector is in PD mode, and resets the connector when it is not.
     bool pe_pr_swap_notify_pending;
-    // In SrcTransitionSupply: the product has reported the supply ready. PS_RDY
-    // also waits for VBUS to be at the new voltage, polled from the tick.
-    bool pe_src_supply_ready;
     // SrcTransitionSupply: the Accept's GoodCRC, or the end of the verdict
     // window on it, starts tSrcTransition; the supply is told to move when
     // that has passed, never with the Accept (docs/policy-engine.md §3).
