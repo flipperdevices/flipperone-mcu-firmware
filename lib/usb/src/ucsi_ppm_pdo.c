@@ -72,6 +72,21 @@ uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo) {
     return (uint16_t)(((pdo >> PDO_FIXED_CURRENT_SHIFT) & PDO_FIXED_FIELD_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
 }
 
+bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list) {
+    uint16_t last_mv = 0u;
+    for(uint8_t i = 0; i < list->count; ++i) {
+        if(!ucsi_ppm_pdo_is_fixed(list->pdos[i])) {
+            continue;
+        }
+        const uint16_t mv = ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[i]);
+        if(mv <= last_mv) {
+            return false;
+        }
+        last_mv = mv;
+    }
+    return true;
+}
+
 bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list) {
     for(uint8_t i = 0; i < list->count; ++i) {
         for(uint8_t j = (uint8_t)(i + 1u); j < list->count; ++j) {

@@ -29,6 +29,8 @@
 #define PD_PDO_MAX_MA    (3000u)
 // The charger regulates no OTG current below this (BQ2579x IOTG).
 #define PD_SOURCE_MIN_MA (120u)
+// and sets it in these steps.
+#define PD_SOURCE_STEP_MA (40u)
 #define PD_PDO_MIN_MV    (5000u)
 #define PD_SOURCE_MAX_MW (20000u)
 #define PD_SINK_MAX_MW   (25000u)
@@ -197,6 +199,11 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
                 min_ma,
                 PD_PDO_MAX_MA,
                 (unsigned long)max_mw);
+            return false;
+        }
+        // A current the charger cannot set would be a promise it breaks.
+        if(source && ma % PD_SOURCE_STEP_MA != 0u) {
+            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "source pdo%u %u mA refused, not a multiple of %u mA", i + 1u, ma, PD_SOURCE_STEP_MA);
             return false;
         }
     }
@@ -513,6 +520,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
     config->source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2200, false, false, false, false);
     config->source_caps.count = 2;
+    config->source_current_step_ma = PD_SOURCE_STEP_MA;
 
     // The VIF's list less PPS, 25 W at most (PD_Power_As_Sink). 12 V is the
     // charger's best operating point (policy-engine.md §2).

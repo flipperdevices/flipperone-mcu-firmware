@@ -129,6 +129,10 @@ typedef struct {
      * least the current our sink_caps entry at it asks for; 0 picks the most
      * power. See docs/policy-engine.md §2. */
     uint16_t sink_preferred_mv;
+    /** The step our supply sets its current limit in, mA; 0 for the PDO's
+     * own 10 mA. A SET_POWER_LEVEL current cap is rounded down to it, and
+     * every Fixed source_caps current must be a multiple of it. */
+    uint16_t source_current_step_ma;
 
     UcsiPpmProductIdentity identity;
 

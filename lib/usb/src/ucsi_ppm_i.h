@@ -587,6 +587,10 @@ void ucsi_ppm_cmd_sink_path_restore(UcsiPpm* ppm);
 // of a source list apart, both ways (ucsi_ppm_pwr_voltages_distinguishable).
 bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 
+// Whether the Fixed PDOs of a list go up in voltage, none twice (PD R3.2
+// §6.4.1): a position names its voltage only then, for us and the partner.
+bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list);
+
 #ifdef __cplusplus
 }
 #endif

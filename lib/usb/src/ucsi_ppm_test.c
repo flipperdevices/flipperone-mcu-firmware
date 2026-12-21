@@ -12828,6 +12828,9 @@ static bool test_sink_limit_survives_a_hard_reset_until_vbus_goes(void) {
     return true;
 }
 
+static uint32_t mock_snk_pdo(uint16_t mv, uint16_t ma);
+static void mock_snk_offer(UcsiPpm* ppm, uint16_t mv, uint16_t ma);
+
 // Sink at 5 V / 3 A, then offered 20 V / 1.25 A as well, which it Requests.
 static UcsiPpm* mock_snk_requesting_20v(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -12841,6 +12844,140 @@ static UcsiPpm* mock_snk_requesting_20v(void) {
     };
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
     return ppm;
+}
+
+// A 20 V contract at position 2; the source moves position 2 to 15 V and
+// refuses our Request for the new list. Our list then takes 15 V: the RDO
+// for it is the contract's, but the voltage is not, so it goes.
+static bool test_pe_snk_reselect_same_rdo_other_voltage_requests(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 20000u && ppm->pe_contract.pdo_index == 2u);
+    const uint32_t contract_rdo = ppm->pe_contract.rdo;
+    mock_snk_offer(ppm, 15000, 1250);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 20000u);
+
+    const uint32_t list[2] = {ppm->config.sink_caps.pdos[0], mock_snk_pdo(15000, 1250)};
+    mock_txns_reset();
+    send_set_pdos(ppm, false, list, 2);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(sent_request_rdo() == contract_rdo);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The current of the advertised 9 V PDO under a SET_POWER_LEVEL cap of
+// `cap_ma`, our supply setting its limit in `step_ma` steps.
+static uint16_t src_capped_9v_ma(uint16_t step_ma, uint16_t cap_ma) {
+    UcsiPpm* ppm = mock_src_ready_at_9v();
+    ppm->config.source_current_step_ma = step_ma;
+    uint16_t ma = 0u;
+    if(send_set_power_level_src(ppm, 0u, cap_ma) == UcsiPpmStatusOk) {
+        UcsiPpmPdoList adv;
+        if(ucsi_ppm_pe_src_advertised(ppm, &adv) && adv.count == 2u) {
+            ma = ucsi_ppm_pdo_fixed_current_ma(adv.pdos[1]);
+        }
+    }
+    ucsi_ppm_free(ppm);
+    return ma;
+}
+
+// A cap, in UCSI's 50 mA units, is rounded down to a current our supply can
+// set, never up past it.
+static bool test_src_power_level_cap_rounds_down_to_the_supply_step(void) {
+    TEST_ASSERT(src_capped_9v_ma(40u, 150u) == 120u);
+    TEST_ASSERT(src_capped_9v_ma(40u, 200u) == 200u);
+    TEST_ASSERT(src_capped_9v_ma(40u, 1950u) == 1920u);
+    TEST_ASSERT(src_capped_9v_ma(0u, 150u) == 150u);
+    return true;
+}
+
+// A product list with a current off the step is refused at init.
+static bool test_init_refuses_source_current_off_the_step(void) {
+    for(unsigned on_step = 0; on_step < 2u; on_step++) {
+        UcsiPpm* ppm = ucsi_ppm_alloc();
+        UcsiPpmConfig cfg;
+        make_valid_config(&cfg);
+        cfg.source_current_step_ma = 40u;
+        cfg.source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, on_step ? 3000 : 2220, true, false, true, true);
+        cfg.source_caps.count = 1;
+        const bool ok = ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusOk;
+        TEST_ASSERT(ok == (on_step != 0u));
+        if(ok) {
+            ucsi_ppm_deinit(ppm);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// Source 5, 9, 7 V and sink 5, 9, 9 V: refused, the lists stay.
+static bool test_set_pdos_out_of_order_is_refused(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    const UcsiPpmPdoList source_before = ppm->config.source_caps;
+    const UcsiPpmPdoList sink_before = ppm->config.sink_caps;
+    const uint32_t source[3] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 2200, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(7000, 2200, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, source, 3);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(memcmp(&ppm->config.source_caps, &source_before, sizeof(source_before)) == 0);
+    ack_command_completed(ppm);
+    const uint32_t sink[3] = {sink_before.pdos[0], mock_snk_pdo(9000, 2000), mock_snk_pdo(9000, 1000)};
+    send_set_pdos(ppm, false, sink, 3);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(memcmp(&ppm->config.sink_caps, &sink_before, sizeof(sink_before)) == 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Init refuses a product list out of order, source or sink.
+static bool test_init_refuses_pdos_out_of_order(void) {
+    for(unsigned sink = 0; sink < 2u; sink++) {
+        for(unsigned ordered = 0; ordered < 2u; ordered++) {
+            UcsiPpm* ppm = ucsi_ppm_alloc();
+            UcsiPpmConfig cfg;
+            make_valid_config(&cfg);
+            UcsiPpmPdoList* list = sink ? &cfg.sink_caps : &cfg.source_caps;
+            const uint16_t second_mv = ordered ? 7000u : 9000u;
+            const uint16_t third_mv = ordered ? 9000u : 7000u;
+            list->pdos[1] = sink ? mock_snk_pdo(second_mv, 2000) : ucsi_ppm_pdo_fixed_source(second_mv, 2200, true, false, true, true);
+            list->pdos[2] = sink ? mock_snk_pdo(third_mv, 2000) : ucsi_ppm_pdo_fixed_source(third_mv, 2200, true, false, true, true);
+            list->count = 3;
+            const bool ok = ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusOk;
+            TEST_ASSERT(ok == (ordered != 0u));
+            if(ok) {
+                ucsi_ppm_deinit(ppm);
+            }
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// The same list sent again: nothing changed, nothing goes.
+static bool test_pe_snk_reselect_same_terms_sends_nothing(void) {
+    UcsiPpm* ppm = mock_snk_requesting_20v();
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    const uint32_t list[2] = {ppm->config.sink_caps.pdos[0], ppm->config.sink_caps.pdos[1]};
+    mock_txns_reset();
+    send_set_pdos(ppm, false, list, 2);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    ucsi_ppm_free(ppm);
+    return true;
 }
 
 // PD R3.2 §7.2.3: before a rise in voltage the sink draws iSnkStdby, from
@@ -15320,6 +15457,12 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_parked_ams_lost_to_a_reset_or_detach_is_an_error),
     TEST_ENTRY(test_contract_outlives_an_ams_in_flight),
     TEST_ENTRY(test_sink_limit_and_status_follow_the_contract_during_an_ams),
+    TEST_ENTRY(test_pe_snk_reselect_same_rdo_other_voltage_requests),
+    TEST_ENTRY(test_pe_snk_reselect_same_terms_sends_nothing),
+    TEST_ENTRY(test_set_pdos_out_of_order_is_refused),
+    TEST_ENTRY(test_init_refuses_pdos_out_of_order),
+    TEST_ENTRY(test_src_power_level_cap_rounds_down_to_the_supply_step),
+    TEST_ENTRY(test_init_refuses_source_current_off_the_step),
     TEST_ENTRY(test_sink_limit_is_standby_while_the_voltage_rises),
     TEST_ENTRY(test_sink_limit_holds_through_a_lost_accept),
     TEST_ENTRY(test_sink_limit_comes_back_on_a_reject),

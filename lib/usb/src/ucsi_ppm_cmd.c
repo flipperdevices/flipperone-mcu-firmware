@@ -752,6 +752,10 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
             return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
         }
     }
+    if(!ucsi_ppm_pdo_fixed_voltages_ascending(list)) {
+        UCSI_LOG_W(ppm, "set_pdos: voltages not in ascending order");
+        return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
+    }
     if(source && !ucsi_ppm_pdo_source_voltages_separable(list)) {
         UCSI_LOG_W(ppm, "set_pdos: source voltages closer than PS_RDY can tell apart");
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);

@@ -360,6 +360,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->source_caps = cfg->source_caps;
     out->sink_caps = cfg->sink_caps;
     out->sink_preferred_mv = cfg->sink_preferred_mv;
+    out->source_current_step_ma = cfg->source_current_step_ma;
     out->identity = cfg->identity;
 
     out->supports_disabled_state = cfg->supports_disabled_state;

@@ -161,6 +161,10 @@ typedef struct {
     /** As a sink, the voltage to Request when offered at the full current of
      * our sink_caps entry at it; otherwise, or with 0, the most power. */
     uint16_t sink_preferred_mv;
+    /** The step the supply's current limit is set in, mA; 0 for the PDO's
+     * own 10 mA. A host's current cap is rounded down to it, and every Fixed
+     * source_caps current must be a multiple of it. */
+    uint16_t source_current_step_ma;
     /** Required: VID and PID must be non-zero, which the defaults are not. */
     UcsiPpmProductIdentity identity;
 

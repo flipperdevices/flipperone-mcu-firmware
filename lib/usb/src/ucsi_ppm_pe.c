@@ -418,8 +418,14 @@ static bool pe_src_build_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
         uint32_t pdo = list->pdos[i];
         if(ucsi_ppm_pdo_is_fixed(pdo)) {
             if(ppm->pe_src_max_current_ma && ucsi_ppm_pdo_fixed_current_ma(pdo) > ppm->pe_src_max_current_ma) {
+                // Down to a current our supply can set: never above the cap.
+                uint16_t cap_ma = ppm->pe_src_max_current_ma;
+                const uint16_t step_ma = ppm->config.source_current_step_ma;
+                if(step_ma) {
+                    cap_ma = (uint16_t)(cap_ma / step_ma * step_ma);
+                }
                 pdo &= ~(uint32_t)PDO_FIXED_CURRENT_MASK;
-                pdo |= (uint32_t)(ppm->pe_src_max_current_ma / PDO_FIXED_CURRENT_UNIT_MA) & PDO_FIXED_CURRENT_MASK;
+                pdo |= (uint32_t)(cap_ma / PDO_FIXED_CURRENT_UNIT_MA) & PDO_FIXED_CURRENT_MASK;
             }
             const uint32_t mw = ((uint32_t)ucsi_ppm_pdo_fixed_voltage_mv(pdo) * ucsi_ppm_pdo_fixed_current_ma(pdo)) / 1000u;
             if(ppm->pe_src_max_power_mw && mw > ppm->pe_src_max_power_mw) {
@@ -2725,7 +2731,11 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
         return UcsiPpmStatusOk;
     }
     const uint32_t rdo = pe_build_rdo(pos, current_ma, true);
-    if(rdo == ppm->pe_contract.rdo) {
+    // A position names a voltage only with its list: after new
+    // Source_Capabilities whose Request was refused the contract's RDO may
+    // name another voltage now.
+    const bool same_voltage = ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]) == ppm->pe_contract.voltage_mv;
+    if(rdo == ppm->pe_contract.rdo && same_voltage) {
         UCSI_LOG_I(ppm, "sink caps replaced, the contract still fits");
         if(retry_cut) {
             pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
