@@ -2118,6 +2118,16 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         pe_src_contract_in_place(ppm);
     }
 
+    // Our DR_Swap Accept the chip has not taken yet goes with the AMS a new
+    // message ends (PD R3.2 PRL_Tx_Discard_Message): the roles
+    // stay, and the message is taken from Ready.
+    uint32_t written_at;
+    if(ppm->pe_dr_swap_accept_pending && !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+        UCSI_LOG_W(ppm, "dr_swap accept not sent before the partner spoke: dropped, roles stay");
+        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_ACCEPT, false);
+        ppm->pe_dr_swap_accept_pending = false;
+    }
+
     if(pe_unexpected_message(ppm, msg)) {
         return;
     }
@@ -2663,6 +2673,22 @@ void ucsi_ppm_pe_opm_supersede(UcsiPpm* ppm, UcsiPpmPeOpmRequest request) {
     // The OPM replaced its own request: nothing to report.
     UCSI_LOG_I(ppm, "parked %s superseded by a later command", pe_deferred_ams_name(parked));
     ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+}
+
+void ucsi_ppm_pe_opm_reset(UcsiPpm* ppm) {
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestDataRole);
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestPowerRole);
+    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestSinkCurrent);
+    const bool retry_parked = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
+    if(!ppm->pe_ams_opm || !(ppm->pe_snk_request_retry_pending || retry_parked)) {
+        return;
+    }
+    UCSI_LOG_I(ppm, "request after a wait dropped: the opm that asked for it is gone");
+    ppm->pe_snk_request_retry_pending = false;
+    if(retry_parked) {
+        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    }
+    ppm->pe_ams_opm = false;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {

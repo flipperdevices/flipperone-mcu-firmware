@@ -145,6 +145,11 @@ typedef enum {
 // quietly: the OPM replaced its own request (docs/ucsi-commands.md §5).
 void ucsi_ppm_pe_opm_supersede(UcsiPpm* ppm, UcsiPpmPeOpmRequest request);
 
+// The OPM is gone (PPM_RESET): nothing it asked for and we have not sent yet
+// goes out, a parked AMS or a Request after a Wait. What the engine asked
+// for itself stays, as does the contract.
+void ucsi_ppm_pe_opm_reset(UcsiPpm* ppm);
+
 // config.sink_caps was replaced (SET_PDOS). Under a sink contract picks again
 // from the source's capabilities on record and Requests when the choice
 // moved; otherwise the list serves the next negotiation.

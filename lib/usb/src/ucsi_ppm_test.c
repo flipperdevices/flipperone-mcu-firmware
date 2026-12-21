@@ -8207,6 +8207,57 @@ static bool test_pe_dr_swap_accept_never_sent_keeps_the_role(void) {
     return true;
 }
 
+static unsigned count_fifo_bursts_by_msg_type(uint8_t want_type);
+
+// Our DR_Swap Accept refused by the chip, then the partner's PR_Swap before
+// it went: the Accept is dropped, the roles stay, and the PR_Swap alone is
+// answered.
+static bool test_pe_unsent_dr_swap_accept_goes_with_a_pr_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    g_mock_fifos_nack_count = 1;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending);
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    TEST_ASSERT(ucsi_ppm_pe_pr_swap_in_progress(ppm));
+    for(unsigned i = 0; i < 4u; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_ACCEPT) == 1u);
+    TEST_ASSERT(ppm->prl_tx_queue_count == 0u);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT);
+    const uint8_t* fifo = &g_mock_txns[idx].data[1];
+    const uint16_t hdr = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
+    TEST_ASSERT((hdr & (1u << 5)) == 0u); // Port Data Role = UFP
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same with a second DR_Swap: one Accept goes, and the role flips once.
+static bool test_pe_unsent_dr_swap_accept_goes_with_a_second_dr_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    g_mock_fifos_nack_count = 1;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending);
+    simulate_tx_success(ppm);
+    for(unsigned i = 0; i < 4u; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_ACCEPT) == 1u);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A read the bus corrupted comes back as all ones (seen on the bench, another
 // master during the host's boot). Decoded, that is Rp 3 A, a collision, VBUS
 // back and a partner's Hard Reset at once, enough to take the port down. The
@@ -9633,6 +9684,79 @@ static bool test_pe_snk_wait_with_contract_requests_again(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
     TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static void mock_ppm_reset(UcsiPpm* ppm) {
+    uint8_t op = UCSI_PPM_OPCODE_PPM_RESET;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+}
+
+// SET_POWER_LEVEL got a Wait; the OPM is reset before tSinkRequest is over:
+// its Request does not go again.
+static bool test_ppm_reset_drops_the_opm_request_waiting_out_a_wait(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(send_set_power_level(ppm, false, 1000u) == UcsiPpmStatusOk);
+    ack_command_completed(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    TEST_ASSERT(ppm->pe_snk_request_retry_pending);
+    mock_ppm_reset(ppm);
+    TEST_ASSERT(read_cci(ppm) == UCSI_PPM_CCI_RESET_COMPLETED);
+    mock_txns_reset();
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same with tSinkRequest over and the Request parked for SinkTxOk.
+static bool test_ppm_reset_drops_the_opm_request_parked_after_a_wait(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(send_set_power_level(ppm, false, 1000u) == UcsiPpmStatusOk);
+    ack_command_completed(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    mock_ppm_reset(ppm);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    mock_txns_reset();
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Request the engine made on its own, after new Source_Capabilities, goes
+// again after its Wait whatever the OPM does.
+static bool test_ppm_reset_keeps_the_engine_request_waiting_out_a_wait(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    const uint32_t pdos[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true),
+    };
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, pdos, 2);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    const uint32_t asked_rdo = ppm->pe_current_rdo;
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    TEST_ASSERT(ppm->pe_snk_request_retry_pending);
+    mock_ppm_reset(ppm);
+    mock_txns_reset();
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(sent_request_rdo() == asked_rdo);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -14912,6 +15036,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_contract_reports_a_voltage_in_transition),
     TEST_ENTRY(test_cmd_completion_carries_an_unread_connector_change),
     TEST_ENTRY(test_pe_snk_wait_retry_waits_for_sink_tx_ok),
+    TEST_ENTRY(test_ppm_reset_drops_the_opm_request_waiting_out_a_wait),
+    TEST_ENTRY(test_ppm_reset_drops_the_opm_request_parked_after_a_wait),
+    TEST_ENTRY(test_ppm_reset_keeps_the_engine_request_waiting_out_a_wait),
     TEST_ENTRY(test_pe_snk_new_capabilities_cancel_wait_retry),
     TEST_ENTRY(test_pe_snk_one_request_is_out_at_a_time),
     TEST_ENTRY(test_pe_pr_swap_snk_waits_for_vbus_off_before_sourcing),
@@ -15039,6 +15166,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_refused_dr_swap_does_not_time_out_unwritten),
     TEST_ENTRY(test_pe_hard_reset_drops_unsent_frames),
     TEST_ENTRY(test_pe_dr_swap_accept_never_sent_keeps_the_role),
+    TEST_ENTRY(test_pe_unsent_dr_swap_accept_goes_with_a_pr_swap),
+    TEST_ENTRY(test_pe_unsent_dr_swap_accept_goes_with_a_second_dr_swap),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),

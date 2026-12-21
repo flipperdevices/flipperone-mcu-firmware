@@ -218,10 +218,7 @@ static uint32_t handle_ppm_reset(UcsiPpm* ppm) {
     (void)ucsi_ppm_pe_src_advertised(ppm, &source_before);
     const UcsiPpmPdoList sink_before = ppm->config.sink_caps;
     ucsi_ppm_cmd_reset_state(ppm);
-    // The OPM that asked for these is gone.
-    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestDataRole);
-    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestPowerRole);
-    ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestSinkCurrent);
+    ucsi_ppm_pe_opm_reset(ppm);
     UcsiPpmPdoList source_after;
     (void)ucsi_ppm_pe_src_advertised(ppm, &source_after);
     if(ppm->current_cc_operation_mode != mode_before) {
