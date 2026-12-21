@@ -307,6 +307,9 @@ struct UcsiPpm {
     uint32_t tc_attach_wait_start_ms;
     // AttachWait.SNK saw VBUS; the commit to Attached.SNK waits for it.
     bool tc_vbus_seen;
+    // AttachWait.SRC: this attempt's CC checks passed, its look at VBUS
+    // decides.
+    bool tc_attach_cc_ok;
     // A fall of VBUS went unheeded because a PR_Swap had it coming; looked
     // at again once the swap no longer explains it.
     bool tc_vbus_fall_unheeded;
@@ -325,15 +328,19 @@ struct UcsiPpm {
     // hold it: a reset, a failed write.
     uint8_t tc_source_rp_applied;
     bool tc_source_rp_applied_valid;
+    // The last HOST_CUR write failed: retried once the comparator is free.
+    bool tc_source_rp_write_failed;
     // When Rp last went to SinkTxNG, by a write that succeeded: tSinkTx runs
     // from here (docs/type-c.md §8).
     uint32_t tc_source_rp_ng_at_ms;
 
     // The comparator (docs/protocol.md §8). COMP counts only once it has
     // settled from the last write that moved it, at tc_comp_moved_at_ms; the
-    // flag drops with the CC detach read that ends the settle.
+    // flag drops with the CC detach read that ends the settle, once it
+    // succeeds (tc_comp_read_failures in a row so far).
     bool tc_comp_settling;
     uint32_t tc_comp_moved_at_ms;
+    uint8_t tc_comp_read_failures;
     // A look at VBUS borrowing it: tc_look_count thresholds (0: none), one
     // after the other, tc_look_next on the comparator now.
     uint8_t tc_look_count;
@@ -341,12 +348,20 @@ struct UcsiPpm {
     uint16_t tc_look_mv[2];
     bool tc_look_above[2];
     // The last look's outcome, given to a request for the same thresholds
-    // within UCSI_PPM_TC_LOOK_FRESH_MS of tc_look_done_at_ms.
+    // until the worker pass it finished in ends or VBUSOK moves.
     uint8_t tc_look_done_count; // 0: none
     bool tc_look_done_ok;
     uint16_t tc_look_done_mv[2];
     bool tc_look_done_above[2];
-    uint32_t tc_look_done_at_ms;
+    // A request has been told Pending since tc_look_wait_since_ms, asked
+    // again every pass (tc_look_asked) and not answered yet.
+    bool tc_look_waiting;
+    bool tc_look_asked;
+    uint32_t tc_look_wait_since_ms;
+    // The last look ended at tc_look_finished_at_ms: the next starts
+    // UCSI_PPM_TC_LOOK_GAP_MS later.
+    bool tc_look_finished;
+    uint32_t tc_look_finished_at_ms;
 
     // Sink-side VBUS loss: a detach only if VBUS does not return within
     // tSrcRecover (docs/type-c.md §4). The timestamp is valid while

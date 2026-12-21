@@ -285,6 +285,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // follows what PE just decided.
     ucsi_ppm_tc_update_sink_limits(ppm);
     ucsi_ppm_tc_update_source_rp(ppm);
+    ucsi_ppm_tc_pass_end(ppm);
 
     // What the tick itself queued; the loop above only sent what PE answered
     // while reading.

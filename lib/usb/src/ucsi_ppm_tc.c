@@ -39,8 +39,12 @@
 // VBUS (docs/protocol.md §2). Two ticks of a millisecond clock are at least
 // one millisecond.
 #define UCSI_PPM_TC_COMP_SETTLE_MS 2u
-// A look's outcome is still the bus as it is for this long after it.
-#define UCSI_PPM_TC_LOOK_FRESH_MS 5u
+// Failed reads of COMP on CC at a settle's end, a settle apart, before the
+// port gives up on knowing whether the sink is still there.
+#define UCSI_PPM_TC_COMP_READ_TRIES     5u
+// From a look's end to the next one's start: a poller asking every pass
+// looks this often, not at every settle's end, on a bus the chip shares.
+#define UCSI_PPM_TC_LOOK_GAP_MS         8u
 
 // STATUS0.BC_LVL as a source, Rp on the measured pin: 0b11 is above 1.23 V,
 // no Rd (but see handle_bc_lvl_changed for Rp 3 A); 0b00 is the vRa range,
@@ -272,6 +276,7 @@ static void handle_toggle_done(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     tc_set_state(ppm, (int)UcsiPpmTcStateAttachWait, "toggle settled");
     ppm->tc_attach_wait_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     ppm->tc_vbus_seen = false;
+    ppm->tc_attach_cc_ok = false;
     tc_apply_attach_wait_config(ppm);
 }
 
@@ -302,6 +307,48 @@ static void tc_apply_attached_pd_config(UcsiPpm* ppm) {
     (void)tc_phy(ppm, ucsi_ppm_phy_enable_pd(ppm, ucsi_ppm_prl_retry_count(ppm)));
 }
 
+// AttachWait.SRC's CC: Rd on the pin the toggle found, on a settled
+// comparator. False with the port sent back to Unattached.
+static bool tc_src_attach_cc_ok(UcsiPpm* ppm) {
+    // The toggle can settle on a glitch, Ra only or Rd on the other pin:
+    // BC_LVL must read the Rd level for our Rp.
+    uint8_t bc_lvl = 0u;
+    bool comp_above = true;
+    if(ucsi_ppm_phy_read_cc_level(ppm, &bc_lvl, &comp_above) != UcsiPpmStatusOk) {
+        tc_enter_unattached(ppm, "src commit: cc level read failed");
+        return false;
+    }
+    bool bc_valid;
+    switch(ppm->config.source_rp_current) {
+    case UcsiPpmRpCurrentUsbDefault:
+        bc_valid = (bc_lvl == 0b01u);
+        break;
+    case UcsiPpmRpCurrent1A5:
+        bc_valid = (bc_lvl == 0b10u);
+        break;
+    case UcsiPpmRpCurrent3A:
+        // A live Rd reads 0b11 like no Rd: only Ra fails here, and the
+        // comparator detach catches the rest.
+        bc_valid = (bc_lvl != UCSI_PPM_TC_BC_LVL_RA);
+        break;
+    default:
+        bc_valid = false;
+        break;
+    }
+    if(!bc_valid) {
+        tc_enter_unattached(ppm, "src commit: bc_lvl not a valid Rd");
+        return false;
+    }
+    // The comparator, on CC at the detach threshold for our Rp, is what
+    // tells Rd from an open pin where BC_LVL cannot (3 A): a cable pulled
+    // during the debounce gets no VBUS.
+    if(comp_above) {
+        tc_enter_unattached(ppm, "src commit: comp says no Rd");
+        return false;
+    }
+    return true;
+}
+
 static void tc_try_commit_attached(UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachWait) return;
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -309,46 +356,19 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
     if(elapsed < UCSI_PPM_TC_CC_DEBOUNCE_MS) return;
 
     if(ppm->tc_role_is_src) {
-        // COMP below answers for CC only on a settled comparator: the look
-        // at VBUS further down borrows it.
-        if(ucsi_ppm_tc_comparator_busy(ppm)) {
-            return;
-        }
-        // The toggle can settle on a glitch, Ra only or Rd on the other pin:
-        // BC_LVL must read the Rd level for our Rp.
-        uint8_t bc_lvl = 0u;
-        bool comp_above = true;
-        if(ucsi_ppm_phy_read_cc_level(ppm, &bc_lvl, &comp_above) != UcsiPpmStatusOk) {
-            tc_enter_unattached(ppm, "src commit: cc level read failed");
-            return;
-        }
-        bool bc_valid;
-        switch(ppm->config.source_rp_current) {
-        case UcsiPpmRpCurrentUsbDefault:
-            bc_valid = (bc_lvl == 0b01u);
-            break;
-        case UcsiPpmRpCurrent1A5:
-            bc_valid = (bc_lvl == 0b10u);
-            break;
-        case UcsiPpmRpCurrent3A:
-            // A live Rd reads 0b11 like no Rd: only Ra fails here, and the
-            // comparator detach catches the rest.
-            bc_valid = (bc_lvl != UCSI_PPM_TC_BC_LVL_RA);
-            break;
-        default:
-            bc_valid = false;
-            break;
-        }
-        if(!bc_valid) {
-            tc_enter_unattached(ppm, "src commit: bc_lvl not a valid Rd");
-            return;
-        }
-        // The comparator, on CC at the detach threshold for our Rp, is what
-        // tells Rd from an open pin where BC_LVL cannot (3 A): a cable pulled
-        // during the debounce gets no VBUS.
-        if(comp_above) {
-            tc_enter_unattached(ppm, "src commit: comp says no Rd");
-            return;
+        // COMP below answers for CC only on a settled comparator, which the
+        // look at VBUS further down then borrows: CC is checked once per
+        // attempt, before it, and the look's outcome is acted on in the tick
+        // it comes in. A detach after the check is the Attached.SRC
+        // comparator watch's.
+        if(!ppm->tc_attach_cc_ok) {
+            if(ucsi_ppm_tc_comparator_busy(ppm)) {
+                return;
+            }
+            if(!tc_src_attach_cc_ok(ppm)) {
+                return;
+            }
+            ppm->tc_attach_cc_ok = true;
         }
         // Attached.SRC needs VBUS at vSafe0V first (Type-C R2.5
         // §4.5.2.2.8.2): the Power Path looks; above it, the tick polls with
@@ -360,6 +380,8 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
             return;
         case UcsiPpmPwrVbusPresent:
             (void)ucsi_ppm_pwr_discharge(ppm, true);
+            // The next try checks CC again: the partner may leave meanwhile.
+            ppm->tc_attach_cc_ok = false;
             return;
         case UcsiPpmPwrFailed:
         default:
@@ -503,6 +525,8 @@ static void tc_snk_vbus_lost(UcsiPpm* ppm) {
 }
 
 static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
+    // A look's outcome is the bus before this edge.
+    ppm->tc_look_done_count = 0u;
     if(!ucsi_ppm_pwr_on_vbus(ppm, event->u.vbus_ok)) {
         // Our supply had VBUS up and lost it: failed, or the bus is shorted.
         UCSI_LOG_W(ppm, "our vbus lost");
@@ -827,8 +851,9 @@ static void tc_write_source_rp(UcsiPpm* ppm, UcsiPpmRpCurrent want) {
     const UcsiPpmStatus s = ucsi_ppm_phy_set_rp_current(ppm, want);
     // HOST_CUR and the threshold move COMP; a failed write may have taken.
     tc_comp_moved(ppm);
+    ppm->tc_source_rp_write_failed = s != UcsiPpmStatusOk;
     if(s != UcsiPpmStatusOk) {
-        // An invalid cache makes the next pass retry.
+        // An invalid cache makes a later pass retry.
         ppm->tc_source_rp_applied_valid = false;
         return;
     }
@@ -846,6 +871,11 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
     // The threshold is a look's now; its end puts the CC one back, and the
     // next pass the Rp wanted.
     if(ppm->tc_look_count != 0u) {
+        return;
+    }
+    // A retry after a failed write waits for the settle that write started:
+    // retried every pass, it would hold the comparator from the looks.
+    if(ppm->tc_source_rp_write_failed && ppm->tc_comp_settling) {
         return;
     }
 
@@ -875,6 +905,9 @@ static void tc_restore_cc_threshold(UcsiPpm* ppm) {
 
 static void tc_comparator_reset(UcsiPpm* ppm) {
     ppm->tc_comp_settling = false;
+    ppm->tc_look_waiting = false;
+    ppm->tc_look_finished = false;
+    ppm->tc_comp_read_failures = 0u;
     ppm->tc_look_count = 0u;
     ppm->tc_look_done_count = 0u;
 }
@@ -886,8 +919,9 @@ static void tc_look_finish(UcsiPpm* ppm, bool ok) {
         ppm->tc_look_done_mv[i] = ppm->tc_look_mv[i];
         ppm->tc_look_done_above[i] = ppm->tc_look_above[i];
     }
-    ppm->tc_look_done_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     ppm->tc_look_count = 0u;
+    ppm->tc_look_finished = true;
+    ppm->tc_look_finished_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     // Whether or not the reads succeeded. The write starts a settle of its
     // own, ended by the detach read in ucsi_ppm_tc_tick.
     tc_restore_cc_threshold(ppm);
@@ -931,18 +965,36 @@ static void tc_comparator_settle_end(UcsiPpm* ppm) {
     if(!ppm->tc_comp_settling || ppm->tc_look_count != 0u || !tc_comp_settled(ppm)) {
         return;
     }
-    ppm->tc_comp_settling = false;
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc || ucsi_ppm_pe_pr_swap_in_progress(ppm)) {
+        ppm->tc_comp_settling = false;
+        ppm->tc_comp_read_failures = 0u;
         return;
     }
     bool above = false;
     if(ucsi_ppm_phy_read_comp(ppm, &above) != UcsiPpmStatusOk) {
-        // The pump's next COMP edge still counts.
+        // A detach in the settle raised no edge that counted, and an open
+        // pin raises none after it: read again, a settle later.
+        ppm->tc_comp_read_failures++;
+        if(ppm->tc_comp_read_failures >= UCSI_PPM_TC_COMP_READ_TRIES) {
+            UCSI_LOG_W(ppm, "src: comp unreadable, the sink may be gone");
+            ucsi_ppm_tc_connector_reset(ppm);
+            return;
+        }
+        tc_comp_moved(ppm);
         return;
     }
+    ppm->tc_comp_settling = false;
+    ppm->tc_comp_read_failures = 0u;
     if(above) {
         tc_enter_unattached(ppm, "src detach: comp above mdac");
     }
+}
+
+static uint32_t tc_look_gap_remaining_ms(const UcsiPpm* ppm) {
+    if(!ppm->tc_look_finished) {
+        return 0u;
+    }
+    return tc_remaining_ms(ppm, ppm->tc_look_finished_at_ms, UCSI_PPM_TC_LOOK_GAP_MS);
 }
 
 static bool tc_look_matches(const uint16_t* a, const uint16_t* b, uint8_t count) {
@@ -954,13 +1006,11 @@ static bool tc_look_matches(const uint16_t* a, const uint16_t* b, uint8_t count)
     return true;
 }
 
-UcsiPpmTcLook ucsi_ppm_tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t count, bool* above) {
+static UcsiPpmTcLook tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t count, bool* above) {
     if(count == 0u || count > 2u) {
         return UcsiPpmTcLookFailed;
     }
-    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-    if(ppm->tc_look_done_count == count && tc_look_matches(ppm->tc_look_done_mv, mv, count) &&
-       (uint32_t)(now - ppm->tc_look_done_at_ms) <= UCSI_PPM_TC_LOOK_FRESH_MS) {
+    if(ppm->tc_look_done_count == count && tc_look_matches(ppm->tc_look_done_mv, mv, count)) {
         if(!ppm->tc_look_done_ok) {
             return UcsiPpmTcLookFailed;
         }
@@ -969,7 +1019,7 @@ UcsiPpmTcLook ucsi_ppm_tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t co
         }
         return UcsiPpmTcLookDone;
     }
-    if(ppm->tc_look_count != 0u || ppm->tc_comp_settling) {
+    if(ppm->tc_look_count != 0u || ppm->tc_comp_settling || tc_look_gap_remaining_ms(ppm) != 0u) {
         return UcsiPpmTcLookPending;
     }
     ppm->tc_look_count = count;
@@ -983,13 +1033,49 @@ UcsiPpmTcLook ucsi_ppm_tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t co
     return UcsiPpmTcLookPending;
 }
 
+UcsiPpmTcLook ucsi_ppm_tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t count, bool* above) {
+    const UcsiPpmTcLook r = tc_vbus_look(ppm, mv, count, above);
+    ppm->tc_look_asked = true;
+    if(r != UcsiPpmTcLookPending) {
+        ppm->tc_look_waiting = false;
+    } else if(!ppm->tc_look_waiting) {
+        ppm->tc_look_waiting = true;
+        ppm->tc_look_wait_since_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    }
+    return r;
+}
+
+bool ucsi_ppm_tc_look_waiting(const UcsiPpm* ppm) {
+    return ppm->tc_look_waiting;
+}
+
+uint32_t ucsi_ppm_tc_look_grace_left_ms(const UcsiPpm* ppm) {
+    if(!ppm->tc_look_waiting) {
+        return UCSI_PPM_TC_LOOK_GRACE_MS;
+    }
+    return tc_remaining_ms(ppm, ppm->tc_look_wait_since_ms, UCSI_PPM_TC_LOOK_GRACE_MS);
+}
+
+void ucsi_ppm_tc_pass_end(UcsiPpm* ppm) {
+    // Given until now to the requesters this pass ran: by the next one the
+    // bus may have moved without an edge to tell.
+    ppm->tc_look_done_count = 0u;
+    // A requester that stopped asking left: the next one waits from its own
+    // first ask.
+    if(!ppm->tc_look_asked) {
+        ppm->tc_look_waiting = false;
+    }
+    ppm->tc_look_asked = false;
+}
+
 bool ucsi_ppm_tc_comparator_busy(const UcsiPpm* ppm) {
     return ppm->tc_look_count != 0u || ppm->tc_comp_settling;
 }
 
 static uint32_t tc_comparator_timeout_ms(const UcsiPpm* ppm) {
     if(!ucsi_ppm_tc_comparator_busy(ppm)) {
-        return UCSI_PPM_NO_TIMEOUT;
+        // A request waiting out the gap starts its look at the gap's end.
+        return ppm->tc_look_waiting ? tc_look_gap_remaining_ms(ppm) : UCSI_PPM_NO_TIMEOUT;
     }
     return tc_remaining_ms(ppm, ppm->tc_comp_moved_at_ms, UCSI_PPM_TC_COMP_SETTLE_MS);
 }

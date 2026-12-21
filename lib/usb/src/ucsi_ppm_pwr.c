@@ -214,7 +214,7 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
     }
     bool above = false;
     const UcsiPpmTcLook look = pwr_vbus_above(ppm, UCSI_PPM_PWR_VBUS_UP_MV, &above);
-    if(look == UcsiPpmTcLookPending) {
+    if(look == UcsiPpmTcLookPending && ucsi_ppm_tc_look_grace_left_ms(ppm) != 0u) {
         return;
     }
     if(look == UcsiPpmTcLookDone && above) {
@@ -236,6 +236,6 @@ uint32_t ucsi_ppm_pwr_next_timeout_ms(const UcsiPpm* ppm) {
     if(since < UCSI_PPM_PWR_VBUS_ON_MS) {
         return UCSI_PPM_PWR_VBUS_ON_MS - since;
     }
-    // The look's own deadline wakes us.
-    return ucsi_ppm_tc_comparator_busy(ppm) ? UCSI_PPM_NO_TIMEOUT : 0u;
+    // The look's own deadline wakes us, the grace's end at the latest.
+    return ucsi_ppm_tc_look_waiting(ppm) ? ucsi_ppm_tc_look_grace_left_ms(ppm) : 0u;
 }

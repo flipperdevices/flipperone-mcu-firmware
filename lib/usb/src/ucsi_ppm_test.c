@@ -74,10 +74,24 @@ static uint32_t g_mock_time_ms = 0;
 // after an Rp write alone leaves the clock where the test put it.
 static UcsiPpmStatus mock_tick_through_looks(UcsiPpm* ppm) {
     UcsiPpmStatus s = ucsi_ppm_tick(ppm);
+    // Through one look and the settle after it; a look asked for after that
+    // is the next tick's.
     bool looked = false;
+    bool finished = false;
     for(unsigned i = 0u; i < 8u && s == UcsiPpmStatusOk; i++) {
-        looked = looked || ppm->tc_look_count != 0u;
-        if(ppm->tc_look_count == 0u && !(looked && ppm->tc_comp_settling)) break;
+        if(ppm->tc_look_count != 0u) {
+            if(finished) {
+                break;
+            }
+            looked = true;
+        } else if(looked) {
+            finished = true;
+            if(!ppm->tc_comp_settling) {
+                break;
+            }
+        } else {
+            break;
+        }
         g_mock_time_ms += 2u;
         s = ucsi_ppm_tick(ppm);
     }
@@ -5109,6 +5123,104 @@ static bool test_tc_rp_change_waits_for_the_look(void) {
     return true;
 }
 
+// A look's outcome is for the requesters of the pass it came in: the next
+// pass asks the bus again.
+static bool test_tc_look_outcome_does_not_outlive_its_pass(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    g_mock_time_ms += 20u; // past any settle and gap
+    (ucsi_ppm_tick)(ppm);
+    const uint16_t mv = 800u;
+    bool above = false;
+    TEST_ASSERT(ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, &above) == UcsiPpmTcLookPending);
+    g_mock_time_ms += 2u;
+    ucsi_ppm_tc_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, &above) == UcsiPpmTcLookDone);
+    TEST_ASSERT(above);
+    ucsi_ppm_tc_pass_end(ppm);
+    TEST_ASSERT(ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, &above) == UcsiPpmTcLookPending);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// VBUS from elsewhere comes up while AttachWait.SRC looks for vSafe0V: our
+// supply stays off.
+static bool test_tc_src_attach_vbus_up_during_the_look_gets_no_supply(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_time_ms = 150;
+    (ucsi_ppm_tick)(ppm); // CC checked, the look at vSafe0V armed
+    TEST_ASSERT(ppm->tc_look_count == 1u);
+    g_mock_vbus_mv = 5000u;
+    g_mock_time_ms++;
+    simulate_vbus_changed(ppm, true);
+    for(unsigned i = 0u; i < 20u; i++) {
+        g_mock_time_ms++;
+        (ucsi_ppm_tick)(ppm);
+    }
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachWait);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(g_mock_vbus_discharge_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A worker that comes back late still attaches: the look's outcome is acted
+// on in the pass it comes in, whenever that is.
+static bool test_tc_src_attach_with_a_slow_worker(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_time_ms = 150;
+    (ucsi_ppm_tick)(ppm);
+    for(unsigned i = 0u; i < 10u && ppm->tc_state == (int)UcsiPpmTcStateAttachWait; i++) {
+        g_mock_time_ms += 8u;
+        (ucsi_ppm_tick)(ppm);
+    }
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The partner leaves during a look and the read of CC after it fails: it is
+// read again, and with no read at all the port gives up on the partner.
+static bool test_tc_detach_read_that_fails_is_read_again(void) {
+    for(unsigned fails = 1u; fails <= 100u; fails += 99u) {
+        UcsiPpm* ppm = mock_src_mid_look();
+        Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
+        s0.comp = 1u; // CC open, as the comparator will read it on CC
+        g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+        mock_comp_edge(ppm);
+        for(unsigned i = 0u; i < 8u && ppm->tc_look_count != 0u; i++) {
+            g_mock_time_ms += 2u;
+            (ucsi_ppm_tick)(ppm);
+        }
+        TEST_ASSERT(ppm->tc_look_count == 0u);
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+        g_mock_read_fail_reg = Fusb302RegStatus0;
+        g_mock_read_fail_count = fails;
+        for(unsigned i = 0u; i < 20u && ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc; i++) {
+            g_mock_time_ms += 2u;
+            (ucsi_ppm_tick)(ppm);
+        }
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) != UcsiPpmStateAttachedSrc);
+        TEST_ASSERT(!g_mock_vbus_source_last);
+        if(fails > 1u) {
+            TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+        }
+        g_mock_read_fail_reg = 0xFFu;
+        g_mock_read_fail_count = 0u;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 static bool test_pe_src_request_over_the_pdo_current_is_rejected(void) {
     UcsiPpm* ppm = mock_attach(true);
     mock_txns_reset();
@@ -6056,7 +6168,9 @@ static bool test_pe_src_hard_reset_cycles_vbus_before_advertising(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(!ppm->pe_src_recover_drained);
     mock_set_vbus_above_safe0v(false);
-    g_mock_time_ms += 5;
+    // The next look a gap after the last, past tSafe0V: one under way is
+    // still waited for.
+    g_mock_time_ms += 8;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_src_recover_drained);
     TEST_ASSERT(!g_mock_vbus_source_last);
@@ -11475,14 +11589,40 @@ static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
 // ucsi_ppm_pwr_vbus_at to the end of a look of its own, through the TC tick
 // alone: the rest of the core would move on meanwhile.
 static bool mock_pwr_vbus_at(UcsiPpm* ppm, uint16_t mv) {
-    g_mock_time_ms += 10u; // past the last look's outcome
+    ucsi_ppm_tc_pass_end(ppm); // past the last look's outcome
     bool at = ucsi_ppm_pwr_vbus_at(ppm, mv);
-    for(unsigned i = 0u; i < 8u && ucsi_ppm_tc_comparator_busy(ppm); i++) {
+    for(unsigned i = 0u; i < 16u && ucsi_ppm_tc_look_waiting(ppm); i++) {
         g_mock_time_ms += 2u;
         ucsi_ppm_tc_tick(ppm);
         at = ucsi_ppm_pwr_vbus_at(ppm, mv);
     }
     return at;
+}
+
+// The window's upper edge is read last: VBUS that overshoots after the lower
+// edge was read is no PS_RDY.
+static bool test_pwr_vbus_window_upper_edge_is_read_last(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    for(unsigned rise = 0u; rise <= 1u; rise++) {
+        g_mock_time_ms += 20u; // past any settle and gap
+        ucsi_ppm_tc_tick(ppm);
+        ucsi_ppm_tc_pass_end(ppm);
+        g_mock_vbus_mv = 9000u;
+        TEST_ASSERT(!ucsi_ppm_pwr_vbus_at(ppm, 9000u));
+        g_mock_time_ms += 2u;
+        ucsi_ppm_tc_tick(ppm); // the lower edge read at 9 V
+        TEST_ASSERT(ppm->tc_look_count == 2u);
+        if(rise) {
+            g_mock_vbus_mv = 12000u;
+        }
+        g_mock_time_ms += 2u;
+        ucsi_ppm_tc_tick(ppm); // the upper edge
+        TEST_ASSERT(ppm->tc_look_count == 0u);
+        TEST_ASSERT(ucsi_ppm_pwr_vbus_at(ppm, 9000u) == !rise);
+    }
+
+    ucsi_ppm_free(ppm);
+    return true;
 }
 
 // The comparator's steps never widen the window: every voltage a supply at
@@ -11753,6 +11893,55 @@ static bool test_pwr_soft_reset_during_pr_swap_is_error_recovery(void) {
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
     TEST_ASSERT(!g_mock_vbus_source_last);
     TEST_ASSERT(!g_mock_vbus_discharge_last);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// HOST_CUR writes failing every pass while PR_Swap waits for vSafe0V: the
+// retries leave the comparator to the look, and tSafe0V ends the wait.
+static bool test_pwr_pr_swap_vbus_wait_ends_with_writes_failing(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    mock_src_initiate_pr_swap(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    g_mock_write_fail_count = 100000u;
+    const uint32_t start = g_mock_time_ms;
+    while(ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff && g_mock_time_ms - start < 1000u) {
+        g_mock_time_ms++;
+        (ucsi_ppm_tick)(ppm);
+    }
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPePrSwapSrcTransitionToOff);
+    TEST_ASSERT(g_mock_time_ms - start <= 650u + UCSI_PPM_TC_LOOK_GRACE_MS);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
+    g_mock_write_fail_count = 0u;
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same in the supply cycle of a Hard Reset.
+static bool test_pwr_hard_reset_vbus_wait_ends_with_writes_failing(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    simulate_hard_reset_rx(ppm);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+    TEST_ASSERT(ppm->pe_src_recover_vbus_off);
+    g_mock_write_fail_count = 100000u;
+    const uint32_t start = g_mock_time_ms;
+    while(ppm->pe_state == (int)UcsiPpmPeSrcRecover && g_mock_time_ms - start < 1000u) {
+        g_mock_time_ms++;
+        (ucsi_ppm_tick)(ppm);
+    }
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSrcRecover);
+    TEST_ASSERT(g_mock_time_ms - start <= 650u + UCSI_PPM_TC_LOOK_GRACE_MS);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    g_mock_write_fail_count = 0u;
 
     ucsi_ppm_free(ppm);
     return true;
@@ -15848,6 +16037,13 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_comp_edge_during_a_look_is_not_a_detach),
     TEST_ENTRY(test_tc_detach_during_a_look_is_caught_after_it),
     TEST_ENTRY(test_tc_rp_change_waits_for_the_look),
+    TEST_ENTRY(test_tc_look_outcome_does_not_outlive_its_pass),
+    TEST_ENTRY(test_tc_src_attach_vbus_up_during_the_look_gets_no_supply),
+    TEST_ENTRY(test_tc_src_attach_with_a_slow_worker),
+    TEST_ENTRY(test_tc_detach_read_that_fails_is_read_again),
+    TEST_ENTRY(test_pwr_pr_swap_vbus_wait_ends_with_writes_failing),
+    TEST_ENTRY(test_pwr_hard_reset_vbus_wait_ends_with_writes_failing),
+    TEST_ENTRY(test_pwr_vbus_window_upper_edge_is_read_last),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
     TEST_ENTRY(test_pe_src_settle_counts_from_this_transitions_supply_set),

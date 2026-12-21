@@ -113,9 +113,25 @@ typedef enum {
 // `count` thresholds (1 or 2), each read a settle after it was set
 // (docs/protocol.md §8), `above[i]` whether VBUS is above `mv[i]`. The first
 // call starts it; the same request gets the outcome on a later tick, and
-// again within UCSI_PPM_TC_LOOK_FRESH_MS of it. A request for other
-// thresholds waits until the comparator is free.
+// again until that worker pass ends (ucsi_ppm_tc_pass_end) or VBUSOK moves.
+// A request for other thresholds waits until the comparator is free.
 UcsiPpmTcLook ucsi_ppm_tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t count, bool* above);
+
+// The end of a worker pass: a look's outcome is not given past it.
+void ucsi_ppm_tc_pass_end(UcsiPpm* ppm);
+
+// How long a request for a look at VBUS waits for its answer past the
+// requester's deadline: the gap after the last look, a settle, both
+// thresholds. Past it the deadline holds whatever the comparator is doing.
+#define UCSI_PPM_TC_LOOK_GRACE_MS 20u
+
+// What is left of UCSI_PPM_TC_LOOK_GRACE_MS for the request waiting now,
+// counted from its first Pending; all of it with none waiting.
+uint32_t ucsi_ppm_tc_look_grace_left_ms(const UcsiPpm* ppm);
+
+// A request was told Pending and has no answer yet: TC's deadline wakes the
+// worker for it.
+bool ucsi_ppm_tc_look_waiting(const UcsiPpm* ppm);
 
 // A look at VBUS holds the comparator, or it has not settled since one.
 bool ucsi_ppm_tc_comparator_busy(const UcsiPpm* ppm);
