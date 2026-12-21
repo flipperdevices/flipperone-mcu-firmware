@@ -169,10 +169,9 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 // PRL had the chip take a frame of ours, first try or retry.
 void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
-// A frame the chip took did not go out: it collided. `retried`: PRL keeps it
-// for a retry, or gives up on it with a transmit failure; otherwise it is
-// dropped for good, and nothing more is heard of it.
-void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, bool retried);
+// A frame the chip took did not go out: it collided. PRL either writes it
+// again or gives up on it with a TxRetryFail.
+void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
 // PRL read the partner's message where the GoodCRC to a frame of ours was
 // due, and that frame was not the first of an AMS of ours: the AMS under way

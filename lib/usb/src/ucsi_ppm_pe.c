@@ -2990,16 +2990,11 @@ static bool pe_is_dr_swap_accept(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg)
     return ppm->pe_dr_swap_accept_pending && accept;
 }
 
-void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, bool retried) {
-    if(!pe_is_dr_swap_accept(ppm, msg)) {
-        return;
-    }
+void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // Unwritten again: the partner's message that collided with it drops it,
     // and a retry starts its own verdict window.
-    ppm->pe_dr_swap_accept_written = false;
-    if(!retried) {
-        UCSI_LOG_W(ppm, "dr_swap accept collided and dropped: roles stay");
-        ppm->pe_dr_swap_accept_pending = false;
+    if(pe_is_dr_swap_accept(ppm, msg)) {
+        ppm->pe_dr_swap_accept_written = false;
     }
 }
 

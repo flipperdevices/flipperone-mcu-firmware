@@ -12510,32 +12510,52 @@ static bool test_pe_dr_swap_accept_collision_alone_served_late_is_retried(void) 
 }
 
 // Our Sink_Capabilities collides with the partner's DR_Swap and holds the one
-// retry slot; our Accept to it collides too and is dropped for good. The swap
-// is over with the roles as they were, and the host's SET_UOR goes at once
-// instead of waiting for an Accept nobody will send.
-static bool test_pe_dr_swap_accept_dropped_on_a_full_retry_slot_frees_the_ams(void) {
+// retry slot; our Accept to it collides too and is given up on. That is a
+// transmit failure: the swap ends with the roles as they were, and a
+// Soft_Reset resynchronises, instead of a wait for an Accept nobody sends.
+static bool test_pe_dr_swap_accept_given_up_on_a_full_retry_slot_soft_resets(void) {
     UcsiPpm* ppm = mock_snk_ready();
     ppm->accept_dr_swap = true;
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
     simulate_collision_with_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
     TEST_ASSERT(ppm->prl_tx_retry_pending);
     TEST_ASSERT((ppm->prl_tx_retry_msg.header & 0x1Fu) == PD_MSG_TYPE_SINK_CAPS_DATA);
+    mock_txns_reset();
     simulate_collision_alone(ppm);
     TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
-    simulate_tx_success(ppm);
-    g_mock_time_ms += 1000u;
-    ucsi_ppm_tick(ppm);
     TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForSoftResetAccept);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET) >= 0);
 
-    uint8_t payload[7] = {0};
-    pack_role3(&payload[1], &payload[2], 0x01u);
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// As a source: our Sink_Capabilities collides with a 9 V Request and holds the
+// retry slot; our Accept to the Request collides too and is given up on. The
+// Sink_Capabilities retry then goes out and is acknowledged, but that is not
+// our Accept: the supply stays at 5 V, no PS_RDY, and a Soft_Reset follows.
+static bool test_pe_src_accept_given_up_on_a_full_retry_slot_keeps_the_supply(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->config.source_supply_settle_ms = 50u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    const uint32_t rdo = make_request_rdo(2u, 1000u);
+    simulate_collision_with_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->prl_tx_retry_pending);
     mock_txns_reset();
-    const uint8_t op = UCSI_PPM_OPCODE_SET_UOR;
-    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
-    g_mock_time_ms += 20u;
+    simulate_collision_alone(ppm);
+    simulate_tx_success(ppm);
+    for(int i = 0; i < 20; i++) {
+        g_mock_time_ms += 5u;
+        ucsi_ppm_tick(ppm);
+    }
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    g_mock_time_ms += 50u;
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) >= 0);
+    TEST_ASSERT(g_mock_vbus_mv == 5000u);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv != 9000u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET) >= 0);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -15774,8 +15794,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_accept_collision_served_late_and_retry_refused),
     TEST_ENTRY(test_pe_dr_swap_accept_collision_served_late_keeps_the_roles),
     TEST_ENTRY(test_pe_dr_swap_accept_collision_alone_served_late_is_retried),
-    TEST_ENTRY(test_pe_dr_swap_accept_dropped_on_a_full_retry_slot_frees_the_ams),
+    TEST_ENTRY(test_pe_dr_swap_accept_given_up_on_a_full_retry_slot_soft_resets),
     TEST_ENTRY(test_prl_collision_after_a_goodcrc_for_a_repeat_is_the_goodcrcs),
+    TEST_ENTRY(test_pe_src_accept_given_up_on_a_full_retry_slot_keeps_the_supply),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),

@@ -443,25 +443,39 @@ static void prl_deliver_give_up(UcsiPpm* ppm) {
     ucsi_ppm_pe_handle_phy_event(ppm, &fail);
 }
 
+static void prl_give_up_after_drain(UcsiPpm* ppm, uint16_t header) {
+    if(ppm->prl_tx_give_up_pending) {
+        // One collision a pump, and the give-up is delivered after its drain.
+        UCSI_LOG_W(ppm, "give-up of type=0x%02X already pending", (unsigned)(ppm->prl_tx_give_up_header & MSG_HDR_MSG_TYPE_MASK));
+        return;
+    }
+    ppm->prl_tx_give_up_pending = true;
+    ppm->prl_tx_give_up_header = header;
+}
+
 // The frame in flight collided, or the partner spoke in place of its GoodCRC:
 // it is parked for a retry after the partner's AMS (docs/protocol.md §6).
 static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
     ppm->prl_tx_inflight_valid = false;
+    ucsi_ppm_pe_on_tx_unsent(ppm, &ppm->prl_tx_inflight_msg);
 
+    // A frame given up on is a TxRetryFail to PE, but only after the drain:
+    // the partner's frame that won the bus came before anything PE sends
+    // about the failure. Never dropped quietly: PE would wait on it, or time
+    // what follows from a frame that never went out.
     if(ppm->prl_tx_retry_pending) {
-        // One slot: the newer frame, an answer, goes, and the partner's
-        // SenderResponseTimer makes it ask again. The parked one is more
-        // likely the first message of our own AMS, which nobody repeats.
+        // One slot: the newer frame, an answer, is given up on. The parked
+        // one is more likely the first message of our own AMS, which nobody
+        // repeats.
         UCSI_LOG_W(
             ppm,
-            "%s: type=0x%02X with retry type=0x%02X already parked, dropped",
+            "%s: type=0x%02X with retry type=0x%02X already parked, giving up",
             why,
             (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
             (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK));
-        ucsi_ppm_pe_on_tx_unsent(ppm, &ppm->prl_tx_inflight_msg, false);
+        prl_give_up_after_drain(ppm, ppm->prl_tx_inflight_msg.header);
         return;
     }
-    ucsi_ppm_pe_on_tx_unsent(ppm, &ppm->prl_tx_inflight_msg, true);
 
     ppm->prl_tx_collisions++;
     if(ppm->prl_tx_collisions > PRL_COLLISION_RETRY_MAX) {
@@ -471,10 +485,7 @@ static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
             (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
             (unsigned)ppm->prl_tx_collisions);
         ppm->prl_tx_collisions = 0u;
-        // A TxRetryFail to PE, but only after the drain: the partner's frame
-        // that won the bus came before anything PE sends about the failure.
-        ppm->prl_tx_give_up_pending = true;
-        ppm->prl_tx_give_up_header = ppm->prl_tx_inflight_msg.header;
+        prl_give_up_after_drain(ppm, ppm->prl_tx_inflight_msg.header);
         return;
     }
 
