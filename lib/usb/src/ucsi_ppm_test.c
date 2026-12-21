@@ -245,6 +245,10 @@ static unsigned g_mock_write_fail_count = 0;
 // Writes to this register still to fail, whatever the others do.
 static uint8_t g_mock_write_fail_reg = 0xFFu;
 static unsigned g_mock_write_fail_reg_count = 0;
+// mock_slow_cc_write: a MEASURE write back to CC this much slower, and
+// HOST_CUR writes for 3 A refused.
+static uint32_t g_slow_cc_write_ms = 0u;
+static bool g_refuse_host_cur_3a = false;
 // The comparator's settle (docs/protocol.md §8): for this many ms after a
 // MEASURE write, STATUS0.COMP still answers for the MEASURE before it. 0:
 // at once.
@@ -446,6 +450,8 @@ static void mock_i2c_reset(void) {
     g_mock_write_fail_count = 0;
     g_mock_write_fail_reg = 0xFFu;
     g_mock_write_fail_reg_count = 0;
+    g_slow_cc_write_ms = 0u;
+    g_refuse_host_cur_3a = false;
     g_mock_vbus_source_ons = 0;
     g_mock_comp_settle_ms = 0;
     g_mock_measure_at_ms = 0;
@@ -15640,6 +15646,115 @@ static bool test_pwr_source_set_drops_the_window(void) {
     return true;
 }
 
+// A write that puts MEASURE back on CC, or HOST_CUR at 3 A, as the tests below
+// make it: slower by g_slow_cc_write_ms, or refused.
+static UcsiPpmStatus mock_slow_cc_write(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
+    if(g_refuse_host_cur_3a && len == 2u && data[0] == Fusb302RegControl0 && (data[1] & 0x0Cu) == 0x0Cu) {
+        return UcsiPpmStatusHalError;
+    }
+    if(len >= 2u && data[0] == Fusb302RegMeasure && !(data[1] & 0x40u)) {
+        g_mock_time_ms += g_slow_cc_write_ms;
+    }
+    return mock_i2c_write_fn(ctx, addr, data, len);
+}
+
+// The write that puts the comparator back on CC takes 2 ms on the bus: its
+// settle counts from when it is done, and COMP still on VBUS is no open CC.
+static bool test_cmp_settle_counts_from_the_write_done(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    simulate_vbus_changed(ppm, true);
+    mock_step(ppm, 10u);
+    g_mock_comp_settle_ms = 1u;
+    g_slow_cc_write_ms = 2u;
+    ppm->config.i2c_write = mock_slow_cc_write;
+    const UcsiPpmCmpRequest req = {.mv = {4200u}, .count = 1u};
+    UcsiPpmCmpOutcome out = {0};
+    TEST_ASSERT(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerVbusUp, &req, &out) == UcsiPpmCmpPending);
+    for(unsigned i = 0u; i < 4u; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    g_slow_cc_write_ms = 0u;
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Rp 3 A, where BC_LVL reads an open pin as it reads Rd: the partner leaves
+// while the comparator is on VBUS and no edge comes. Our supply does not go
+// on, not even until the watch is back.
+static bool test_tc_src_attach_cc_open_without_an_edge_gets_none(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    TEST_ASSERT(ppm->cmp_running && ppm->cmp_owner == (uint8_t)UcsiPpmCmpOwnerSourceOn);
+    g_mock_regs[Fusb302RegStatus0] |= 0x20u; // no Rd, and no IRQ for it
+    for(unsigned i = 0u; i < 20u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Rd gone before the debounce ends, COMP raising an edge each time the
+// comparator moves between CC (open: high) and VBUS (0 V: low): the port
+// goes back to Unattached at the first check, not through Error Recovery.
+static bool test_tc_src_attach_with_cc_open_leaves_at_once(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x23u;
+    g_mock_time_ms = 90u;
+    mock_comp_edge(ppm);
+    bool prev = true;
+    for(unsigned i = 0u; i < 600u && ppm->tc_state == (int)UcsiPpmTcStateAttachWait; i++) {
+        mock_txns_reset();
+        const bool high = !(g_mock_regs[Fusb302RegMeasure] & 0x40u);
+        if(high != prev) {
+            g_mock_time_ms++;
+            mock_comp_edge(ppm);
+            prev = high;
+        } else {
+            mock_step(ppm, 1u);
+        }
+    }
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
+    TEST_ASSERT(g_mock_time_ms < 200u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PR_Swap to source with the HOST_CUR write for Rp refused: our supply does
+// not go on behind an Rp the chip does not hold.
+static bool test_pe_pr_swap_to_source_without_rp_gets_no_supply(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u;
+    ppm->config.i2c_write = mock_slow_cc_write;
+    g_refuse_host_cur_3a = true;
+    g_mock_vbus_source_ons = 0u;
+    g_mock_regs[Fusb302RegControl0] = 0x04u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    for(unsigned i = 0u; i < 50u; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    g_refuse_host_cur_3a = false;
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16403,6 +16518,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmp_measurement_waits_for_the_owed_cc_read),
     TEST_ENTRY(test_cmp_outcome_is_for_its_request),
     TEST_ENTRY(test_pwr_source_set_drops_the_window),
+    TEST_ENTRY(test_cmp_settle_counts_from_the_write_done),
+    TEST_ENTRY(test_tc_src_attach_cc_open_without_an_edge_gets_none),
+    TEST_ENTRY(test_tc_src_attach_with_cc_open_leaves_at_once),
+    TEST_ENTRY(test_pe_pr_swap_to_source_without_rp_gets_no_supply),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
