@@ -138,8 +138,8 @@ UcsiPpmStatus ucsi_ppm_phy_init(UcsiPpm* ppm) {
     s = ucsi_ppm_phy_sw_reset(ppm);
     if(s != UcsiPpmStatusOk) return s;
 
-    // HOST_CUR is back at its reset value, whatever Rp TC last programmed.
-    ppm->tc_source_rp_applied_valid = false;
+    // HOST_CUR is back at its reset value, whatever Rp was written.
+    ppm->cmp_host_cur_valid = false;
 
     s = phy_write_reg(ppm, Fusb302RegPower, PHY_POWER_ALL_ON);
     if(s != UcsiPpmStatusOk) return s;

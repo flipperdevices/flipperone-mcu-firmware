@@ -15,7 +15,7 @@
 // every pass measures this often, on a bus the chip shares.
 #define UCSI_PPM_CMP_GAP_MS       8u
 // The window's two reads at most this far apart, a late worker in between:
-// past it the first read is taken again.
+// past it they are no one voltage, and the measurement fails.
 #define UCSI_PPM_CMP_PAIR_SPAN_MS (3u * UCSI_PPM_CMP_SETTLE_MS)
 // Failed writes or reads of the watch in a row, a settle apart, before the
 // manager reports a fault.
@@ -55,25 +55,60 @@ static uint32_t cmp_gap_remaining(const UcsiPpm* ppm) {
     return ppm->cmp_ended ? cmp_remaining(ppm, ppm->cmp_ended_at_ms, UCSI_PPM_CMP_GAP_MS) : 0u;
 }
 
-// The watch's threshold for the Rp in force is on the comparator.
+static bool cmp_host_cur_is(const UcsiPpm* ppm, UcsiPpmRpCurrent rp) {
+    return ppm->cmp_host_cur_valid && ppm->cmp_host_cur == (uint8_t)rp;
+}
+
+// The watch's Rp is on the pin and its threshold on the comparator.
 static bool cmp_on_watch(const UcsiPpm* ppm) {
-    return ppm->cmp_watch && ppm->cmp_setting == (uint8_t)UcsiPpmCmpSettingCc && ppm->cmp_watch_written_rp == ppm->cmp_watch_rp;
+    return ppm->cmp_watch && ppm->cmp_setting == (uint8_t)UcsiPpmCmpSettingCc && ppm->cmp_watch_written_rp == ppm->cmp_watch_rp &&
+           cmp_host_cur_is(ppm, (UcsiPpmRpCurrent)ppm->cmp_watch_rp);
+}
+
+// A write or read of the watch failed. The budget is checked here, at the
+// failure, whoever retries.
+static void cmp_watch_failed(UcsiPpm* ppm, const char* what) {
+    ppm->cmp_watch_failures++;
+    if(ppm->cmp_watch_failures >= UCSI_PPM_CMP_WATCH_TRIES) {
+        ppm->cmp_watch_failures = 0u;
+        ppm->cmp_watch_read_owed = false;
+        if(!ppm->cmp_fault_pending) {
+            UCSI_LOG_W(ppm, "cc watch: %s failed %u times", what, (unsigned)UCSI_PPM_CMP_WATCH_TRIES);
+        }
+        ppm->cmp_fault_pending = true;
+    }
 }
 
 bool ucsi_ppm_cmp_watching(const UcsiPpm* ppm) {
     return cmp_on_watch(ppm) && !ppm->cmp_running && cmp_settled(ppm);
 }
 
-// Puts the watch's threshold on the comparator. A failed write leaves the
-// setting unknown and is tried again a settle later.
+// Puts the watch's Rp on the pin, where it is not, and its threshold on the
+// comparator: one setting (docs/protocol.md §2). A failed write leaves the
+// setting unknown and is tried again a settle later, by cmp_keep_watch
+// alone.
 static void cmp_write_watch(UcsiPpm* ppm) {
     const UcsiPpmRpCurrent rp = (UcsiPpmRpCurrent)ppm->cmp_watch_rp;
-    const UcsiPpmStatus s = ucsi_ppm_phy_set_cc_threshold(ppm, rp);
+    // HOST_CUR moves the CC voltage, and a failed write may have taken.
     cmp_mark_moved(ppm);
     ppm->cmp_watch_read_owed = true;
-    if(s != UcsiPpmStatusOk) {
+    if(!cmp_host_cur_is(ppm, rp)) {
+        const bool was_ng = cmp_host_cur_is(ppm, UcsiPpmRpCurrent1A5);
+        ppm->cmp_host_cur_valid = false;
+        if(ucsi_ppm_phy_set_host_cur(ppm, rp) != UcsiPpmStatusOk) {
+            ppm->cmp_setting = (uint8_t)UcsiPpmCmpSettingUnknown;
+            cmp_watch_failed(ppm, "rp write");
+            return;
+        }
+        ppm->cmp_host_cur = (uint8_t)rp;
+        ppm->cmp_host_cur_valid = true;
+        if(rp == UcsiPpmRpCurrent1A5 && !was_ng) {
+            ppm->cmp_rp_ng_at_ms = cmp_now(ppm);
+        }
+    }
+    if(ucsi_ppm_phy_set_cc_threshold(ppm, rp) != UcsiPpmStatusOk) {
         ppm->cmp_setting = (uint8_t)UcsiPpmCmpSettingUnknown;
-        ppm->cmp_watch_failures++;
+        cmp_watch_failed(ppm, "threshold write");
         return;
     }
     ppm->cmp_setting = (uint8_t)UcsiPpmCmpSettingCc;
@@ -128,11 +163,19 @@ static bool cmp_can_start(const UcsiPpm* ppm, const UcsiPpmCmpRequest* req) {
     if(ppm->cmp_running || cmp_gap_remaining(ppm) != 0u || !cmp_settled(ppm)) {
         return false;
     }
-    // The CC read stands for the watch: on it, settled, its own read done.
-    if(req->check_cc) {
-        return cmp_on_watch(ppm) && !ppm->cmp_watch_read_owed;
+    // CC is read between two measurements, whatever the requester: a
+    // partner gone meanwhile is caught there. The CC read of a request
+    // stands for the watch as well: on it, settled, its own read done.
+    if(ppm->cmp_watch && ppm->cmp_watch_read_owed) {
+        return false;
     }
-    return true;
+    return !req->check_cc || cmp_on_watch(ppm);
+}
+
+// The measurement under way, or its outcome, was asked for with `req`.
+static bool cmp_same_request(const UcsiPpm* ppm, const UcsiPpmCmpRequest* req) {
+    return ppm->cmp_req_count == req->count && ppm->cmp_req_mv[0] == req->mv[0] && (req->count < 2u || ppm->cmp_req_mv[1] == req->mv[1]) &&
+           ppm->cmp_req_check_cc == req->check_cc;
 }
 
 UcsiPpmCmpResult ucsi_ppm_cmp_measure(UcsiPpm* ppm, UcsiPpmCmpOwner owner, const UcsiPpmCmpRequest* req, UcsiPpmCmpOutcome* out) {
@@ -140,6 +183,11 @@ UcsiPpmCmpResult ucsi_ppm_cmp_measure(UcsiPpm* ppm, UcsiPpmCmpOwner owner, const
         return UcsiPpmCmpFailed;
     }
     ppm->cmp_asked_mask |= cmp_bit(owner);
+    // An outcome answers the request it was made for: another one from the
+    // same owner starts over.
+    if(ppm->cmp_owner == (uint8_t)owner && !cmp_same_request(ppm, req)) {
+        cmp_release(ppm);
+    }
     if(ppm->cmp_owner == (uint8_t)owner) {
         if(ppm->cmp_done != 0u) {
             const bool ok = ppm->cmp_done == 1u;
@@ -169,6 +217,7 @@ UcsiPpmCmpResult ucsi_ppm_cmp_measure(UcsiPpm* ppm, UcsiPpmCmpOwner owner, const
     ppm->cmp_req_count = req->count;
     ppm->cmp_req_mv[0] = req->mv[0];
     ppm->cmp_req_mv[1] = req->count > 1u ? req->mv[1] : 0u;
+    ppm->cmp_req_check_cc = req->check_cc;
     ppm->cmp_next = 0u;
     ppm->cmp_above[0] = false;
     ppm->cmp_above[1] = false;
@@ -208,14 +257,33 @@ bool ucsi_ppm_cmp_waiting(const UcsiPpm* ppm, UcsiPpmCmpOwner owner) {
     return owner < UcsiPpmCmpOwnerCount && (ppm->cmp_waiting_mask & cmp_bit(owner)) != 0u;
 }
 
-void ucsi_ppm_cmp_watch_cc(UcsiPpm* ppm, UcsiPpmRpCurrent rp) {
+bool ucsi_ppm_cmp_watch_cc(UcsiPpm* ppm, UcsiPpmRpCurrent rp) {
+    const bool changed = !ppm->cmp_watch || ppm->cmp_watch_rp != (uint8_t)rp;
     ppm->cmp_watch = true;
     ppm->cmp_watch_rp = (uint8_t)rp;
-    // Rp and its threshold are one setting (docs/protocol.md §2); a
-    // measurement holding the comparator puts it on at its end.
-    if(!ppm->cmp_running && !cmp_on_watch(ppm)) {
+    // A new setting is written now, or by the measurement holding the
+    // comparator at its end; a failed one only on cmp_keep_watch's schedule.
+    if(changed && !ppm->cmp_running && !cmp_on_watch(ppm)) {
         cmp_write_watch(ppm);
     }
+    return changed;
+}
+
+bool ucsi_ppm_cmp_rp_applied(const UcsiPpm* ppm, UcsiPpmRpCurrent* rp) {
+    if(!ppm->cmp_watch || !cmp_host_cur_is(ppm, (UcsiPpmRpCurrent)ppm->cmp_watch_rp)) {
+        return false;
+    }
+    *rp = (UcsiPpmRpCurrent)ppm->cmp_host_cur;
+    return true;
+}
+
+bool ucsi_ppm_cmp_rp_ng_since(const UcsiPpm* ppm, uint32_t* at_ms) {
+    UcsiPpmRpCurrent rp;
+    if(!ucsi_ppm_cmp_rp_applied(ppm, &rp) || rp != UcsiPpmRpCurrent1A5) {
+        return false;
+    }
+    *at_ms = ppm->cmp_rp_ng_at_ms;
+    return true;
 }
 
 void ucsi_ppm_cmp_unwatch_cc(UcsiPpm* ppm) {
@@ -240,6 +308,8 @@ void ucsi_ppm_cmp_reset(UcsiPpm* ppm) {
     ppm->cmp_watch = false;
     ppm->cmp_watch_read_owed = false;
     ppm->cmp_watch_failures = 0u;
+    ppm->cmp_fault_pending = false;
+    ppm->cmp_host_cur_valid = false;
     ppm->cmp_owner = (uint8_t)UcsiPpmCmpOwnerNone;
     ppm->cmp_running = false;
     ppm->cmp_done = 0u;
@@ -273,9 +343,13 @@ static void cmp_step(UcsiPpm* ppm) {
     ppm->cmp_above[i] = above;
     ppm->cmp_read_at_ms[i] = now;
     if(i == 1u && (uint32_t)(now - ppm->cmp_read_at_ms[0]) > UCSI_PPM_CMP_PAIR_SPAN_MS) {
-        // Two reads that far apart are no one voltage: the first again.
-        ppm->cmp_next = 0u;
-    } else if(i + 1u < ppm->cmp_req_count) {
+        // Two reads that far apart are no one voltage. Taking the first
+        // again could go on as long as the worker is late, with CC unwatched:
+        // the comparator goes back to CC and the requester asks again.
+        cmp_finish(ppm, false);
+        return;
+    }
+    if(i + 1u < ppm->cmp_req_count) {
         ppm->cmp_next++;
     } else {
         cmp_finish(ppm, true);
@@ -294,11 +368,6 @@ static unsigned cmp_keep_watch(UcsiPpm* ppm) {
         return 0u;
     }
     if(!cmp_on_watch(ppm)) {
-        if(ppm->cmp_watch_failures >= UCSI_PPM_CMP_WATCH_TRIES) {
-            ppm->cmp_watch_failures = 0u;
-            UCSI_LOG_W(ppm, "cc watch not written");
-            return UCSI_PPM_CMP_EVENT_FAULT;
-        }
         cmp_write_watch(ppm);
         return 0u;
     }
@@ -307,13 +376,7 @@ static unsigned cmp_keep_watch(UcsiPpm* ppm) {
     }
     bool above = false;
     if(ucsi_ppm_phy_read_comp(ppm, &above) != UcsiPpmStatusOk) {
-        ppm->cmp_watch_failures++;
-        if(ppm->cmp_watch_failures >= UCSI_PPM_CMP_WATCH_TRIES) {
-            ppm->cmp_watch_failures = 0u;
-            ppm->cmp_watch_read_owed = false;
-            UCSI_LOG_W(ppm, "cc watch not readable");
-            return UCSI_PPM_CMP_EVENT_FAULT;
-        }
+        cmp_watch_failed(ppm, "read");
         cmp_mark_moved(ppm);
         return 0u;
     }
@@ -324,7 +387,12 @@ static unsigned cmp_keep_watch(UcsiPpm* ppm) {
 
 unsigned ucsi_ppm_cmp_tick(UcsiPpm* ppm) {
     cmp_step(ppm);
-    return cmp_keep_watch(ppm);
+    unsigned events = cmp_keep_watch(ppm);
+    if(ppm->cmp_fault_pending) {
+        ppm->cmp_fault_pending = false;
+        events |= UCSI_PPM_CMP_EVENT_FAULT;
+    }
+    return events;
 }
 
 void ucsi_ppm_cmp_pass_end(UcsiPpm* ppm) {

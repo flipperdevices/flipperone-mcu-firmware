@@ -3852,7 +3852,7 @@ static bool test_tc_src_detach_on_bc_lvl_high(void) {
     TEST_ASSERT(g_mock_vbus_source_last == true);
     // Below 3.0 A the top BC_LVL code is unambiguous; see the 3.0 A test.
     ppm->config.source_rp_current = UcsiPpmRpCurrent1A5;
-    ppm->tc_source_rp_applied_valid = false;
+    ppm->cmp_host_cur_valid = false;
     ucsi_ppm_tick(ppm);
     mock_i2c_reset();
     g_mock_vbus_source_calls = 0;
@@ -5143,7 +5143,7 @@ static bool test_tc_rp_change_waits_for_the_look(void) {
     TEST_ASSERT(mock_cmp_running(ppm));
     const uint8_t measure = g_mock_regs[Fusb302RegMeasure];
     TEST_ASSERT((measure & (1u << 6)) != 0u);
-    ppm->tc_source_rp_applied_valid = false; // as if a change were owed
+    ppm->cmp_host_cur_valid = false; // as if a change were owed
     ucsi_ppm_tc_update_source_rp(ppm);
     TEST_ASSERT(g_mock_regs[Fusb302RegMeasure] == measure);
 
@@ -7055,12 +7055,12 @@ static bool test_pe_src_sink_tx_counts_from_the_rp_write(void) {
     g_mock_write_fail_count = 1;
     send_set_pdos(ppm, true, list, 2u);
     TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
-    TEST_ASSERT(!ppm->tc_source_rp_applied_valid);
+    TEST_ASSERT(!ppm->cmp_host_cur_valid);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
 
     g_mock_time_ms += 25;
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent1A5);
+    TEST_ASSERT(ppm->cmp_host_cur == (uint8_t)UcsiPpmRpCurrent1A5);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
 
@@ -10885,7 +10885,7 @@ static bool test_tc_src_rp_3a_bc_lvl_high_is_rd_not_detach(void) {
     // currents. The comparator, its threshold moved with Rp, catches a real open.
     UcsiPpm* ppm = mock_src_ready_rp_1a5();
     TEST_ASSERT(source_rp_field() == 0b11u);
-    TEST_ASSERT(ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent3A);
+    TEST_ASSERT(ppm->cmp_host_cur == (uint8_t)UcsiPpmRpCurrent3A);
     mock_txns_reset();
 
     simulate_bc_lvl_changed(ppm, 0b11u);
@@ -10904,7 +10904,7 @@ static bool test_tc_src_rp_honest_before_explicit_contract(void) {
     // advertisement, and 3.0 A would invite a Type-C-only partner to draw it.
     UcsiPpm* ppm = mock_attach(true);
     ppm->config.source_rp_current = UcsiPpmRpCurrent1A5;
-    ppm->tc_source_rp_applied_valid = false;
+    ppm->cmp_host_cur_valid = false;
     ucsi_ppm_tick(ppm);
 
     TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSrcReady);
@@ -11011,7 +11011,7 @@ static bool test_tc_src_rp_reapplied_after_chip_reinit(void) {
     TEST_ASSERT(source_rp_field() == 0b11u);
 
     TEST_ASSERT(ucsi_ppm_phy_init(ppm) == UcsiPpmStatusOk);
-    TEST_ASSERT(!ppm->tc_source_rp_applied_valid);
+    TEST_ASSERT(!ppm->cmp_host_cur_valid);
 
     // The mock does not model SW_RESET clearing registers.
     g_mock_regs[Fusb302RegControl0] = 0x00u;
@@ -14347,7 +14347,7 @@ static bool test_tc_src_rp_never_type_c_default_inside_contract(void) {
     // is SinkTxNG or SinkTxOk, never the configured USB default current.
     UcsiPpm* ppm = mock_attach(true);
     ppm->config.source_rp_current = UcsiPpmRpCurrentUsbDefault;
-    ppm->tc_source_rp_applied_valid = false;
+    ppm->cmp_host_cur_valid = false;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(source_rp_field() == 0b01u); // honest, no contract yet
 
@@ -15564,6 +15564,82 @@ static bool test_tc_src_rp_writes_refused_spend_one_budget(void) {
     return true;
 }
 
+// Rp 3 A, where BC_LVL reads an open pin as it reads Rd: the partner leaves
+// while the comparator measures VBUS, and only COMP's edge says anything.
+// The edge may be VBUS's, so a VBUS at vSafe0V gets CC read again before the
+// supply goes on, and the open pin is found.
+static bool test_tc_src_attach_comp_edge_off_cc_reads_cc_again(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    mock_step(ppm, 150u);
+    for(unsigned i = 0u; i < 40u && !(ppm->cmp_running && ppm->cmp_owner == (uint8_t)UcsiPpmCmpOwnerSourceOn); i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->cmp_running && ppm->cmp_owner == (uint8_t)UcsiPpmCmpOwnerSourceOn);
+    g_mock_regs[Fusb302RegStatus0] |= 0x20u; // COMP above on CC: no Rd
+    mock_comp_edge(ppm);
+    for(unsigned i = 0u; i < 40u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The CC watch moved and its read is owed: no measurement starts before it,
+// whoever asks and however long since.
+static bool test_cmp_measurement_waits_for_the_owed_cc_read(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    mock_step(ppm, 10u);
+    TEST_ASSERT(ucsi_ppm_cmp_watching(ppm));
+    ucsi_ppm_cmp_moved(ppm);
+    g_mock_time_ms += 20u;
+    const UcsiPpmCmpRequest req = {.mv = {4200u}, .count = 1u};
+    UcsiPpmCmpOutcome out = {0};
+    TEST_ASSERT(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &req, &out) == UcsiPpmCmpPending);
+    TEST_ASSERT(!ppm->cmp_running);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// An outcome answers the request it was made for: the same owner asking
+// with other thresholds gets a measurement of its own.
+static bool test_cmp_outcome_is_for_its_request(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    mock_step(ppm, 10u);
+    g_mock_vbus_mv = 5000u;
+    const UcsiPpmCmpRequest high = {.mv = {9660u}, .count = 1u};
+    const UcsiPpmCmpRequest low = {.mv = {4200u}, .count = 1u};
+    UcsiPpmCmpOutcome out = {0};
+    TEST_ASSERT(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &high, &out) == UcsiPpmCmpPending);
+    TEST_ASSERT(ppm->cmp_running);
+    g_mock_time_ms += 2u;
+    (void)ucsi_ppm_cmp_tick(ppm);
+    TEST_ASSERT(!ppm->cmp_running && ppm->cmp_done == 1u);
+    TEST_ASSERT(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &low, &out) == UcsiPpmCmpPending);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A new supply setting drops a window measured for the one before.
+static bool test_pwr_source_set_drops_the_window(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    mock_step(ppm, 10u);
+    const UcsiPpmCmpRequest req = {.mv = {4620u, 5460u}, .count = 2u};
+    UcsiPpmCmpOutcome out = {0};
+    TEST_ASSERT(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &req, &out) == UcsiPpmCmpPending);
+    TEST_ASSERT(ppm->cmp_running);
+    TEST_ASSERT(ucsi_ppm_pwr_source_set(ppm, 9000u, 2000u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->cmp_owner == (uint8_t)UcsiPpmCmpOwnerNone);
+    TEST_ASSERT(!ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerWindow));
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16323,6 +16399,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_cmp_window_on_a_slow_worker_gives_cc_back),
     TEST_ENTRY(test_pwr_window_of_an_earlier_supply_is_no_ps_rdy),
     TEST_ENTRY(test_tc_src_rp_writes_refused_spend_one_budget),
+    TEST_ENTRY(test_tc_src_attach_comp_edge_off_cc_reads_cc_again),
+    TEST_ENTRY(test_cmp_measurement_waits_for_the_owed_cc_read),
+    TEST_ENTRY(test_cmp_outcome_is_for_its_request),
+    TEST_ENTRY(test_pwr_source_set_drops_the_window),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),

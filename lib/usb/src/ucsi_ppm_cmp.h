@@ -83,16 +83,26 @@ uint32_t ucsi_ppm_cmp_grace_left_ms(const UcsiPpm* ppm, UcsiPpmCmpOwner owner);
 // `owner` has a request waiting for its outcome.
 bool ucsi_ppm_cmp_waiting(const UcsiPpm* ppm, UcsiPpmCmpOwner owner);
 
-// The source's CC detach watch at the threshold for `rp`, kept on the
-// comparator whenever no measurement holds it. Written now when the watch
-// is on; a source's Rp change calls it again with the new current.
-void ucsi_ppm_cmp_watch_cc(UcsiPpm* ppm, UcsiPpmRpCurrent rp);
+// The source's CC detach watch: Rp `rp` on the pin (HOST_CUR) and the
+// threshold for it on the comparator whenever no measurement holds it. A
+// new `rp` is written now, or at the end of the measurement under way; a
+// failed write is retried a settle later, within one budget of failures
+// (UCSI_PPM_CMP_EVENT_FAULT). True when `rp` is new; calling it again with
+// the same is a no-op.
+bool ucsi_ppm_cmp_watch_cc(UcsiPpm* ppm, UcsiPpmRpCurrent rp);
+
+// The watch's Rp, when the chip holds it: written and not reset since.
+bool ucsi_ppm_cmp_rp_applied(const UcsiPpm* ppm, UcsiPpmRpCurrent* rp);
+
+// Rp is SinkTxNG, put on the pin at `*at_ms` by a write that succeeded:
+// tSinkTx counts from there (docs/type-c.md §8).
+bool ucsi_ppm_cmp_rp_ng_since(const UcsiPpm* ppm, uint32_t* at_ms);
 
 // No CC watch: a sink, or no partner.
 void ucsi_ppm_cmp_unwatch_cc(UcsiPpm* ppm);
 
-// Something besides the manager moved COMP: Rp (HOST_CUR) or the pin
-// MEAS_CC selects. The watch is read again once it has settled.
+// Something besides the manager moved COMP: the pin MEAS_CC selects, or
+// the termination. The watch is read again once it has settled.
 void ucsi_ppm_cmp_moved(UcsiPpm* ppm);
 
 // The chip was reset: the setting is unknown, the requests dropped.

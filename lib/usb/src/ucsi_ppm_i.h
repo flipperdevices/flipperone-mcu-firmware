@@ -303,6 +303,9 @@ struct UcsiPpm {
     bool pwr_on_active;
     bool pwr_on_check_cc;
     bool pwr_on_disturbed;
+    // A COMP edge while the comparator was off CC: CC may or may not have
+    // moved, so VBUS low is no go until CC is read again.
+    bool pwr_on_cc_doubt;
 
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
     // ucsi_ppm_pe.h, to keep this header free of them.
@@ -327,28 +330,29 @@ struct UcsiPpm {
     uint8_t tc_bc_lvl_pending;
     uint32_t tc_bc_lvl_pending_ms;
     bool tc_bc_lvl_pending_valid;
-    // Last Rp written to CONTROL0.HOST_CUR, so ucsi_ppm_tc_update_source_rp
-    // writes only on a change. `valid` is cleared when the chip may no longer
-    // hold it: a reset, a failed write.
-    uint8_t tc_source_rp_applied;
-    bool tc_source_rp_applied_valid;
-    // When Rp last went to SinkTxNG, by a write that succeeded: tSinkTx runs
-    // from here (docs/type-c.md §8).
-    uint32_t tc_source_rp_ng_at_ms;
 
     // The comparator manager (ucsi_ppm_cmp.c). cmp_setting is what MEASURE
     // holds (UcsiPpmCmpSetting), moved at cmp_moved_at_ms.
     uint8_t cmp_setting;
     uint32_t cmp_moved_at_ms;
-    // The source's CC detach watch, at the threshold for cmp_watch_rp; the
-    // one on the comparator is for cmp_watch_written_rp. It is read once
-    // settled after every move (read_owed); failures count writes and reads
-    // in a row.
+    // The source's CC detach watch: Rp (HOST_CUR) cmp_watch_rp and the
+    // threshold for it. The threshold on the comparator is for
+    // cmp_watch_written_rp. It is read once settled after every move
+    // (read_owed). Failures count writes, of either, and reads in a row, one
+    // budget a settle apart; cmp_fault_pending reports it spent.
     bool cmp_watch;
     uint8_t cmp_watch_rp;
     uint8_t cmp_watch_written_rp;
     bool cmp_watch_read_owed;
     uint8_t cmp_watch_failures;
+    bool cmp_fault_pending;
+    // The Rp in CONTROL0.HOST_CUR; `valid` is cleared when the chip may no
+    // longer hold it: a reset, a failed write. When Rp last went to
+    // SinkTxNG, by a write that succeeded: tSinkTx runs from there
+    // (docs/type-c.md §8).
+    uint8_t cmp_host_cur;
+    bool cmp_host_cur_valid;
+    uint32_t cmp_rp_ng_at_ms;
     // The measurement holding the comparator, for cmp_owner
     // (UcsiPpmCmpOwner): running, or done (1 ok, 2 failed) with its outcome
     // waiting for the owner.
@@ -358,6 +362,7 @@ struct UcsiPpm {
     uint8_t cmp_req_count;
     uint8_t cmp_next;
     uint16_t cmp_req_mv[2];
+    bool cmp_req_check_cc;
     bool cmp_above[2];
     uint32_t cmp_read_at_ms[2];
     uint8_t cmp_cc_bc_lvl;

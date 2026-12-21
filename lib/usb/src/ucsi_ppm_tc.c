@@ -533,7 +533,8 @@ static void handle_bc_lvl_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     const uint8_t bc_lvl = event->u.bc_lvl.level;
     // At Rp 3 A a live Rd reads 0b11 too (docs/type-c.md §2): there only Ra
     // counts, and handle_comp_changed catches a real open.
-    const bool rp_3a = ppm->tc_source_rp_applied_valid && ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent3A;
+    UcsiPpmRpCurrent rp;
+    const bool rp_3a = ucsi_ppm_cmp_rp_applied(ppm, &rp) && rp == UcsiPpmRpCurrent3A;
     const bool no_rd = bc_lvl == UCSI_PPM_TC_BC_LVL_NO_RD && !rp_3a;
     if(no_rd || bc_lvl == UCSI_PPM_TC_BC_LVL_RA) {
         tc_enter_unattached(ppm, "src detach: bc_lvl says no Rd");
@@ -541,9 +542,14 @@ static void handle_bc_lvl_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
 }
 
 static void handle_comp_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
-    // An edge under a source's switch-on, on CC or on VBUS: it starts over.
+    // Under a source's switch-on: an open CC on the settled watch starts it
+    // over; an edge off the watch may be VBUS's, and only doubts CC.
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait && ppm->tc_role_is_src) {
-        ucsi_ppm_pwr_on_cc_event(ppm);
+        if(ucsi_ppm_cmp_on_comp_edge(ppm, event->u.comp_above)) {
+            ucsi_ppm_pwr_on_cc_event(ppm);
+        } else if(!ucsi_ppm_cmp_watching(ppm)) {
+            ucsi_ppm_pwr_on_cc_doubt(ppm);
+        }
         return;
     }
     // COMP above the Rp's threshold is the datasheet's source detach signal
@@ -798,23 +804,10 @@ static UcsiPpmRpCurrent tc_desired_source_rp(const UcsiPpm* ppm) {
     return UcsiPpmRpCurrent3A;
 }
 
-static void tc_write_source_rp(UcsiPpm* ppm, UcsiPpmRpCurrent want) {
-    const bool was_ng = ppm->tc_source_rp_applied_valid && ppm->tc_source_rp_applied == (uint8_t)UcsiPpmRpCurrent1A5;
-    const UcsiPpmStatus s = ucsi_ppm_phy_set_host_cur(ppm, want);
-    // HOST_CUR moves the CC voltage, and a failed write may have taken; its
-    // threshold goes with it (docs/protocol.md §2).
-    ucsi_ppm_cmp_moved(ppm);
-    ucsi_ppm_cmp_watch_cc(ppm, want);
-    if(s != UcsiPpmStatusOk) {
-        // An invalid cache makes a later pass retry.
-        ppm->tc_source_rp_applied_valid = false;
-        return;
-    }
-    if(want == UcsiPpmRpCurrent1A5 && !was_ng) {
-        ppm->tc_source_rp_ng_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
-    }
-    ppm->tc_source_rp_applied = (uint8_t)want;
-    ppm->tc_source_rp_applied_valid = true;
+// Rp and its detach threshold are the comparator manager's to write and
+// retry (docs/protocol.md §2): Type-C says which current it wants.
+static bool tc_write_source_rp(UcsiPpm* ppm, UcsiPpmRpCurrent want) {
+    return ucsi_ppm_cmp_watch_cc(ppm, want);
 }
 
 void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
@@ -823,14 +816,9 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) return;
 
     const UcsiPpmRpCurrent want = tc_desired_source_rp(ppm);
-    if(ppm->tc_source_rp_applied_valid && ppm->tc_source_rp_applied == (uint8_t)want) return;
-    UCSI_LOG_I(
-        ppm,
-        "source rp -> %s",
-        want == UcsiPpmRpCurrent3A    ? "3.0A (SinkTxOk)" :
-        want == UcsiPpmRpCurrent1A5   ? "1.5A (SinkTxNG)" :
-                                        "default");
-    tc_write_source_rp(ppm, want);
+    if(tc_write_source_rp(ppm, want)) {
+        UCSI_LOG_I(ppm, "source rp -> %s", want == UcsiPpmRpCurrent3A ? "3.0A (SinkTxOk)" : want == UcsiPpmRpCurrent1A5 ? "1.5A (SinkTxNG)" : "default");
+    }
 }
 
 const char* ucsi_ppm_tc_src_attach_cc_verdict(const UcsiPpm* ppm, uint8_t bc_lvl, bool comp_above) {
@@ -870,15 +858,11 @@ uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms) {
-    if(!ppm->tc_source_rp_applied_valid || ppm->tc_source_rp_applied != (uint8_t)UcsiPpmRpCurrent1A5) {
-        return false;
-    }
-    *at_ms = ppm->tc_source_rp_ng_at_ms;
-    return true;
+    return ucsi_ppm_cmp_rp_ng_since(ppm, at_ms);
 }
 
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm) {
-    tc_write_source_rp(ppm, tc_desired_source_rp(ppm));
+    (void)tc_write_source_rp(ppm, tc_desired_source_rp(ppm));
 }
 
 bool ucsi_ppm_tc_apply_header_roles(UcsiPpm* ppm) {
@@ -901,7 +885,6 @@ bool ucsi_ppm_tc_pr_swap_to_sink(UcsiPpm* ppm) {
     // the pin.
     ppm->tc_role_is_src = false;
     tc_set_state(ppm, (int)UcsiPpmTcStateAttachedSnk, "pr_swap");
-    ppm->tc_source_rp_applied_valid = false;
     ucsi_ppm_cmp_unwatch_cc(ppm);
     // The source side's cached CC level means nothing to a sink; PE re-reads
     // it once the line has settled.

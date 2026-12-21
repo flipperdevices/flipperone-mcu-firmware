@@ -73,12 +73,19 @@ UcsiPpmCmpResult ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
 static void pwr_source_on_cancel(UcsiPpm* ppm) {
     ppm->pwr_on_active = false;
     ppm->pwr_on_disturbed = false;
+    ppm->pwr_on_cc_doubt = false;
     ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerSourceOn);
 }
 
 void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm) {
     if(ppm->pwr_on_active && ppm->pwr_on_check_cc) {
         ppm->pwr_on_disturbed = true;
+    }
+}
+
+void ucsi_ppm_pwr_on_cc_doubt(UcsiPpm* ppm) {
+    if(ppm->pwr_on_active && ppm->pwr_on_check_cc) {
+        ppm->pwr_on_cc_doubt = true;
     }
 }
 
@@ -108,7 +115,12 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
         UCSI_LOG_W(ppm, "supply on: vbus not readable");
         return UcsiPpmPwrFailed;
     }
+    const bool doubt = ppm->pwr_on_cc_doubt;
     pwr_source_on_cancel(ppm);
+    if(check_cc && doubt && !out.above[0]) {
+        // The supply would go on: CC is read again first.
+        return UcsiPpmPwrPending;
+    }
     if(check_cc) {
         const char* reason = ucsi_ppm_tc_src_attach_cc_verdict(ppm, out.cc_bc_lvl, out.cc_comp_above);
         if(reason != NULL) {
@@ -158,8 +170,9 @@ bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm) {
 }
 
 UcsiPpmStatus ucsi_ppm_pwr_source_set(UcsiPpm* ppm, uint16_t voltage_mv, uint16_t current_ma) {
-    // A ready report speaks for the setting before.
+    // A ready report, or a window measured, speaks for the setting before.
     ppm->pwr_supply_ready = false;
+    ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerWindow);
     const UcsiPpmStatus s = ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma);
     if(s == UcsiPpmStatusOk) {
         ppm->pwr_source_mv = voltage_mv;
