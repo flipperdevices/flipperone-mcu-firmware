@@ -13,6 +13,7 @@ extern "C" {
 
 #define TEST_FUNCTION_DECLS
 #include "test_test/test_test.h"
+#include "cli_test/cli_test.h"
 #include "cb_test/circular_buffer_test.h"
 #include "nvm_test/nvm_test.h"
 #include "clay_test/clay_test.h"
@@ -24,6 +25,7 @@ typedef int (*TestCallback)(void);
 static TestCallback unit_test_callbacks[] = {
 #define TEST_FUNCTION_REFS
 #include "test_test/test_test.h"
+#include "cli_test/cli_test.h"
 #include "cb_test/circular_buffer_test.h"
 #include "nvm_test/nvm_test.h"
 #include "clay_test/clay_test.h"
