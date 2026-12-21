@@ -598,6 +598,11 @@ bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 // §6.4.1): a position names its voltage only then, for us and the partner.
 bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list);
 
+// Whether every Fixed current of a source list is one our supply can set:
+// a multiple of the config's source_current_step_ma, any when it is 0. A
+// step off the PDO's 10 mA grid allows none.
+bool ucsi_ppm_pdo_source_currents_on_step(const UcsiPpmPdoList* list, uint16_t step_ma);
+
 #ifdef __cplusplus
 }
 #endif

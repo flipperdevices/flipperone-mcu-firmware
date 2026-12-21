@@ -201,11 +201,6 @@ static bool pd_pdos_accept(void* context, bool source, const UcsiPpmPdoList* pdo
                 (unsigned long)max_mw);
             return false;
         }
-        // A current the charger cannot set would be a promise it breaks.
-        if(source && ma % PD_SOURCE_STEP_MA != 0u) {
-            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "source pdo%u %u mA refused, not a multiple of %u mA", i + 1u, ma, PD_SOURCE_STEP_MA);
-            return false;
-        }
     }
     return true;
 }

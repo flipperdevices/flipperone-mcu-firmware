@@ -409,8 +409,8 @@ static bool pe_send_control_first(UcsiPpm* ppm, uint8_t msg_type) {
 }
 
 // config.source_caps under the SET_POWER_LEVEL caps. False when the list is
-// empty or the power cap would drop the vSafe5V PDO, which must come first
-// (PD R3.2 §6.4.1.1).
+// empty, the power cap would drop the vSafe5V PDO, which must come first
+// (PD R3.2 §6.4.1.1), or the current cap leaves no current our supply can set.
 static bool pe_src_build_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
     const UcsiPpmPdoList* list = &ppm->config.source_caps;
     out->count = 0u;
@@ -423,6 +423,9 @@ static bool pe_src_build_caps(const UcsiPpm* ppm, UcsiPpmPdoList* out) {
                 const uint16_t step_ma = ppm->config.source_current_step_ma;
                 if(step_ma) {
                     cap_ma = (uint16_t)(cap_ma / step_ma * step_ma);
+                }
+                if(cap_ma < PDO_FIXED_CURRENT_UNIT_MA) {
+                    return false;
                 }
                 pdo &= ~(uint32_t)PDO_FIXED_CURRENT_MASK;
                 pdo |= (uint32_t)(cap_ma / PDO_FIXED_CURRENT_UNIT_MA) & PDO_FIXED_CURRENT_MASK;
@@ -2599,7 +2602,7 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
 
     UcsiPpmPdoList after;
     if(!pe_src_build_caps(ppm, &after)) {
-        UCSI_LOG_W(ppm, "power level %lu mW / %u mA leaves no 5 V pdo, refused", (unsigned long)max_power_mw, (unsigned)max_current_ma);
+        UCSI_LOG_W(ppm, "power level %lu mW / %u mA leaves no 5 V pdo or no current, refused", (unsigned long)max_power_mw, (unsigned)max_current_ma);
         ppm->pe_src_max_power_mw = old_power_mw;
         ppm->pe_src_max_current_ma = old_current_ma;
         return UcsiPpmStatusInvalidConfig;

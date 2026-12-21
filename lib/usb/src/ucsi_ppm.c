@@ -72,11 +72,8 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     if(!ucsi_ppm_pdo_fixed_voltages_ascending(&c->source_caps) || !ucsi_ppm_pdo_fixed_voltages_ascending(&c->sink_caps)) {
         return false;
     }
-    for(uint8_t i = 0; c->source_current_step_ma && i < c->source_caps.count; ++i) {
-        const UcsiPpmPdo pdo = c->source_caps.pdos[i];
-        if(ucsi_ppm_pdo_is_fixed(pdo) && ucsi_ppm_pdo_fixed_current_ma(pdo) % c->source_current_step_ma != 0u) {
-            return false;
-        }
+    if(!ucsi_ppm_pdo_source_currents_on_step(&c->source_caps, c->source_current_step_ma)) {
+        return false;
     }
 
     // A Source_Capabilities_Extended with VID 0 names nobody.

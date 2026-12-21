@@ -87,6 +87,18 @@ bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list) {
     return true;
 }
 
+bool ucsi_ppm_pdo_source_currents_on_step(const UcsiPpmPdoList* list, uint16_t step_ma) {
+    if(step_ma % PDO_FIXED_CURRENT_UNIT_MA != 0u) {
+        return false;
+    }
+    for(uint8_t i = 0; step_ma && i < list->count; ++i) {
+        if(ucsi_ppm_pdo_is_fixed(list->pdos[i]) && ucsi_ppm_pdo_fixed_current_ma(list->pdos[i]) % step_ma != 0u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list) {
     for(uint8_t i = 0; i < list->count; ++i) {
         for(uint8_t j = (uint8_t)(i + 1u); j < list->count; ++j) {

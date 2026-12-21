@@ -760,6 +760,10 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
         UCSI_LOG_W(ppm, "set_pdos: source voltages closer than PS_RDY can tell apart");
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
+    if(source && !ucsi_ppm_pdo_source_currents_on_step(list, ppm->config.source_current_step_ma)) {
+        UCSI_LOG_W(ppm, "set_pdos: a source current off the %u mA step", (unsigned)ppm->config.source_current_step_ma);
+        return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    }
     if(ppm->config.pdos_accept && !ppm->config.pdos_accept(ppm->config.hal_ctx, source, list)) {
         UCSI_LOG_W(ppm, "set_pdos: %u %s pdos refused by the product", (unsigned)list->count, source ? "source" : "sink");
         return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);

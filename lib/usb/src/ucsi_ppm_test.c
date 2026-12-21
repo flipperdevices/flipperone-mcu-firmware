@@ -13007,6 +13007,69 @@ static bool test_init_refuses_source_current_off_the_step(void) {
     return true;
 }
 
+// A step off the PDO's 10 mA grid is refused at init: no cap could keep to
+// it on the wire.
+static bool test_init_refuses_a_step_off_the_pdo_grid(void) {
+    for(unsigned on_grid = 0; on_grid < 2u; on_grid++) {
+        UcsiPpm* ppm = ucsi_ppm_alloc();
+        UcsiPpmConfig cfg;
+        make_valid_config(&cfg);
+        cfg.source_current_step_ma = on_grid ? 50u : 75u;
+        cfg.source_caps.pdos[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+        cfg.source_caps.count = 1;
+        const bool ok = ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusOk;
+        TEST_ASSERT(ok == (on_grid != 0u));
+        if(ok) {
+            ucsi_ppm_deinit(ppm);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// SET_PDOS keeps to the step as init does, without a product hook: a source
+// current off it is refused and the list stays; a sink list is not bound by
+// it.
+static bool test_set_pdos_refuses_a_source_current_off_the_step(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.source_current_step_ma = 40u;
+    const UcsiPpmPdoList source_before = ppm->config.source_caps;
+    const uint32_t source[2] = {
+        ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true),
+        ucsi_ppm_pdo_fixed_source(9000, 2220, true, false, true, true),
+    };
+    send_set_pdos(ppm, true, source, 2);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    TEST_ASSERT(memcmp(&ppm->config.source_caps, &source_before, sizeof(source_before)) == 0);
+    ack_command_completed(ppm);
+    const uint32_t sink[2] = {ppm->config.sink_caps.pdos[0], mock_snk_pdo(9000, 2220)};
+    send_set_pdos(ppm, false, sink, 2);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->config.sink_caps.count == 2u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A current cap below the step leaves no current to offer: refused, the
+// advertised list stays.
+static bool test_src_power_level_cap_below_the_step_is_refused(void) {
+    UcsiPpm* ppm = mock_src_ready_at_9v();
+    ppm->config.source_current_step_ma = 100u;
+    UcsiPpmPdoList before = {0};
+    TEST_ASSERT(ucsi_ppm_pe_src_advertised(ppm, &before));
+    mock_txns_reset();
+    send_set_power_level_src(ppm, 0u, 50u);
+    TEST_ASSERT(read_cci(ppm) & UCSI_PPM_CCI_ERROR);
+    UcsiPpmPdoList after = {0};
+    TEST_ASSERT(ucsi_ppm_pe_src_advertised(ppm, &after));
+    TEST_ASSERT(memcmp(&before, &after, sizeof(before)) == 0);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // Source 5, 9, 7 V and sink 5, 9, 9 V: refused, the lists stay.
 static bool test_set_pdos_out_of_order_is_refused(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -15558,6 +15621,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_init_refuses_pdos_out_of_order),
     TEST_ENTRY(test_src_power_level_cap_rounds_down_to_the_supply_step),
     TEST_ENTRY(test_init_refuses_source_current_off_the_step),
+    TEST_ENTRY(test_init_refuses_a_step_off_the_pdo_grid),
+    TEST_ENTRY(test_set_pdos_refuses_a_source_current_off_the_step),
+    TEST_ENTRY(test_src_power_level_cap_below_the_step_is_refused),
     TEST_ENTRY(test_sink_limit_is_standby_while_the_voltage_rises),
     TEST_ENTRY(test_sink_limit_holds_through_a_lost_accept),
     TEST_ENTRY(test_sink_limit_comes_back_on_a_reject),
