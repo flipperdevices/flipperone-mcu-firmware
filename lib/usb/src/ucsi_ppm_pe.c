@@ -1470,11 +1470,16 @@ static void pe_src_begin_recover(UcsiPpm* ppm) {
 
 // False with the port already in Error Recovery: a source with no supply
 // has nothing to offer the partner, and one with VBUS already on the bus
-// must not add its own.
-static bool pe_vbus_source_on(UcsiPpm* ppm) {
+// must not add its own. False too, with nothing done, while the look at VBUS
+// is under way (`*pending`): the tick asks again.
+static bool pe_vbus_source_on(UcsiPpm* ppm, bool* pending) {
+    *pending = false;
     switch(ucsi_ppm_pwr_source_on(ppm)) {
     case UcsiPpmPwrOk:
         return true;
+    case UcsiPpmPwrPending:
+        *pending = true;
+        return false;
     case UcsiPpmPwrVbusPresent:
         pe_error_recovery(ppm, "vbus not at vSafe0V before our supply");
         return false;
@@ -1504,7 +1509,8 @@ static void pe_src_recover_drained(UcsiPpm* ppm) {
 // The advertising starts with the first SourceCapability tick that finds the
 // supply up (PE_SRC_Startup).
 static void pe_src_recover_done(UcsiPpm* ppm) {
-    if(!pe_vbus_source_on(ppm)) {
+    bool pending;
+    if(!pe_vbus_source_on(ppm, &pending)) {
         return;
     }
     pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
@@ -1530,7 +1536,7 @@ static void pe_pr_swap_src_assert_rd(UcsiPpm* ppm) {
 // supply goes on against it, as at a source attach (Type-C R2.5 §4.5.2.2.8.2).
 static bool pe_pr_swap_snk_vbus_is_off(UcsiPpm* ppm) {
     bool safe = false;
-    return ucsi_ppm_pwr_vbus_safe0v(ppm, &safe) && safe;
+    return ucsi_ppm_pwr_vbus_safe0v(ppm, &safe) == UcsiPpmTcLookDone && safe;
 }
 
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On.
@@ -1554,7 +1560,13 @@ static void pe_pr_swap_snk_become_source(UcsiPpm* ppm) {
     // The partner knew another list, if any, in an earlier role.
     ppm->pe_src_caps_seen.count = 0u;
     ppm->pe_src_caps_sent_unseen = false;
-    if(!pe_vbus_source_on(ppm)) {
+    // The look that found the partner's VBUS off is fresh: the supply's own
+    // look is answered from it.
+    bool pending;
+    if(!pe_vbus_source_on(ppm, &pending)) {
+        if(pending) {
+            pe_error_recovery(ppm, "pr_swap: vbus look not answered");
+        }
         return;
     }
     pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSourceOn);
@@ -3119,7 +3131,8 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         if(ppm->pe_pr_swap_snk_source_off) {
             if(pe_pr_swap_snk_vbus_is_off(ppm)) {
                 pe_pr_swap_snk_become_source(ppm);
-            } else if(pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS)) {
+            } else if(!ucsi_ppm_tc_comparator_busy(ppm) && pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS)) {
+                // Given up on an answer only: a look under way gets one.
                 pe_error_recovery(ppm, "partner's vbus still up after its ps_rdy");
             }
             break;
@@ -3184,11 +3197,11 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             break;
         }
         bool drained = false;
-        (void)ucsi_ppm_pwr_vbus_safe0v(ppm, &drained);
+        const UcsiPpmTcLook look = ucsi_ppm_pwr_vbus_safe0v(ppm, &drained);
         if(drained) {
             pe_pr_swap_src_discharge_done(ppm);
             pe_pr_swap_src_assert_rd(ppm);
-        } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
+        } else if(look != UcsiPpmTcLookPending && pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
             // Not a Hard Reset: that would put our supply back on a VBUS
             // nobody has seen at vSafe0V.
             pe_error_recovery(ppm, "pr_swap: vbus did not reach vSafe0V in time");
@@ -3279,10 +3292,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             }
         } else if(!ppm->pe_src_recover_drained) {
             bool drained = false;
-            (void)ucsi_ppm_pwr_vbus_safe0v(ppm, &drained);
+            const UcsiPpmTcLook look = ucsi_ppm_pwr_vbus_safe0v(ppm, &drained);
             if(drained) {
                 pe_src_recover_drained(ppm);
-            } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
+            } else if(look != UcsiPpmTcLookPending && pe_timer_expired(ppm, UCSI_PPM_PE_SAFE0V_MS)) {
                 pe_error_recovery(ppm, "hard reset: vbus did not reach vSafe0V in time");
             }
         } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MS)) {
@@ -3292,6 +3305,15 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     default:
         break;
     }
+}
+
+// A poll of VBUS against a give-up: the give-up waits for the look under
+// way, whose own deadline wakes us.
+static uint32_t pe_vbus_poll_timeout_ms(const UcsiPpm* ppm, uint32_t give_up) {
+    if(give_up == 0u && ucsi_ppm_tc_comparator_busy(ppm)) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
 }
 
 // Mirrors the ucsi_ppm_pe_tick switch: keep the two in sync.
@@ -3318,8 +3340,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         if(ppm->pe_pr_swap_snk_source_off) {
-            const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
-            return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
+            return pe_vbus_poll_timeout_ms(ppm, pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS));
         }
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_OFF_MS);
     case(int)UcsiPpmPePrSwapSnkSourceOn: {
@@ -3335,8 +3356,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         if(!ppm->pe_src_supply_commanded) {
             return pe_src_transition_remaining_ms(ppm);
         }
-        const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS);
-        return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
+        return pe_vbus_poll_timeout_ms(ppm, pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS));
     }
     case(int)UcsiPpmPePrSwapSrcAssertRd:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS);
@@ -3375,9 +3395,12 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         if(!ppm->pe_src_recover_vbus_off) {
             return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_HARD_RESET_MS);
         }
-        if(ppm->pe_src_recover_drained) return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SRC_RECOVER_MS);
-        const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS);
-        return UCSI_PPM_PE_SOURCE_OFF_POLL_MS < give_up ? UCSI_PPM_PE_SOURCE_OFF_POLL_MS : give_up;
+        if(ppm->pe_src_recover_drained) {
+            const uint32_t recover = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SRC_RECOVER_MS);
+            // Past it the supply waits for its look, whose deadline wakes us.
+            return recover == 0u && ucsi_ppm_tc_comparator_busy(ppm) ? UCSI_PPM_NO_TIMEOUT : recover;
+        }
+        return pe_vbus_poll_timeout_ms(ppm, pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SAFE0V_MS));
     }
     default:
         return UCSI_PPM_NO_TIMEOUT;

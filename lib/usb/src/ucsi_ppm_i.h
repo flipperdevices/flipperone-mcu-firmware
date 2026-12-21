@@ -329,6 +329,25 @@ struct UcsiPpm {
     // from here (docs/type-c.md §8).
     uint32_t tc_source_rp_ng_at_ms;
 
+    // The comparator (docs/protocol.md §8). COMP counts only once it has
+    // settled from the last write that moved it, at tc_comp_moved_at_ms; the
+    // flag drops with the CC detach read that ends the settle.
+    bool tc_comp_settling;
+    uint32_t tc_comp_moved_at_ms;
+    // A look at VBUS borrowing it: tc_look_count thresholds (0: none), one
+    // after the other, tc_look_next on the comparator now.
+    uint8_t tc_look_count;
+    uint8_t tc_look_next;
+    uint16_t tc_look_mv[2];
+    bool tc_look_above[2];
+    // The last look's outcome, given to a request for the same thresholds
+    // within UCSI_PPM_TC_LOOK_FRESH_MS of tc_look_done_at_ms.
+    uint8_t tc_look_done_count; // 0: none
+    bool tc_look_done_ok;
+    uint16_t tc_look_done_mv[2];
+    bool tc_look_done_above[2];
+    uint32_t tc_look_done_at_ms;
+
     // Sink-side VBUS loss: a detach only if VBUS does not return within
     // tSrcRecover (docs/type-c.md §4). The timestamp is valid while
     // tc_vbus_lost is set.

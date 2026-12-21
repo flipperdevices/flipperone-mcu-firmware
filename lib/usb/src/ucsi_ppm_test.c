@@ -67,6 +67,23 @@ static uint8_t g_mock_regs[256];
 #define TEST_PE_SRC_TRANSITION_MS 27u
 
 static uint32_t g_mock_time_ms = 0;
+
+// The comparator settles between a look's steps (ucsi_ppm_tc_vbus_look): a
+// tick that starts one is followed, a settle apart, by the ticks that finish
+// it and the settle after it, as the worker's timer would run them. A settle
+// after an Rp write alone leaves the clock where the test put it.
+static UcsiPpmStatus mock_tick_through_looks(UcsiPpm* ppm) {
+    UcsiPpmStatus s = ucsi_ppm_tick(ppm);
+    bool looked = false;
+    for(unsigned i = 0u; i < 8u && s == UcsiPpmStatusOk; i++) {
+        looked = looked || ppm->tc_look_count != 0u;
+        if(ppm->tc_look_count == 0u && !(looked && ppm->tc_comp_settling)) break;
+        g_mock_time_ms += 2u;
+        s = ucsi_ppm_tick(ppm);
+    }
+    return s;
+}
+#define ucsi_ppm_tick(ppm) mock_tick_through_looks(ppm)
 // Added to the clock after every read: the system tick changing between two
 // reads of one function.
 static uint32_t g_mock_time_step_ms = 0;
@@ -193,6 +210,12 @@ static bool g_mock_int_n_low = false;
 // power-role flip.
 static unsigned g_mock_fifos_nack_count = 0;
 static unsigned g_mock_write_fail_count = 0;
+// The comparator's settle (docs/protocol.md §8): for this many ms after a
+// MEASURE write, STATUS0.COMP still answers for the MEASURE before it. 0:
+// at once.
+static uint32_t g_mock_comp_settle_ms = 0;
+static uint32_t g_mock_measure_at_ms = 0;
+static uint8_t g_mock_measure_before = 0;
 static uint8_t g_mock_read_fail_reg = 0xFFu;
 static unsigned g_mock_read_fail_count = 0;
 
@@ -386,6 +409,9 @@ static void mock_i2c_reset(void) {
     g_mock_int_n_low = false;
     g_mock_fifos_nack_count = 0;
     g_mock_write_fail_count = 0;
+    g_mock_comp_settle_ms = 0;
+    g_mock_measure_at_ms = 0;
+    g_mock_measure_before = 0;
     g_mock_read_fail_reg = 0xFFu;
     g_mock_read_fail_count = 0;
     g_mock_vbus_mv = 5000;
@@ -432,6 +458,14 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     memcpy(t->data, data, t->len);
     // A two-byte write is a register store.
     if(len == 2u) {
+        if(data[0] == Fusb302RegMeasure) {
+            // Within a settle the comparator still answers for the first
+            // setting before it, however many writes came since.
+            if((uint32_t)(g_mock_time_ms - g_mock_measure_at_ms) >= g_mock_comp_settle_ms) {
+                g_mock_measure_before = g_mock_regs[Fusb302RegMeasure];
+            }
+            g_mock_measure_at_ms = g_mock_time_ms;
+        }
         g_mock_regs[data[0]] = data[1];
         // SW_RES, PD_RESET and RX_FLUSH empty the receive FIFO, as on the chip.
         if((data[0] == Fusb302RegReset && (data[1] & 0x03u)) || (data[0] == Fusb302RegControl1 && (data[1] & (1u << 2)))) {
@@ -474,8 +508,10 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
             }
             // STATUS0.COMP (bit 5) with the comparator on VBUS: 420 mV per MDAC
             // step (datasheet vMDACstepVBUS). On CC it stays what the test wrote.
-            if(cur_reg == Fusb302RegStatus0 && (g_mock_regs[Fusb302RegMeasure] & (1u << 6))) {
-                const uint32_t threshold_mv = ((uint32_t)(g_mock_regs[Fusb302RegMeasure] & 0x3Fu) + 1u) * 420u;
+            // Unsettled, it answers for the MEASURE before the last write.
+            const uint8_t measure = (uint32_t)(g_mock_time_ms - g_mock_measure_at_ms) < g_mock_comp_settle_ms ? g_mock_measure_before : g_mock_regs[Fusb302RegMeasure];
+            if(cur_reg == Fusb302RegStatus0 && (measure & (1u << 6))) {
+                const uint32_t threshold_mv = ((uint32_t)(measure & 0x3Fu) + 1u) * 420u;
                 if(g_mock_vbus_mv > threshold_mv) {
                     value |= (uint8_t)(1u << 5);
                 } else {
@@ -2223,7 +2259,8 @@ static bool test_phy_measure_vbus_threshold_above(void) {
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
 
     bool above = false;
-    TEST_ASSERT(ucsi_ppm_phy_measure_vbus_threshold(ppm, 4500u, &above) == UcsiPpmStatusOk);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 4500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ucsi_ppm_phy_read_comp(ppm, &above) == UcsiPpmStatusOk);
     TEST_ASSERT(above == true);
 
     const uint8_t measure = g_mock_regs[Fusb302RegMeasure];
@@ -2243,7 +2280,8 @@ static bool test_phy_measure_vbus_threshold_below(void) {
     g_mock_vbus_mv = 4000u;
 
     bool above = true;
-    TEST_ASSERT(ucsi_ppm_phy_measure_vbus_threshold(ppm, 4500u, &above) == UcsiPpmStatusOk);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 4500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ucsi_ppm_phy_read_comp(ppm, &above) == UcsiPpmStatusOk);
     TEST_ASSERT(above == false);
 
     ucsi_ppm_free(ppm);
@@ -2257,10 +2295,8 @@ static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
 
-    bool above = false;
-
     // vSafe5V.
-    ucsi_ppm_phy_measure_vbus_threshold(ppm, 4500u, &above);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 4500u) == UcsiPpmStatusOk);
     {
         const uint8_t m = g_mock_regs[Fusb302RegMeasure];
         const Fusb302MeasureRegBits b = *((const Fusb302MeasureRegBits*)&m);
@@ -2268,7 +2304,7 @@ static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
     }
 
     // vSafe0V.
-    ucsi_ppm_phy_measure_vbus_threshold(ppm, 800u, &above);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 800u) == UcsiPpmStatusOk);
     {
         const uint8_t m = g_mock_regs[Fusb302RegMeasure];
         const Fusb302MeasureRegBits b = *((const Fusb302MeasureRegBits*)&m);
@@ -2276,7 +2312,7 @@ static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
     }
 
     // An exact multiple of the step must not round up a whole step.
-    ucsi_ppm_phy_measure_vbus_threshold(ppm, 20160u, &above);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 20160u) == UcsiPpmStatusOk);
     {
         const uint8_t m = g_mock_regs[Fusb302RegMeasure];
         const Fusb302MeasureRegBits b = *((const Fusb302MeasureRegBits*)&m);
@@ -2284,7 +2320,7 @@ static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
     }
 
     // Below one full step there is no lower code to pick.
-    ucsi_ppm_phy_measure_vbus_threshold(ppm, 100u, &above);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 100u) == UcsiPpmStatusOk);
     {
         const uint8_t m = g_mock_regs[Fusb302RegMeasure];
         const Fusb302MeasureRegBits b = *((const Fusb302MeasureRegBits*)&m);
@@ -2292,7 +2328,7 @@ static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
     }
 
     // Past the 6-bit field: clamped.
-    ucsi_ppm_phy_measure_vbus_threshold(ppm, 30000u, &above);
+    TEST_ASSERT(ucsi_ppm_phy_arm_vbus_compare(ppm, 30000u) == UcsiPpmStatusOk);
     {
         const uint8_t m = g_mock_regs[Fusb302RegMeasure];
         const Fusb302MeasureRegBits b = *((const Fusb302MeasureRegBits*)&m);
@@ -2303,17 +2339,17 @@ static bool test_phy_measure_vbus_threshold_mdac_calc(void) {
     return true;
 }
 
-static bool test_phy_measure_vbus_threshold_null_out(void) {
+static bool test_phy_read_comp_null_out(void) {
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
-    TEST_ASSERT(ucsi_ppm_phy_measure_vbus_threshold(ppm, 4500u, NULL) == UcsiPpmStatusInvalidArg);
+    TEST_ASSERT(ucsi_ppm_phy_read_comp(ppm, NULL) == UcsiPpmStatusInvalidArg);
     ucsi_ppm_free(ppm);
     return true;
 }
 
 static bool test_phy_arm_vbus_compare(void) {
-    // Programs MEASURE as measure_vbus_threshold does but never reads STATUS0:
-    // the answer comes later as I_COMP_CHNG.
+    // Programs MEASURE and never reads STATUS0: COMP is read a settle later
+    // (ucsi_ppm_tc_vbus_look).
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
@@ -3083,6 +3119,12 @@ static void simulate_comp_changed(UcsiPpm* ppm, bool comp_above) {
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
     ucsi_ppm_notify_fusb302_irq(ppm);
     ucsi_ppm_tick(ppm);
+    // An edge while the comparator settles from an Rp write is decided by
+    // the read at the settle's end, which the worker's timer brings.
+    for(unsigned i = 0u; i < 4u && ucsi_ppm_tc_comparator_busy(ppm); i++) {
+        g_mock_time_ms += 2u;
+        ucsi_ppm_tick(ppm);
+    }
 }
 
 // Load the frame with mock_fifo_load first.
@@ -4969,6 +5011,104 @@ static bool test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage(void) {
     return true;
 }
 
+// The comparator answers for its last setting until it settles: each
+// threshold of the window is read a settle after it was set, so a stale
+// answer neither stalls PS_RDY nor lets it through.
+static bool test_pe_src_ps_rdy_reads_the_comparator_settled(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    g_mock_comp_settle_ms = 1u;
+    mock_txns_reset();
+
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_vbus_mv == 9000u);
+    TEST_ASSERT(ucsi_ppm_notify_power_supply_ready(ppm) == UcsiPpmStatusOk);
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_contract.voltage_mv == 9000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Half way through the window's look, MEASURE on VBUS: the supply at 9 V, the
+// partner still there.
+static UcsiPpm* mock_src_mid_look(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    (ucsi_ppm_tick)(ppm); // the bare tick: the look starts and stops there
+    return ppm;
+}
+
+static void mock_comp_edge(UcsiPpm* ppm) {
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    const Fusb302InterruptRegBits intr = {.i_comp_chng = 1};
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    (ucsi_ppm_tick)(ppm);
+}
+
+// COMP on VBUS rises with VBUS above the threshold: no detach, though COMP
+// above on CC would be one.
+static bool test_tc_comp_edge_during_a_look_is_not_a_detach(void) {
+    UcsiPpm* ppm = mock_src_mid_look();
+    TEST_ASSERT(ppm->tc_look_count != 0u);
+    TEST_ASSERT((g_mock_regs[Fusb302RegMeasure] & (1u << 6)) != 0u);
+    mock_comp_edge(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm); // PS_RDY
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The partner leaves while the comparator is on VBUS: its COMP edge says
+// nothing, the read at the settle after the CC threshold is back catches it.
+static bool test_tc_detach_during_a_look_is_caught_after_it(void) {
+    UcsiPpm* ppm = mock_src_mid_look();
+    TEST_ASSERT(ppm->tc_look_count != 0u);
+    Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
+    s0.comp = 1u; // CC open, as the comparator will read it on CC
+    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    mock_comp_edge(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+
+    for(unsigned i = 0u; i < 8u && ucsi_ppm_tc_comparator_busy(ppm); i++) {
+        g_mock_time_ms += 2u;
+        (ucsi_ppm_tick)(ppm);
+    }
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) != UcsiPpmStateAttachedSrc);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// An Rp change PE asks for during a look waits for its end: the threshold on
+// the comparator is the look's until then.
+static bool test_tc_rp_change_waits_for_the_look(void) {
+    UcsiPpm* ppm = mock_src_mid_look();
+    TEST_ASSERT(ppm->tc_look_count != 0u);
+    const uint8_t measure = g_mock_regs[Fusb302RegMeasure];
+    TEST_ASSERT((measure & (1u << 6)) != 0u);
+    ppm->tc_source_rp_applied_valid = false; // as if a change were owed
+    ucsi_ppm_tc_update_source_rp(ppm);
+    TEST_ASSERT(g_mock_regs[Fusb302RegMeasure] == measure);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static bool test_pe_src_request_over_the_pdo_current_is_rejected(void) {
     UcsiPpm* ppm = mock_attach(true);
     mock_txns_reset();
@@ -5861,6 +6001,9 @@ static bool test_pe_snk_hard_reset_sent_returns_to_wait_caps(void) {
 // A source's Hard Reset recovery (docs/policy-engine.md §7), up to its first
 // advertisement.
 static void simulate_src_recovery(UcsiPpm* ppm) {
+    // The looks at VBUS add their reads: a test that cycles several times
+    // would fill the log.
+    mock_txns_reset();
     g_mock_time_ms += 30;
     ucsi_ppm_tick(ppm); // tPSHardReset over, VBUS off
     g_mock_vbus_mv = 0u;
@@ -11329,6 +11472,19 @@ static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
     return true;
 }
 
+// ucsi_ppm_pwr_vbus_at to the end of a look of its own, through the TC tick
+// alone: the rest of the core would move on meanwhile.
+static bool mock_pwr_vbus_at(UcsiPpm* ppm, uint16_t mv) {
+    g_mock_time_ms += 10u; // past the last look's outcome
+    bool at = ucsi_ppm_pwr_vbus_at(ppm, mv);
+    for(unsigned i = 0u; i < 8u && ucsi_ppm_tc_comparator_busy(ppm); i++) {
+        g_mock_time_ms += 2u;
+        ucsi_ppm_tc_tick(ppm);
+        at = ucsi_ppm_pwr_vbus_at(ppm, mv);
+    }
+    return at;
+}
+
 // The comparator's steps never widen the window: every voltage a supply at
 // the target may give passes, and nothing more than a step outside it.
 static bool test_pwr_vbus_window_follows_the_tolerance(void) {
@@ -11340,7 +11496,7 @@ static bool test_pwr_vbus_window_follows_the_tolerance(void) {
         for(uint32_t v = 0u; v <= target * 2u; v += 20u) {
             mock_txns_reset();
             g_mock_vbus_mv = v;
-            const bool at = ucsi_ppm_pwr_vbus_at(ppm, (uint16_t)target);
+            const bool at = mock_pwr_vbus_at(ppm, (uint16_t)target);
             if(v >= lo && v <= hi) {
                 TEST_ASSERT(at);
             }
@@ -15539,7 +15695,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_phy_measure_vbus_threshold_above),
     TEST_ENTRY(test_phy_measure_vbus_threshold_below),
     TEST_ENTRY(test_phy_measure_vbus_threshold_mdac_calc),
-    TEST_ENTRY(test_phy_measure_vbus_threshold_null_out),
+    TEST_ENTRY(test_phy_read_comp_null_out),
     TEST_ENTRY(test_phy_arm_vbus_compare),
     TEST_ENTRY(test_phy_read_bc_lvl),
 
@@ -15688,6 +15844,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_psu_ready_sends_ps_rdy),
     TEST_ENTRY(test_pe_src_supply_refused_is_a_hard_reset),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage),
+    TEST_ENTRY(test_pe_src_ps_rdy_reads_the_comparator_settled),
+    TEST_ENTRY(test_tc_comp_edge_during_a_look_is_not_a_detach),
+    TEST_ENTRY(test_tc_detach_during_a_look_is_caught_after_it),
+    TEST_ENTRY(test_tc_rp_change_waits_for_the_look),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
     TEST_ENTRY(test_pe_src_settle_counts_from_this_transitions_supply_set),

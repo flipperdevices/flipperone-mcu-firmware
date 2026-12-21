@@ -222,15 +222,15 @@ UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm);
 // 26.88 V.
 uint16_t ucsi_ppm_phy_vbus_threshold_mv(uint16_t voltage_mv, bool round_up);
 
-// One-shot: MEASURE on VBUS with the lowest MDAC threshold >= `voltage_mv`
-// (exact for one ucsi_ppm_phy_vbus_threshold_mv returns), then STATUS0.COMP
-// into `*above`. Leaves MEASURE on VBUS: the caller puts the CC detach
-// threshold back (ucsi_ppm_tc_src_vbus_look).
-UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
-
-// Programs MEASURE as ucsi_ppm_phy_measure_vbus_threshold does, without the
-// read: the pump then emits CompChanged at each crossing.
+// MEASURE on VBUS with the lowest MDAC threshold >= `voltage_mv` (exact for
+// one ucsi_ppm_phy_vbus_threshold_mv returns). COMP follows only after the
+// comparator settles (docs/protocol.md §8): ucsi_ppm_phy_read_comp comes a
+// tick later, and the CC detach threshold goes back after it. TC owns the
+// sequence (ucsi_ppm_tc_vbus_look).
 UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv);
+
+// STATUS0.COMP: whether the input MEASURE selects is above its threshold.
+UcsiPpmStatus ucsi_ppm_phy_read_comp(UcsiPpm* ppm, bool* above);
 
 // STATUS0.BC_LVL of the CC pin MEAS_CC* selects. Datasheet: 00 below 200 mV,
 // 01 below 660 mV, 10 below 1.23 V, 11 above. Trust it only while the line

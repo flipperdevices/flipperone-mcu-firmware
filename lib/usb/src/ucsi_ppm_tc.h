@@ -100,12 +100,25 @@ bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms);
 // would skip the write.
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
 
-// One look at VBUS through the comparator: whether it is above `voltage_mv`.
-// As a source the comparator goes back to the CC detach threshold after it,
-// so a COMP edge this raises carries the CC level by the time the pump reads
-// it.
-// False when the read failed.
-bool ucsi_ppm_tc_src_vbus_look(UcsiPpm* ppm, uint16_t voltage_mv, bool* above);
+typedef enum {
+    // Under way, or waiting for the comparator: asked again from a later
+    // tick, which the comparator's own deadline brings.
+    UcsiPpmTcLookPending,
+    UcsiPpmTcLookDone,
+    // A chip access failed.
+    UcsiPpmTcLookFailed,
+} UcsiPpmTcLook;
+
+// A look at VBUS through the comparator, borrowed from the CC detach watch:
+// `count` thresholds (1 or 2), each read a settle after it was set
+// (docs/protocol.md §8), `above[i]` whether VBUS is above `mv[i]`. The first
+// call starts it; the same request gets the outcome on a later tick, and
+// again within UCSI_PPM_TC_LOOK_FRESH_MS of it. A request for other
+// thresholds waits until the comparator is free.
+UcsiPpmTcLook ucsi_ppm_tc_vbus_look(UcsiPpm* ppm, const uint16_t* mv, uint8_t count, bool* above);
+
+// A look at VBUS holds the comparator, or it has not settled since one.
+bool ucsi_ppm_tc_comparator_busy(const UcsiPpm* ppm);
 
 // Milliseconds until the next TC deadline, or UCSI_PPM_NO_TIMEOUT.
 uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm);

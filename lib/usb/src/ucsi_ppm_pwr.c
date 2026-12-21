@@ -28,18 +28,18 @@ static uint32_t pwr_now_ms(const UcsiPpm* ppm) {
 
 // The comparator's thresholds are steps of its DAC. One VBUS must be above is
 // rounded up and one it must be below rounded down: a step never widens what
-// passes. False when the bus could not be read.
-static bool pwr_vbus_above(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
-    return ucsi_ppm_tc_src_vbus_look(ppm, ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, true), above);
+// passes.
+static UcsiPpmTcLook pwr_vbus_above(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
+    const uint16_t mv = ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, true);
+    return ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, above);
 }
 
-static bool pwr_vbus_below(UcsiPpm* ppm, uint16_t voltage_mv, bool* below) {
+static UcsiPpmTcLook pwr_vbus_below(UcsiPpm* ppm, uint16_t voltage_mv, bool* below) {
+    const uint16_t mv = ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, false);
     bool above = true;
-    if(!ucsi_ppm_tc_src_vbus_look(ppm, ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, false), &above)) {
-        return false;
-    }
-    *below = !above;
-    return true;
+    const UcsiPpmTcLook r = ucsi_ppm_tc_vbus_look(ppm, &mv, 1u, &above);
+    *below = r == UcsiPpmTcLookDone && !above;
+    return r;
 }
 
 // Where VBUS may be for a supply at `voltage_mv`: its tolerance.
@@ -60,7 +60,7 @@ static void pwr_window(uint16_t voltage_mv, uint16_t* lo_mv, uint16_t* hi_mv) {
     *hi_mv = ucsi_ppm_phy_vbus_threshold_mv((uint16_t)(hi > UINT16_MAX ? UINT16_MAX : hi), false);
 }
 
-bool ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
+UcsiPpmTcLook ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
     return pwr_vbus_below(ppm, UCSI_PPM_PWR_VSAFE0V_MV, safe);
 }
 
@@ -68,7 +68,13 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm) {
     // Looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
     bool safe = false;
-    if(!ucsi_ppm_pwr_vbus_safe0v(ppm, &safe)) {
+    switch(pwr_vbus_below(ppm, UCSI_PPM_PWR_VSAFE0V_MV, &safe)) {
+    case UcsiPpmTcLookDone:
+        break;
+    case UcsiPpmTcLookPending:
+        return UcsiPpmPwrPending;
+    case UcsiPpmTcLookFailed:
+    default:
         UCSI_LOG_W(ppm, "supply on: vbus not readable");
         return UcsiPpmPwrFailed;
     }
@@ -154,13 +160,11 @@ bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) {
         return false;
     }
-    uint16_t lo, hi;
-    pwr_window(voltage_mv, &lo, &hi);
-    bool above_lo = false;
-    bool below_hi = false;
+    uint16_t edges[2];
+    pwr_window(voltage_mv, &edges[0], &edges[1]);
     // The window's edges are thresholds already.
-    const bool read_ok = ucsi_ppm_tc_src_vbus_look(ppm, lo, &above_lo) && pwr_vbus_below(ppm, hi, &below_hi);
-    return read_ok && above_lo && below_hi;
+    bool above[2] = {false, true};
+    return ucsi_ppm_tc_vbus_look(ppm, edges, 2u, above) == UcsiPpmTcLookDone && above[0] && !above[1];
 }
 
 bool ucsi_ppm_pwr_voltages_distinguishable(uint16_t from_mv, uint16_t to_mv) {
@@ -209,7 +213,11 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
         return;
     }
     bool above = false;
-    if(pwr_vbus_above(ppm, UCSI_PPM_PWR_VBUS_UP_MV, &above) && above) {
+    const UcsiPpmTcLook look = pwr_vbus_above(ppm, UCSI_PPM_PWR_VBUS_UP_MV, &above);
+    if(look == UcsiPpmTcLookPending) {
+        return;
+    }
+    if(look == UcsiPpmTcLookDone && above) {
         ppm->pwr_vbus_up = true;
         return;
     }
@@ -225,5 +233,9 @@ uint32_t ucsi_ppm_pwr_next_timeout_ms(const UcsiPpm* ppm) {
         return UCSI_PPM_NO_TIMEOUT;
     }
     const uint32_t since = (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_at_ms);
-    return since >= UCSI_PPM_PWR_VBUS_ON_MS ? 0u : UCSI_PPM_PWR_VBUS_ON_MS - since;
+    if(since < UCSI_PPM_PWR_VBUS_ON_MS) {
+        return UCSI_PPM_PWR_VBUS_ON_MS - since;
+    }
+    // The look's own deadline wakes us.
+    return ucsi_ppm_tc_comparator_busy(ppm) ? UCSI_PPM_NO_TIMEOUT : 0u;
 }

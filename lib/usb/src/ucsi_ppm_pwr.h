@@ -6,6 +6,7 @@
 // while it is on.
 
 #include "ucsi_ppm_i.h"
+#include "ucsi_ppm_tc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,9 @@ extern "C" {
 
 typedef enum {
     UcsiPpmPwrOk,
+    // The look at VBUS is under way: nothing went on, asked again from a
+    // later tick.
+    UcsiPpmPwrPending,
     // VBUS is above vSafe0V: nothing went on.
     UcsiPpmPwrVbusPresent,
     // The bus could not be read or the product refused: nothing is on.
@@ -49,12 +53,14 @@ bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm);
 
 // Whether VBUS, read through the chip's comparator, is inside the window for
 // `voltage_mv`: its ±5 % and a DAC step more, the edges rounded inward
-// (docs/type-c.md §9). False unless Attached.SRC, and on a read failure.
+// (docs/type-c.md §9). False unless Attached.SRC, on a read failure, and
+// while the look is under way: the caller polls.
 bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
 
-// Whether VBUS is below vSafe0V, its threshold rounded down. False when the
-// bus could not be read.
-bool ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe);
+// Whether VBUS is below vSafe0V, its threshold rounded down: `*safe` holds
+// only when the look is Done. A caller polling against a give-up timer gives
+// up only on an answer, not while the look is Pending.
+UcsiPpmTcLook ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe);
 
 // Whether a supply anywhere in `from_mv`'s ±5 % lies outside the window
 // ucsi_ppm_pwr_vbus_at accepts for `to_mv`: PS_RDY for `to_mv` cannot be

@@ -631,25 +631,21 @@ uint16_t ucsi_ppm_phy_vbus_threshold_mv(uint16_t voltage_mv, bool round_up) {
     return (uint16_t)(steps * MDAC_VBUS_STEP_MV);
 }
 
-UcsiPpmStatus ucsi_ppm_phy_measure_vbus_threshold(UcsiPpm* ppm, uint16_t voltage_mv, bool* above) {
-    if(!above) return UcsiPpmStatusInvalidArg;
-    const uint8_t mdac = vbus_mv_to_mdac(voltage_mv);
-    const uint8_t measure = (uint8_t)(FUSB302_MEASURE_MEAS_VBUS | (mdac & MDAC_FIELD_MASK));
-    UcsiPpmStatus s = phy_write_reg(ppm, Fusb302RegMeasure, measure);
-    if(s != UcsiPpmStatusOk) return s;
-    // The I2C transactions in between outlast the comparator's ~30 us
-    // settling, so one read is enough.
-    uint8_t status0;
-    s = phy_read_reg(ppm, Fusb302RegStatus0, &status0);
-    if(s != UcsiPpmStatusOk) return s;
-    *above = (status0 & FUSB302_STATUS0_COMP) != 0u;
-    return UcsiPpmStatusOk;
-}
-
 UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv) {
     const uint8_t mdac = vbus_mv_to_mdac(voltage_mv);
     const uint8_t measure = (uint8_t)(FUSB302_MEASURE_MEAS_VBUS | (mdac & MDAC_FIELD_MASK));
     return phy_write_reg(ppm, Fusb302RegMeasure, measure);
+}
+
+UcsiPpmStatus ucsi_ppm_phy_read_comp(UcsiPpm* ppm, bool* above) {
+    if(!above) {
+        return UcsiPpmStatusInvalidArg;
+    }
+    uint8_t status0;
+    const UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegStatus0, &status0);
+    if(s != UcsiPpmStatusOk) return s;
+    *above = (status0 & FUSB302_STATUS0_COMP) != 0u;
+    return UcsiPpmStatusOk;
 }
 
 UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl) {

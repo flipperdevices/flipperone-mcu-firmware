@@ -63,7 +63,7 @@ The Rp reading used here is the debounced one (§4), seeded by the raw read at c
 **As a source** the question is whether the partner's Rd is still there, answered two ways:
 
 - BC_LVL on a CC level interrupt, busy samples dropped: "no Rd" (CC pulled up to the Rp rail) or Ra range (CC near ground: a Type-A-to-C adapter or a bare cable plug that the toggle mistook for a sink) tears the session down. Except at Rp 3 A, where a live Rd reads as "no Rd" (§2) and only Ra counts.
-- The chip's comparator: CC above a threshold tears the session down. The voltage a partner's Rd produces scales with our Rp, so the threshold is chosen per Rp and always written together with it; the chip's reset threshold would read a live partner at Rp 3 A as detached.
+- The chip's comparator: CC above a threshold tears the session down. The voltage a partner's Rd produces scales with our Rp, so the threshold is chosen per Rp and always written together with it; the chip's reset threshold would read a live partner at Rp 3 A as detached. After a write that moves it, and while a look at VBUS borrows it, the comparator is read again once it has settled (protocol.md §2): an edge in between is not a detach.
 
 **As a sink** VBUS alone is not the detach signal: a Hard Reset has the source drop VBUS and bring it back, and a PR_Swap has it dropped on purpose. Losing VBUS starts a clock instead, and the session is torn down when
 
