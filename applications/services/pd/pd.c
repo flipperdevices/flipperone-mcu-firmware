@@ -56,10 +56,6 @@ struct Pd {
     // so callers get an answer instead of blocking on furi_record_open.
     UsbPd* usb_pd;
 
-    // Reports the source supply ready PD_SUPPLY_SETTLE_MS after it was set.
-    // A FuriTimer: started on the UsbPd worker, not this service's thread.
-    FuriTimer* supply_settle_timer;
-
     FuriCallback ucsi_alert_callback;
     void* ucsi_alert_context;
 
@@ -228,13 +224,7 @@ static bool pd_power_supply_set(void* context, uint16_t voltage_mv, uint16_t cur
         usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params %umV/%umA failed", voltage_mv, current_limit_ma);
         return false;
     }
-    furi_check(furi_timer_restart(instance->supply_settle_timer, furi_ms_to_ticks(PD_SUPPLY_SETTLE_MS)) == FuriStatusOk);
     return true;
-}
-
-static void pd_supply_settled(void* context) {
-    Pd* instance = context;
-    usb_pd_notify_power_supply_ready(instance->usb_pd);
 }
 
 // One message at a time: a queued one reads the slots when it runs. A queue
@@ -502,7 +492,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->vbus_source_set = pd_vbus_source_set;
     config->vbus_discharge_set = pd_vbus_discharge_set;
     config->power_supply_set = pd_power_supply_set;
-    config->power_supply_ready_async = true;
+    config->source_supply_settle_ms = PD_SUPPLY_SETTLE_MS;
     config->sink_limits_set = pd_sink_limits_set;
     config->has_alt_power = pd_has_alt_power;
     config->pdos_accept = pd_pdos_accept;
@@ -583,7 +573,6 @@ static Pd* pd_alloc(void) {
     instance->input_limits_queued = false;
     instance->input_limits_retry_ms = PD_INPUT_LIMITS_RETRY_MIN_MS;
     instance->input_limits_retry_timer = furi_event_loop_timer_alloc(instance->event_loop, pd_input_limits_retry, FuriEventLoopTimerTypeOnce, instance);
-    instance->supply_settle_timer = furi_timer_alloc(pd_supply_settled, FuriTimerTypeOnce, instance);
     instance->alt_power_timer = furi_event_loop_timer_alloc(instance->event_loop, pd_alt_power_refresh, FuriEventLoopTimerTypePeriodic, instance);
     furi_event_loop_timer_start(instance->alt_power_timer, PD_ALT_POWER_REFRESH_MS);
 

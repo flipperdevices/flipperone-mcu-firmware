@@ -91,4 +91,4 @@ The command is dispatched only when the **last byte of CONTROL** (offset 15) is 
 
 - Do not run together with another FUSB302 user (the legacy `pd` service in `applications/services/pd`) — they will race on the chip registers, and the BSP allows only one attached FUSB302 callback at a time.
 - `irq_gpio` is the FUSB302 INT_N line, taken directly rather than through the main expander: no I2C round trip to find out who interrupted, and no dependency on the expander's own interrupt configuration. It is claimed on start and released on `usb_pd_free()`, so alloc/free cycles are symmetric.
-- If `power_supply_ready_async` is set, call `usb_pd_notify_power_supply_ready()` once the programmed rail settles; otherwise readiness is signaled synchronously after `power_supply_set`.
+- `source_supply_settle_ms` is how long the source rail takes to settle after `power_supply_set` returns; PS_RDY goes no earlier.

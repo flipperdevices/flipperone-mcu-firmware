@@ -282,8 +282,10 @@ struct UcsiPpm {
     // Power Path (ucsi_ppm_pwr.c): our supply and the VBUS discharge path,
     // as last told to the product.
     bool pwr_source_on;
-    // The voltage the supply was last set to, 0 while it is off.
+    // The voltage the supply was last set to, 0 while it is off, and when
+    // the last power_supply_set returned.
     uint16_t pwr_source_mv;
+    uint32_t pwr_source_set_at_ms;
     // The product refused an "off": asked again until it takes it.
     bool pwr_off_pending;
     // The discharge path as asked, and whether it may be on: a refused off

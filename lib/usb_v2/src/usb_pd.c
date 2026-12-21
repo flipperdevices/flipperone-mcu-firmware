@@ -30,7 +30,6 @@ typedef struct {
 
 typedef enum {
     UsbPdLoopEventPhyIrq = (1u << 0),
-    UsbPdLoopEventPowerReady = (1u << 1),
     UsbPdLoopEventUcsiControl = (1u << 2),
     UsbPdLoopEventReset = (1u << 3),
     UsbPdLoopEventStop = (1u << 4),
@@ -222,10 +221,8 @@ static UcsiPpmStatus usb_pd_hal_power_supply_set(void* context, uint16_t voltage
     if(!instance->config.power_supply_set(instance->config.callback_context, voltage_mv, current_limit_ma)) {
         return UcsiPpmStatusHalError;
     }
-    if(!instance->config.power_supply_ready_async) {
-        // The rail settled within the call.
-        ucsi_ppm_notify_power_supply_ready(instance->ppm);
-    }
+    // The core counts the settle time from here.
+    ucsi_ppm_notify_power_supply_ready(instance->ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -361,6 +358,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->sink_caps = cfg->sink_caps;
     out->sink_preferred_mv = cfg->sink_preferred_mv;
     out->source_current_step_ma = cfg->source_current_step_ma;
+    out->source_supply_settle_ms = cfg->source_supply_settle_ms;
     out->identity = cfg->identity;
 
     out->supports_disabled_state = cfg->supports_disabled_state;
@@ -516,9 +514,6 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
             }
         }
         ucsi_ppm_notify_fusb302_irq(instance->ppm);
-    }
-    if(events & UsbPdLoopEventPowerReady) {
-        ucsi_ppm_notify_power_supply_ready(instance->ppm);
     }
     if(events & UsbPdLoopEventSinkLimitsApplied) {
         ucsi_ppm_notify_sink_limits_applied(instance->ppm, instance->sink_limits_applied_seq);
@@ -791,11 +786,6 @@ void usb_pd_reset(UsbPd* instance) {
     usb_pd_doorbell_reset(&instance->doorbell);
     usb_pd_ucsi_unlock(instance, lock);
     furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventReset);
-}
-
-void usb_pd_notify_power_supply_ready(UsbPd* instance) {
-    furi_check(instance);
-    furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventPowerReady);
 }
 
 void usb_pd_notify_sink_limits_applied(UsbPd* instance, uint32_t seq) {

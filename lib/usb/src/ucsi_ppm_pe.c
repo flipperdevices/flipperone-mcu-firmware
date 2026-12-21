@@ -1060,11 +1060,15 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
     }
 }
 
-// PS_RDY needs the product's ready report and VBUS at the new voltage on the
+// PS_RDY needs the product's ready report, the settle time since this
+// transition's power_supply_set returned, and VBUS at the new voltage on the
 // comparator: it is a statement about the wire.
 static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
     if(!ppm->pe_src_supply_commanded || !ppm->pe_src_supply_ready || ppm->pe_src_ps_rdy_sent) {
+        return;
+    }
+    if(ucsi_ppm_pwr_settle_remaining_ms(ppm) != 0u) {
         return;
     }
     if(!ucsi_ppm_pwr_vbus_at(ppm, ppm->pe_src_pending_voltage_mv)) {
@@ -3349,6 +3353,10 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
             return wait < give_up ? wait : give_up;
         }
         if(!ppm->pe_src_supply_ready) return give_up;
+        const uint32_t settle = ucsi_ppm_pwr_settle_remaining_ms(ppm);
+        if(settle != 0u) {
+            return settle < give_up ? settle : give_up;
+        }
         return UCSI_PPM_PE_VBUS_AT_POLL_MS < give_up ? UCSI_PPM_PE_VBUS_AT_POLL_MS : give_up;
     }
     case(int)UcsiPpmPeSnkWaitForPsRdy: {

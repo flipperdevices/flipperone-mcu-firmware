@@ -111,8 +111,15 @@ UcsiPpmStatus ucsi_ppm_pwr_source_set(UcsiPpm* ppm, uint16_t voltage_mv, uint16_
     const UcsiPpmStatus s = ppm->config.power_supply_set(ppm->config.hal_ctx, voltage_mv, current_ma);
     if(s == UcsiPpmStatusOk) {
         ppm->pwr_source_mv = voltage_mv;
+        ppm->pwr_source_set_at_ms = pwr_now_ms(ppm);
     }
     return s;
+}
+
+uint32_t ucsi_ppm_pwr_settle_remaining_ms(const UcsiPpm* ppm) {
+    const uint32_t settle = ppm->config.source_supply_settle_ms;
+    const uint32_t since = (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_source_set_at_ms);
+    return since >= settle ? 0u : settle - since;
 }
 
 bool ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on) {

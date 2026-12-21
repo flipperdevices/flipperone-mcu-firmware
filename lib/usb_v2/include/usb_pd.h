@@ -65,10 +65,8 @@ typedef bool (*UsbPdVbusDischargeFn)(void* context, bool enable);
 /** Program the source supply. Worker thread. Return false on failure: the
  * Accept is already out, so the link is Hard Reset at once.
  *
- * Without power_supply_ready_async the rail counts as ready when the call
- * returns true; with it, call usb_pd_notify_power_supply_ready() once the
- * rail has settled. Either way PS_RDY waits until the FUSB302 comparator sees
- * VBUS at the requested voltage. */
+ * PS_RDY goes source_supply_settle_ms after the call returns true, once the
+ * FUSB302 comparator sees VBUS at the requested voltage. */
 typedef bool (*UsbPdPowerSupplySetFn)(void* context, uint16_t voltage_mv, uint16_t current_limit_ma);
 
 /** Whether the device has a power source other than VBUS (battery, DC jack).
@@ -142,9 +140,6 @@ typedef struct {
     UsbPdPdosAcceptFn pdos_accept;
     /** Optional. */
     UsbPdSinkPathSetFn sink_path_set;
-    /** See UsbPdPowerSupplySetFn. */
-    bool power_supply_ready_async;
-
     /** Optional. */
     UsbPdUcsiAlertFn ucsi_alert;
     /** Optional, with ucsi_unlock. */
@@ -165,6 +160,9 @@ typedef struct {
      * own 10 mA. A host's current cap is rounded down to it, and every Fixed
      * source_caps current must be a multiple of it. */
     uint16_t source_current_step_ma;
+    /** How long the supply takes to settle after power_supply_set returns,
+     * ms; PS_RDY goes no earlier. */
+    uint16_t source_supply_settle_ms;
     /** Required: VID and PID must be non-zero, which the defaults are not. */
     UcsiPpmProductIdentity identity;
 
@@ -248,10 +246,6 @@ bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const 
  * the worker. No UCSI alert is raised; an attached partner is published as a
  * detach. */
 void usb_pd_reset(UsbPd* instance);
-
-/** The source rail has settled after power_supply_set(). Only with
- * power_supply_ready_async. ISR-safe. */
-void usb_pd_notify_power_supply_ready(UsbPd* instance);
 
 /** The sink limits set `seq` is in force (UsbPdSinkLimitsFn). Any thread. */
 void usb_pd_notify_sink_limits_applied(UsbPd* instance, uint32_t seq);

@@ -28,8 +28,13 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm);
 // (ucsi_ppm_pwr_off_pending) and the caller goes to Error Recovery.
 bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm);
 
-// The product's power_supply_set; the voltage is recorded on success.
+// The product's power_supply_set; the voltage and the time are recorded on
+// success.
 UcsiPpmStatus ucsi_ppm_pwr_source_set(UcsiPpm* ppm, uint16_t voltage_mv, uint16_t current_ma);
+
+// Milliseconds until the supply last set has settled
+// (config.source_supply_settle_ms from the return of power_supply_set).
+uint32_t ucsi_ppm_pwr_settle_remaining_ms(const UcsiPpm* ppm);
 
 // The product's discharge path, where it has one. False when the product
 // refused: an off is then asked again from the tick, and the supply does not

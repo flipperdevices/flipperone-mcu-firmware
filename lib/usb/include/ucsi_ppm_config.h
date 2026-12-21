@@ -134,6 +134,10 @@ typedef struct {
      * rounded down to it, and every Fixed source current, configured or set
      * by SET_PDOS, must be a multiple of it. */
     uint16_t source_current_step_ma;
+    /** How long our supply takes to settle at a new voltage once
+     * power_supply_set has returned, ms. PS_RDY goes no earlier, whatever
+     * the comparator reads: its window is wider than the PDO's tolerance. */
+    uint16_t source_supply_settle_ms;
 
     UcsiPpmProductIdentity identity;
 

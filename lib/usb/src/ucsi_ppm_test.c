@@ -4857,6 +4857,79 @@ static void partner_answers_caps_query(UcsiPpm* ppm, bool dual_role_power);
 static void let_goodcrc_clear(UcsiPpm* ppm);
 static void simulate_tx_success(UcsiPpm* ppm);
 
+// The supply reported ready and VBUS already in the new voltage's window: PS_RDY
+// still waits the settle time from the return of power_supply_set, whatever
+// the clock reads, and the deadline says when to look.
+static bool pe_src_ps_rdy_waits_the_settle_time(uint32_t start_ms) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->config.source_supply_settle_ms = 50u;
+    g_mock_time_ms = start_ms;
+    mock_txns_reset();
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 9000u && g_mock_vbus_mv == 9000u);
+    TEST_ASSERT(ucsi_ppm_notify_power_supply_ready(ppm) == UcsiPpmStatusOk);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+    TEST_ASSERT(next > 0u && next <= 50u);
+    g_mock_time_ms = g_mock_psu_at_ms + 49u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    g_mock_time_ms++;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_src_ps_rdy_waits_the_settle_time(void) {
+    return pe_src_ps_rdy_waits_the_settle_time(1000u);
+}
+
+static bool test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap(void) {
+    return pe_src_ps_rdy_waits_the_settle_time(0xFFFFFFE0u);
+}
+
+// A transition cut short by Soft_Reset, then a new one: a ready report that
+// lands right after the new power_supply_set, as one meant for the old
+// transition would, does not shorten the new settle time.
+static bool test_pe_src_settle_counts_from_this_transitions_supply_set(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->config.source_supply_settle_ms = 50u;
+    g_mock_psu_rail_lags = true;
+    uint32_t rdo = make_request_rdo(2u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    const uint32_t first_set_ms = g_mock_psu_at_ms;
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+    simulate_tx_success(ppm);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 18u;
+    ucsi_ppm_tick(ppm);
+    rdo = make_request_rdo(1u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    let_supply_move(ppm);
+    TEST_ASSERT(g_mock_psu_at_ms != first_set_ms);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 5000u);
+    g_mock_vbus_mv = 5000u;
+    mock_txns_reset();
+    TEST_ASSERT(ucsi_ppm_notify_power_supply_ready(ppm) == UcsiPpmStatusOk);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    g_mock_time_ms = g_mock_psu_at_ms + 49u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    g_mock_time_ms++;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // The product's "ready" is a promise about the regulator, PS_RDY a statement
 // about the wire: VBUS is polled through the chip's comparator, which goes
 // back to the CC detach threshold after every look.
@@ -15452,6 +15525,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_psu_ready_sends_ps_rdy),
     TEST_ENTRY(test_pe_src_supply_refused_is_a_hard_reset),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_for_vbus_at_the_new_voltage),
+    TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
+    TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
+    TEST_ENTRY(test_pe_src_settle_counts_from_this_transitions_supply_set),
     TEST_ENTRY(test_pe_src_request_over_the_pdo_current_is_rejected),
     TEST_ENTRY(test_pe_src_invalid_pdo_rejects),
     TEST_ENTRY(test_pe_src_request_fields_are_checked_whole),
