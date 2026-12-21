@@ -444,6 +444,7 @@ static void prl_deliver_give_up(UcsiPpm* ppm) {
 // it is parked for a retry after the partner's AMS (docs/protocol.md §6).
 static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
     ppm->prl_tx_inflight_valid = false;
+    ucsi_ppm_pe_on_tx_unsent(ppm, &ppm->prl_tx_inflight_msg);
 
     if(ppm->prl_tx_retry_pending) {
         // One slot: the newer frame, an answer, goes, and the partner's

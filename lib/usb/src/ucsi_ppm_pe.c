@@ -2979,11 +2979,23 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     }
 }
 
-void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
-    // Nothing else queues an Accept while ours waits: a new message drops
-    // ours first.
+// Nothing else queues an Accept while ours to a DR_Swap waits: a new message
+// drops ours first.
+static bool pe_is_dr_swap_accept(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     const bool accept = (msg->header & PD_HDR_MSG_TYPE_MASK) == PD_MSG_TYPE_ACCEPT && (msg->header & (PD_HDR_NUM_OBJ_MASK | PD_HDR_EXTENDED_BIT)) == 0u;
-    if(ppm->pe_dr_swap_accept_pending && accept) {
+    return ppm->pe_dr_swap_accept_pending && accept;
+}
+
+void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    // Unwritten again: the partner's message that collided with it drops it,
+    // and a retry starts its own verdict window.
+    if(pe_is_dr_swap_accept(ppm, msg)) {
+        ppm->pe_dr_swap_accept_written = false;
+    }
+}
+
+void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    if(pe_is_dr_swap_accept(ppm, msg)) {
         ppm->pe_dr_swap_accept_written = true;
         ppm->pe_dr_swap_accept_written_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     }

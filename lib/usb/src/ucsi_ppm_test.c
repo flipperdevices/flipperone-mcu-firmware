@@ -12282,6 +12282,91 @@ static void simulate_collision_with_message(
     ucsi_ppm_tick(ppm);
 }
 
+// I_COLLISION alone: the chip found the bus busy, and no frame of the
+// partner's is in the FIFO yet.
+static void simulate_collision_alone(UcsiPpm* ppm) {
+    const Fusb302InterruptRegBits intr = {.i_collision = 1};
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+}
+
+// Our DR_Swap Accept collides with the partner's next message: it never went
+// out, so that message drops it with its retry, and the roles stay.
+static bool test_pe_dr_swap_accept_collided_with_a_message_is_dropped(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->accept_dr_swap = true;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending && ppm->pe_dr_swap_accept_written);
+    simulate_collision_with_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    TEST_ASSERT(!(ppm->prl_tx_retry_pending && (ppm->prl_tx_retry_msg.header & 0x1Fu) == PD_MSG_TYPE_ACCEPT));
+    mock_txns_reset();
+    for(int i = 0; i < 4; i++) {
+        g_mock_time_ms += 8;
+        simulate_tx_success(ppm);
+    }
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Collided alone, the Accept is retried, and its verdict window runs from the
+// retry's write, not the first try's: a retry the chip refuses past the
+// window has not gone out.
+static bool test_pe_dr_swap_accept_retried_after_a_collision_ends_from_the_retry(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->accept_dr_swap = true;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    g_mock_fifos_nack_count = 100;
+    simulate_collision_alone(ppm);
+    TEST_ASSERT(ppm->prl_tx_retry_pending);
+    for(int i = 0; i < 4; i++) {
+        g_mock_time_ms += 5;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(ppm->pe_dr_swap_accept_pending);
+    g_mock_fifos_nack_count = 0;
+    mock_txns_reset();
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) >= 0);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+    g_mock_time_ms += 6;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_data_role_is_dfp);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Every retry collides: the chip gives up, and the roles stay.
+static bool test_pe_dr_swap_accept_out_of_collision_retries_keeps_the_roles(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->accept_dr_swap = true;
+    simulate_pd_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    for(int i = 0; i < 5 && ppm->pe_dr_swap_accept_pending; i++) {
+        simulate_collision_alone(ppm);
+        g_mock_time_ms += 1;
+        ucsi_ppm_tick(ppm);
+    }
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    g_mock_time_ms += 20;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // I_CRC_CHK is open and announces a frame on its own: the chip raises no
 // I_GCRCSENT for the frame it does not acknowledge, and the software GoodCRC
 // for it has 1.1 ms.
@@ -15463,6 +15548,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_written_dr_swap_accept_ends_at_15_ms),
     TEST_ENTRY(test_pe_written_dr_swap_accept_ends_at_18_ms),
     TEST_ENTRY(test_pe_two_dr_swaps_after_a_lost_goodcrc_end_where_they_began),
+    TEST_ENTRY(test_pe_dr_swap_accept_collided_with_a_message_is_dropped),
+    TEST_ENTRY(test_pe_dr_swap_accept_retried_after_a_collision_ends_from_the_retry),
+    TEST_ENTRY(test_pe_dr_swap_accept_out_of_collision_retries_keeps_the_roles),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),
