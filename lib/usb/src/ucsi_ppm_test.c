@@ -9790,6 +9790,44 @@ static bool test_ppm_reset_drops_the_opm_request_parked_after_a_wait(void) {
     return true;
 }
 
+// The OPM is reset while its Request is still unanswered, and the Wait comes
+// after: the Request is not sent again.
+static bool test_ppm_reset_before_the_wait_drops_the_opm_request(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(send_set_power_level(ppm, false, 1000u) == UcsiPpmStatusOk);
+    ack_command_completed(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    mock_ppm_reset(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    TEST_ASSERT(!ppm->pe_snk_request_retry_pending);
+    mock_txns_reset();
+    g_mock_time_ms += 120;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
+    TEST_ASSERT(!cci_connector_change(ppm));
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same Request accepted after the reset: the contract it asked for
+// stands, and the new OPM hears of the change as of any other.
+static bool test_ppm_reset_before_the_accept_keeps_the_opm_request(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(send_set_power_level(ppm, false, 1000u) == UcsiPpmStatusOk);
+    ack_command_completed(ppm);
+    mock_ppm_reset(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+    TEST_ASSERT(ppm->pe_contract.current_ma == 1000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A Request the engine made on its own, after new Source_Capabilities, goes
 // again after its Wait whatever the OPM does.
 static bool test_ppm_reset_keeps_the_engine_request_waiting_out_a_wait(void) {
@@ -15228,6 +15266,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_ppm_reset_drops_the_opm_request_waiting_out_a_wait),
     TEST_ENTRY(test_ppm_reset_drops_the_opm_request_parked_after_a_wait),
     TEST_ENTRY(test_ppm_reset_keeps_the_engine_request_waiting_out_a_wait),
+    TEST_ENTRY(test_ppm_reset_before_the_wait_drops_the_opm_request),
+    TEST_ENTRY(test_ppm_reset_before_the_accept_keeps_the_opm_request),
     TEST_ENTRY(test_pe_snk_new_capabilities_cancel_wait_retry),
     TEST_ENTRY(test_pe_snk_one_request_is_out_at_a_time),
     TEST_ENTRY(test_pe_pr_swap_snk_waits_for_vbus_off_before_sourcing),

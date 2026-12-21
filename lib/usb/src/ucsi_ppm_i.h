@@ -432,6 +432,9 @@ struct UcsiPpm {
     // pe_timer_start_ms while the PE sits in SnkReady.
     bool pe_snk_request_retry_pending;
     uint32_t pe_snk_request_retry_rdo;
+    // The Request out now was the OPM's, and the OPM was reset since: it
+    // runs to its end, but a Wait does not send it again.
+    bool pe_snk_request_orphaned;
     // Sink bounds that outlive the policy engine's states (docs/type-c.md
     // §3). _moving: from our Request until the partner refuses it, its PS_RDY
     // or VBUS going away; the source may move from the moment the Request is

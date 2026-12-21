@@ -777,6 +777,7 @@ static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo) {
         .ams_first = ppm->pe_state == (int)UcsiPpmPeSnkReady,
     };
     msg.objects[0] = rdo;
+    ppm->pe_snk_request_orphaned = false;
     // One Request is out at a time, and the contract is made on its RDO: an
     // earlier one the chip has not taken would be answered in its place.
     (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_REQUEST_DATA, true);
@@ -1690,7 +1691,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             ppm->pe_requested_pdo_index = ppm->pe_contract.pdo_index;
             ppm->pe_current_rdo = ppm->pe_contract.rdo;
             pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
-            if(type == PD_MSG_TYPE_WAIT) {
+            if(type == PD_MSG_TYPE_WAIT && ppm->pe_snk_request_orphaned) {
+                UCSI_LOG_I(ppm, "wait: the opm that asked was reset, not asked again");
+            } else if(type == PD_MSG_TYPE_WAIT) {
                 UCSI_LOG_I(ppm, "wait: request again in %u ms", (unsigned)UCSI_PPM_PE_SINK_REQUEST_MS);
                 ppm->pe_snk_request_retry_pending = true;
                 ppm->pe_snk_request_retry_rdo = asked_rdo;
@@ -1817,6 +1820,7 @@ UcsiPpmStatus ucsi_ppm_pe_init(UcsiPpm* ppm) {
     ppm->pe_current_rdo = 0u;
     ppm->pe_snk_request_retry_pending = false;
     ppm->pe_snk_request_retry_rdo = 0u;
+    ppm->pe_snk_request_orphaned = false;
     ppm->pe_hard_reset_counter = 0u;
     ppm->pe_typec_only = false;
     ppm->pe_pr_swap_notify_pending = false;
@@ -2691,6 +2695,13 @@ void ucsi_ppm_pe_opm_reset(UcsiPpm* ppm) {
     ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestPowerRole);
     ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestSinkCurrent);
     const bool retry_parked = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
+    // A Request of the OPM's already out finishes, its outcome unreported,
+    // and is not sent again after a Wait. Left to the engine, it would be.
+    if(ppm->pe_ams_opm && ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept) {
+        ppm->pe_snk_request_orphaned = true;
+        ppm->pe_ams_opm = false;
+        return;
+    }
     if(!ppm->pe_ams_opm || !(ppm->pe_snk_request_retry_pending || retry_parked)) {
         return;
     }
