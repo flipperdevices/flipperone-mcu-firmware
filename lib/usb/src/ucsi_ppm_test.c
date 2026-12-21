@@ -12509,6 +12509,38 @@ static bool test_pe_dr_swap_accept_collision_alone_served_late_is_retried(void) 
     return true;
 }
 
+// Our Sink_Capabilities collides with the partner's DR_Swap and holds the one
+// retry slot; our Accept to it collides too and is dropped for good. The swap
+// is over with the roles as they were, and the host's SET_UOR goes at once
+// instead of waiting for an Accept nobody will send.
+static bool test_pe_dr_swap_accept_dropped_on_a_full_retry_slot_frees_the_ams(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->accept_dr_swap = true;
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    simulate_collision_with_message(ppm, PD_MSG_TYPE_DR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->prl_tx_retry_pending);
+    TEST_ASSERT((ppm->prl_tx_retry_msg.header & 0x1Fu) == PD_MSG_TYPE_SINK_CAPS_DATA);
+    simulate_collision_alone(ppm);
+    TEST_ASSERT(!ppm->pe_dr_swap_accept_pending);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 1000u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pe_data_role_is_dfp);
+
+    uint8_t payload[7] = {0};
+    pack_role3(&payload[1], &payload[2], 0x01u);
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 1, 7, payload);
+    mock_txns_reset();
+    const uint8_t op = UCSI_PPM_OPCODE_SET_UOR;
+    ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &op);
+    g_mock_time_ms += 20u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // Every retry collides: the chip gives up, and the roles stay.
 static bool test_pe_dr_swap_accept_out_of_collision_retries_keeps_the_roles(void) {
     UcsiPpm* ppm = mock_snk_ready();
@@ -15719,6 +15751,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_accept_collision_served_late_and_retry_refused),
     TEST_ENTRY(test_pe_dr_swap_accept_collision_served_late_keeps_the_roles),
     TEST_ENTRY(test_pe_dr_swap_accept_collision_alone_served_late_is_retried),
+    TEST_ENTRY(test_pe_dr_swap_accept_dropped_on_a_full_retry_slot_frees_the_ams),
     TEST_ENTRY(test_prl_spec_rev_defaults_to_pd3),
     TEST_ENTRY(test_phy_goodcrc_header_matches_our_roles),
     TEST_ENTRY(test_prl_spec_rev_drops_to_match_pd2_partner),
