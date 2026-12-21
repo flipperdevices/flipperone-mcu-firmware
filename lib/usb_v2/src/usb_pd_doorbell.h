@@ -21,9 +21,12 @@ static inline void usb_pd_doorbell_reset(UsbPdDoorbell* bell) {
     bell->reset_pending = true;
 }
 
-// The worker is about to reset the core.
-static inline void usb_pd_doorbell_reset_taken(UsbPdDoorbell* bell) {
+// Whether the worker resets the core now. Resets made before it looks are
+// served by one; the events of the others find none pending.
+static inline bool usb_pd_doorbell_take_reset(UsbPdDoorbell* bell) {
+    const bool pending = bell->reset_pending;
     bell->reset_pending = false;
+    return pending;
 }
 
 // Whether the worker runs a command now. One written after a reset the

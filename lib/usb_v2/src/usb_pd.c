@@ -525,11 +525,13 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     }
     if(events & UsbPdLoopEventReset) {
         const UsbPdUcsiLockState lock = usb_pd_ucsi_lock(instance);
-        usb_pd_doorbell_reset_taken(&instance->doorbell);
+        const bool reset = usb_pd_doorbell_take_reset(&instance->doorbell);
         usb_pd_ucsi_unlock(instance, lock);
-        const UcsiPpmStatus status = ucsi_ppm_reset(instance->ppm);
-        if(status != UcsiPpmStatusOk) {
-            usb_pd_log_pushf(instance, FuriLogLevelError, "reset failed: %d", (int)status);
+        if(reset) {
+            const UcsiPpmStatus status = ucsi_ppm_reset(instance->ppm);
+            if(status != UcsiPpmStatusOk) {
+                usb_pd_log_pushf(instance, FuriLogLevelError, "reset failed: %d", (int)status);
+            }
         }
     }
     // After a reset also: a command that waited for it runs now.
