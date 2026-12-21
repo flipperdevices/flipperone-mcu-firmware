@@ -15418,6 +15418,152 @@ static bool test_fault_sweep(void) {
     return true;
 }
 
+static void mock_step(UcsiPpm* ppm, uint32_t ms) {
+    g_mock_time_ms += ms;
+    (ucsi_ppm_tick)(ppm);
+}
+
+// A frame from the partner, served by one bare tick.
+static void mock_bare_rx(UcsiPpm* ppm, uint8_t type, const uint32_t* objs, uint8_t count) {
+    uint8_t stream[64];
+    const uint16_t hdr = make_partner_header_rev(type, count, g_test_partner_msg_id++, UCSI_PPM_SPEC_REV_3_0);
+    const size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, hdr, objs, count);
+    mock_fifo_load(stream, n);
+    g_mock_regs[Fusb302RegInterrupt] = 0;
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 1;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    mock_step(ppm, 0u);
+}
+
+// The chip's GoodCRC for our last frame, served by one bare tick.
+static void mock_bare_tx_ok(UcsiPpm* ppm) {
+    g_mock_regs[Fusb302RegInterrupt] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    g_mock_regs[Fusb302RegInterruptA] = 4;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    mock_step(ppm, 0u);
+}
+
+// VBUS left over from elsewhere, and COMP raising an edge each time the
+// comparator moves between CC (Rd: low) and VBUS (1.5 V: high). The
+// switch-on's own edges are no CC event: the discharge path goes on and the
+// port attaches once VBUS is gone.
+static bool test_tc_src_attach_over_its_own_comp_edges_discharges(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 1500u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    mock_step(ppm, 150u);
+    bool prev = false, discharged = false;
+    for(unsigned i = 0u; i < 550u && ppm->tc_state == (int)UcsiPpmTcStateAttachWait; i++) {
+        mock_txns_reset();
+        const bool high = (g_mock_regs[Fusb302RegMeasure] & 0x40u) && g_mock_vbus_mv > 420u;
+        if(high != prev) {
+            g_mock_time_ms++;
+            mock_comp_edge(ppm);
+            prev = high;
+        } else {
+            mock_step(ppm, 1u);
+        }
+        if(g_mock_vbus_discharge_last) {
+            discharged = true;
+            g_mock_vbus_mv = 0u;
+        }
+    }
+    TEST_ASSERT(discharged);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_last);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The partner leaves while the window is measured, on a worker that comes
+// back every 8 ms, so the window's two reads are always too far apart: the
+// comparator still goes back to CC, and the port finds the partner gone.
+static bool test_cmp_window_on_a_slow_worker_gives_cc_back(void) {
+    UcsiPpm* ppm = mock_src_mid_look();
+    g_mock_regs[Fusb302RegStatus0] |= 0x20u;
+    mock_comp_edge(ppm);
+    for(unsigned i = 0u; i < 20u; i++) {
+        mock_txns_reset();
+        mock_step(ppm, 8u);
+    }
+    TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A window measured for 9 V, then a Soft_Reset and a Request for 5 V with
+// the rail left at 9 V: the 9 V measurement does not answer for 5 V.
+static bool test_pwr_window_of_an_earlier_supply_is_no_ps_rdy(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    ppm->config.source_supply_settle_ms = 50u;
+    const uint32_t first = make_request_rdo(2u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &first, 1);
+    let_supply_move(ppm);
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    mock_step(ppm, 0u);
+    mock_step(ppm, 50u);
+    TEST_ASSERT(ppm->cmp_running);
+    g_mock_psu_rail_lags = true;
+    mock_bare_rx(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0u);
+    g_mock_time_ms++;
+    mock_bare_tx_ok(ppm);
+    g_mock_time_ms++;
+    mock_bare_tx_ok(ppm);
+    mock_step(ppm, 9u);
+    mock_step(ppm, 9u);
+    const uint32_t newer = make_request_rdo(1u, 1000u);
+    mock_bare_rx(ppm, PD_MSG_TYPE_REQUEST_DATA, &newer, 1u);
+    g_mock_time_ms++;
+    mock_bare_tx_ok(ppm);
+    for(unsigned i = 0u; i < 3u; i++) {
+        mock_step(ppm, 10u);
+    }
+    mock_txns_reset();
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    mock_step(ppm, 0u);
+    // The old pair's reads 10 ms apart, then two a settle apart.
+    for(unsigned i = 0u; i < 5u; i++) {
+        mock_step(ppm, 10u);
+    }
+    mock_step(ppm, 2u);
+    TEST_ASSERT(g_mock_psu_last_voltage_mv == 5000u);
+    TEST_ASSERT(g_mock_vbus_mv == 9000u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Every write refused while the partner leaves, the worker coming back
+// every millisecond: the Rp and threshold retries share one budget a settle
+// apart, and the port gives up on the partner with our supply off.
+static bool test_tc_src_rp_writes_refused_spend_one_budget(void) {
+    for(uint32_t period = 1u; period <= 2u; period++) {
+        UcsiPpm* ppm = mock_src_ready_rp_1a5();
+        simulate_vbus_changed(ppm, true);
+        mock_step(ppm, 5u);
+        g_mock_write_fail_count = 10000u;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_sink(ppm) == UcsiPpmStatusOk);
+        mock_step(ppm, 0u);
+        g_mock_regs[Fusb302RegStatus0] |= 0x20u;
+        mock_comp_edge(ppm);
+        for(uint32_t i = 0u; i < 2000u / period; i++) {
+            mock_txns_reset();
+            mock_step(ppm, period);
+        }
+        TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc);
+        TEST_ASSERT(!g_mock_vbus_source_last);
+        TEST_ASSERT(10000u - g_mock_write_fail_count < 100u);
+        g_mock_write_fail_count = 0u;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16173,6 +16319,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_vbus_window_upper_edge_is_read_last),
     TEST_ENTRY(test_tc_src_attach_cc_open_before_the_supply_gets_none),
     TEST_ENTRY(test_tc_src_attach_with_the_cc_restore_refused_stays),
+    TEST_ENTRY(test_tc_src_attach_over_its_own_comp_edges_discharges),
+    TEST_ENTRY(test_cmp_window_on_a_slow_worker_gives_cc_back),
+    TEST_ENTRY(test_pwr_window_of_an_earlier_supply_is_no_ps_rdy),
+    TEST_ENTRY(test_tc_src_rp_writes_refused_spend_one_budget),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
