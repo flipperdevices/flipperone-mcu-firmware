@@ -288,6 +288,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     // What the tick itself queued; the loop above only sent what PE answered
     // while reading.
     ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_pe_pass_end(ppm);
 
     return UcsiPpmStatusOk;
 }

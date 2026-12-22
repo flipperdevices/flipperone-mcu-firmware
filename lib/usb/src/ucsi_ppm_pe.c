@@ -50,6 +50,11 @@
 // The partner answers within tReceiverResponse (15 ms), so no slack on top.
 #define UCSI_PPM_PE_SENDER_RESPONSE_MS 30u
 #define UCSI_PPM_PE_PS_TRANSITION_MS   500u // tPSTransition SPR nominal
+// tSrcTransReq (PD R3.2 §7.3, Table 7.23), a maximum: a source's PS_RDY starts
+// within it of the Accept's GoodCRC. Ours is written no later than a write's
+// way to the wire before it.
+#define UCSI_PPM_PE_SRC_TRANS_REQ_MS   325u
+#define UCSI_PPM_PE_TX_WIRE_MS         2u
 #define UCSI_PPM_PE_SOURCE_CAP_MS      150u // tTypeCSendSourceCap nominal
 // tSinkRequest (PD R3.2 §7.31.4.1), a minimum.
 #define UCSI_PPM_PE_SINK_REQUEST_MS    100u
@@ -1056,6 +1061,8 @@ static void pe_src_handle_request(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     ppm->pe_src_supply_commanded = false;
     ppm->pe_src_accept_acked = false;
     ppm->pe_src_ps_rdy_sent = false;
+    ppm->pe_src_ps_rdy_written = false;
+    ppm->pe_src_ps_rdy_go = false;
     pe_set_state(ppm, (int)UcsiPpmPeSrcTransitionSupply);
     pe_arm_timer(ppm); // PSTransitionTimer
 }
@@ -1087,6 +1094,12 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
         return;
     }
     ppm->pe_src_supply_commanded = true;
+    // tSrcTransition is over, so the Accept is written: without a GoodCRC
+    // seen, the write is where the count starts, the earlier of the two.
+    ppm->pe_src_accept_at_ms = ppm->pe_src_accept_acked_at_ms;
+    if(!ppm->pe_src_accept_acked) {
+        (void)ucsi_ppm_prl_tx_written(ppm, &ppm->pe_src_accept_at_ms);
+    }
     const uint16_t voltage_mv = ppm->pe_src_pending_voltage_mv;
     const uint16_t current_ma = ppm->pe_src_pending_current_ma;
     if(ucsi_ppm_pwr_source_set(ppm, voltage_mv, current_ma) != UcsiPpmStatusOk) {
@@ -1095,21 +1108,58 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
     }
 }
 
+// Milliseconds a write of our PS_RDY may still begin in: tSrcTransReq from
+// the Accept, less the write's way to the wire.
+static uint32_t pe_src_ps_rdy_write_remaining_ms(const UcsiPpm* ppm) {
+    const uint32_t limit = UCSI_PPM_PE_SRC_TRANS_REQ_MS - UCSI_PPM_PE_TX_WIRE_MS;
+    const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_src_accept_at_ms);
+    return since >= limit ? 0u : limit - since;
+}
+
 // PS_RDY needs our supply confirmed at the new voltage by the Power Path:
-// it is a statement about the wire.
+// it is a statement about the wire, made when the chip takes the write. So
+// the confirmation is for one worker pass: a write the chip refuses, or
+// that waits for the wire, is let through again only on VBUS read in the
+// window anew (ucsi_ppm_pe_tx_may_write). No write by tSrcTransReq is a Hard
+// Reset, which takes the queued PS_RDY with it.
 static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
-    if(!ppm->pe_src_supply_commanded || ppm->pe_src_ps_rdy_sent) {
+    if(!ppm->pe_src_supply_commanded || ppm->pe_src_ps_rdy_written || ppm->pe_src_ps_rdy_go) {
+        return;
+    }
+    if(pe_src_ps_rdy_write_remaining_ms(ppm) == 0u) {
+        UCSI_LOG_W(ppm, "no PS_RDY within tSrcTransReq of the accept");
+        pe_request_hard_reset(ppm);
         return;
     }
     if(!ucsi_ppm_pwr_supply_confirmed(ppm, ppm->pe_src_pending_voltage_mv)) {
         return;
     }
-    if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
-        pe_to_error(ppm);
-        return;
+    if(!ppm->pe_src_ps_rdy_sent) {
+        if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
+            pe_to_error(ppm);
+            return;
+        }
+        ppm->pe_src_ps_rdy_sent = true;
     }
-    ppm->pe_src_ps_rdy_sent = true;
+    ppm->pe_src_ps_rdy_go = true;
+}
+
+// Our PS_RDY of a supply transition, queued and not taken by the chip yet.
+static bool pe_is_src_ps_rdy(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    const bool ps_rdy = (msg->header & PD_HDR_MSG_TYPE_MASK) == PD_MSG_TYPE_PS_RDY && (msg->header & (PD_HDR_NUM_OBJ_MASK | PD_HDR_EXTENDED_BIT)) == 0u;
+    return ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply && ppm->pe_src_ps_rdy_sent && ps_rdy;
+}
+
+bool ucsi_ppm_pe_tx_may_write(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    if(!pe_is_src_ps_rdy(ppm, msg)) {
+        return true;
+    }
+    return ppm->pe_src_ps_rdy_go && pe_src_ps_rdy_write_remaining_ms(ppm) != 0u;
+}
+
+void ucsi_ppm_pe_pass_end(UcsiPpm* ppm) {
+    ppm->pe_src_ps_rdy_go = false;
 }
 
 // Milliseconds until a PS_RDY with no verdict from the chip counts as
@@ -1118,7 +1168,7 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
 static uint32_t pe_src_ps_rdy_remaining_ms(const UcsiPpm* ppm) {
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
     uint32_t written_at;
-    if(!ppm->pe_src_ps_rdy_sent || !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
+    if(!ppm->pe_src_ps_rdy_written || !ucsi_ppm_prl_tx_written(ppm, &written_at)) {
         return UCSI_PPM_NO_TIMEOUT;
     }
     const uint32_t since = (uint32_t)(now - written_at);
@@ -1129,6 +1179,7 @@ static uint32_t pe_src_ps_rdy_remaining_ms(const UcsiPpm* ppm) {
 // queued: until then the OPM and the product are shown the old terms.
 static void pe_src_contract_in_place(UcsiPpm* ppm) {
     ppm->pe_src_ps_rdy_sent = false;
+    ppm->pe_src_ps_rdy_written = false;
     ppm->pe_contract.voltage_mv = ppm->pe_src_pending_voltage_mv;
     ppm->pe_contract.current_ma = ppm->pe_src_pending_current_ma;
     ppm->pe_contract.pdo_index = ppm->pe_requested_pdo_index;
@@ -2966,7 +3017,7 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
             }
             break;
         case(int)UcsiPpmPeSrcTransitionSupply:
-            if(ppm->pe_src_ps_rdy_sent && pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_PS_RDY, false)) {
+            if(ppm->pe_src_ps_rdy_written && pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_PS_RDY, false)) {
                 pe_src_contract_in_place(ppm);
                 break;
             }
@@ -3070,9 +3121,15 @@ void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if(pe_is_dr_swap_accept(ppm, msg)) {
         ppm->pe_dr_swap_accept_written = false;
     }
+    if(pe_is_src_ps_rdy(ppm, msg)) {
+        ppm->pe_src_ps_rdy_written = false;
+    }
 }
 
 void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    if(pe_is_src_ps_rdy(ppm, msg)) {
+        ppm->pe_src_ps_rdy_written = true;
+    }
     if(pe_is_dr_swap_accept(ppm, msg)) {
         ppm->pe_dr_swap_accept_written = true;
         ppm->pe_dr_swap_accept_written_ms = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -3464,12 +3521,14 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
             const uint32_t wait = pe_src_transition_remaining_ms(ppm);
             return wait < give_up ? wait : give_up;
         }
-        if(ppm->pe_src_ps_rdy_sent) {
+        if(ppm->pe_src_ps_rdy_written) {
             const uint32_t wait = pe_src_ps_rdy_remaining_ms(ppm);
             return wait < give_up ? wait : give_up;
         }
         const uint32_t confirm = ucsi_ppm_pwr_supply_confirm_timeout_ms(ppm);
-        return confirm < give_up ? confirm : give_up;
+        const uint32_t write_by = pe_src_ps_rdy_write_remaining_ms(ppm);
+        const uint32_t next = confirm < write_by ? confirm : write_by;
+        return next < give_up ? next : give_up;
     }
     case(int)UcsiPpmPeSnkWaitForPsRdy: {
         const uint32_t ps = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);

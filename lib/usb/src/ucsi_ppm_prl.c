@@ -349,6 +349,11 @@ uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
         const uint32_t age = (uint32_t)(now - ppm->prl_tx_inflight_at_ms);
         wait = age < PRL_TX_VERDICT_MAX_MS ? PRL_TX_VERDICT_MAX_MS - age : 0u;
     }
+    // A frame PE holds back is written in a pass PE's own timers bring.
+    const UcsiPpmPhyPdMsg* next = ppm->prl_tx_queue_count > 0u ? &ppm->prl_tx_queue[ppm->prl_tx_queue_head] : &ppm->prl_tx_retry_msg;
+    if(!ucsi_ppm_pe_tx_may_write(ppm, next)) {
+        return wait;
+    }
     if(ppm->prl_tx_goodcrc_recent) {
         const uint32_t age = (uint32_t)(now - ppm->prl_tx_goodcrc_at_ms);
         const uint32_t w = age < PRL_GOODCRC_WIRE_MS ? PRL_GOODCRC_WIRE_MS - age : 0u;
@@ -406,6 +411,11 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     // Queued frames before the parked retry: an answer inside the partner's
     // AMS lets that AMS finish before our collided first message follows
     // (PD R3.2 §7.2). A frame leaves the queue only with a write that succeeds.
+    // A frame that speaks of the wire as it is now is PE's to let go, at
+    // every write of it.
+    if(!ucsi_ppm_pe_tx_may_write(ppm, prl_next_to_send(ppm))) {
+        return;
+    }
     UcsiPpmStatus s;
     if(ppm->prl_tx_queue_count > 0u) {
         s = prl_transmit(ppm, prl_queue_head(ppm));

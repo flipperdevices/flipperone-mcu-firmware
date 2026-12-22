@@ -589,9 +589,16 @@ struct UcsiPpm {
     bool pe_src_accept_acked;
     uint32_t pe_src_accept_acked_at_ms;
     bool pe_src_supply_commanded;
+    // From where tSrcTransReq counts: the Accept's GoodCRC, or its write.
+    uint32_t pe_src_accept_at_ms;
     // SrcTransitionSupply: PS_RDY is queued; the contract waits for it to
     // reach the partner.
     bool pe_src_ps_rdy_sent;
+    // The chip took it. Until then every write of it needs VBUS read in the
+    // window in the same worker pass: pe_src_ps_rdy_go, which the pass's end
+    // takes back.
+    bool pe_src_ps_rdy_written;
+    bool pe_src_ps_rdy_go;
     // Our Accept to the partner's DR_Swap is queued: the role flips at its
     // GoodCRC, or once its verdict window is over (docs/policy-engine.md §4).
     bool pe_dr_swap_accept_pending;

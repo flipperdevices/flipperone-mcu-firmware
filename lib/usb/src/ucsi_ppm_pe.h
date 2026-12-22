@@ -166,6 +166,14 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 // measures the partner's answer to it restarts (docs/policy-engine.md §1).
 void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 
+// PRL is about to write a frame of ours, first try or retry: false holds it
+// in the queue, to be asked again at the next send point. A source's PS_RDY
+// is held until VBUS has been read in the window in this worker pass.
+bool ucsi_ppm_pe_tx_may_write(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
+
+// The end of a worker pass, after its last send point.
+void ucsi_ppm_pe_pass_end(UcsiPpm* ppm);
+
 // PRL had the chip take a frame of ours, first try or retry.
 void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
