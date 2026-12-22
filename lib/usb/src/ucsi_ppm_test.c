@@ -16239,6 +16239,107 @@ static UcsiPpmStatus mock_rise_on_rp_write(void* ctx, uint8_t addr, const uint8_
     return mock_i2c_write_fn(ctx, addr, data, len);
 }
 
+// PR_Swap to source, Rp 3 A: the partner's PS_RDY in, VBUS read at vSafe0V,
+// our Rp on, CC awaited on the watch.
+static UcsiPpm* mock_pr_swap_at_confirmation(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    (void)ucsi_ppm_pe_request_pr_swap_to_source(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u;
+    g_mock_regs[Fusb302RegStatus0] = 3u;
+    g_mock_vbus_source_ons = 0u;
+    mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0u);
+    mock_step(ppm, 2u);
+    return ppm;
+}
+
+// A line busy for good after our Rp went on: the checks share one limit
+// from the PS_RDY, then Error Recovery, no supply.
+static bool test_pe_pr_swap_busy_confirmation_has_one_limit(void) {
+    UcsiPpm* ppm = mock_pr_swap_at_confirmation();
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
+    g_mock_regs[Fusb302RegStatus0] = 0x43u;
+    for(unsigned i = 3u; i <= 170u; i++) {
+        mock_txns_reset();
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A line busy until near the limit, then quiet: past the poll period the
+// wakeup is the CC read's, not an immediate one, and the supply goes on.
+static bool test_pe_pr_swap_late_confirmation_waits_for_cc(void) {
+    UcsiPpm* ppm = mock_pr_swap_at_confirmation();
+    g_mock_regs[Fusb302RegStatus0] = 0x43u;
+    for(unsigned i = 3u; i <= 145u; i++) {
+        mock_txns_reset();
+        mock_step(ppm, 1u);
+    }
+    g_mock_regs[Fusb302RegStatus0] = 3u;
+    mock_step(ppm, 5u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 2u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A second PS_RDY while CC is checked is unexpected (Error Recovery, no
+// supply); a retransmission of the first is the protocol layer's.
+static bool test_pe_pr_swap_second_ps_rdy_is_error_recovery(void) {
+    for(unsigned duplicate = 0u; duplicate <= 1u; duplicate++) {
+        UcsiPpm* ppm = mock_pr_swap_at_confirmation();
+        if(duplicate) {
+            g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 7u) & 7u);
+        }
+        mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0u);
+        mock_step(ppm, 2u);
+        TEST_ASSERT(g_mock_vbus_source_ons == duplicate);
+        TEST_ASSERT((ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) == !duplicate);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// PR_Swap to source: VBUS up at the last CC read, no interrupt, then down
+// again. Our Rp stays on from the first pass, not put on again, and the
+// next pass checks Rd at its first read.
+static bool test_pe_pr_swap_vbus_present_keeps_rp(void) {
+    for(unsigned missing = 0u; missing < 2u; missing++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        g_mock_vbus_mv = 0u;
+        g_mock_regs[Fusb302RegStatus0] = 3u;
+        g_rp_writes = 0u;
+        g_rise_on_rp = false;
+        g_mock_vbus_source_ons = 0u;
+        ppm->config.i2c_write = mock_rise_on_rp_write;
+        mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0u);
+        mock_step(ppm, 2u);
+        g_mock_vbus_mv = 5000u;
+        mock_step(ppm, 2u);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        g_mock_vbus_mv = 0u;
+        g_mock_regs[Fusb302RegStatus0] = missing ? 0u : 3u;
+        mock_step(ppm, 8u);
+        g_mock_regs[Fusb302RegStatus0] = 3u;
+        mock_step(ppm, 2u);
+        mock_step(ppm, 2u);
+        TEST_ASSERT(g_rp_writes == 1u);
+        TEST_ASSERT(g_mock_vbus_source_ons == (missing ? 0u : 1u));
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source: the bus is checked again once our Rp is on, and VBUS
 // up by then keeps our supply off; with the bus quiet it goes on. A busy
 // read on the way, or VBUS that comes and goes, costs a start-over, due at
@@ -17111,6 +17212,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_src_attach_busy_first_read_waits),
     TEST_ENTRY(test_pe_src_recover_late_wake_past_the_max_gets_none),
     TEST_ENTRY(test_pe_src_recover_requires_rd_at_first_sample),
+    TEST_ENTRY(test_pe_pr_swap_busy_confirmation_has_one_limit),
+    TEST_ENTRY(test_pe_pr_swap_late_confirmation_waits_for_cc),
+    TEST_ENTRY(test_pe_pr_swap_second_ps_rdy_is_error_recovery),
+    TEST_ENTRY(test_pe_pr_swap_vbus_present_keeps_rp),
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_at_rp_gets_no_supply),
     TEST_ENTRY(test_tc_src_attach_again_is_due_at_once),
     TEST_ENTRY(test_pwr_vsafe0v_reading_at_its_last_millisecond_is_no_zero_timeout),
