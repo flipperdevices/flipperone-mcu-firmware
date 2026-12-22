@@ -393,7 +393,7 @@ void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
     (void)ucsi_ppm_pwr_discharge(ppm, false);
 }
 
-bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
+bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv, uint32_t* read_at_ms) {
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc) {
         return false;
     }
@@ -401,15 +401,19 @@ bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv) {
     UcsiPpmCmpRequest req = {.count = 2u};
     pwr_window(voltage_mv, &req.mv[0], &req.mv[1]);
     UcsiPpmCmpOutcome out = {0};
-    return ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &req, &out) == UcsiPpmCmpDone && out.above[0] && !out.above[1];
+    if(ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerWindow, &req, &out) != UcsiPpmCmpDone) {
+        return false;
+    }
+    *read_at_ms = out.read_at_ms;
+    return out.above[0] && !out.above[1];
 }
 
 void ucsi_ppm_pwr_on_supply_ready(UcsiPpm* ppm) {
     ppm->pwr_supply_ready = true;
 }
 
-bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv) {
-    return ppm->pwr_supply_ready && ucsi_ppm_pwr_settle_remaining_ms(ppm) == 0u && ucsi_ppm_pwr_vbus_at(ppm, voltage_mv);
+bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv, uint32_t* read_at_ms) {
+    return ppm->pwr_supply_ready && ucsi_ppm_pwr_settle_remaining_ms(ppm) == 0u && ucsi_ppm_pwr_vbus_at(ppm, voltage_mv, read_at_ms);
 }
 
 uint32_t ucsi_ppm_pwr_supply_confirm_timeout_ms(const UcsiPpm* ppm) {

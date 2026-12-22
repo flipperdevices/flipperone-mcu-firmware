@@ -197,6 +197,11 @@ UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm);
 // Number of Data Objects is overwritten with `object_count`.
 UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
+// By when the write of a frame with write_by set must begin, checked with
+// the transmit FIFO flushed and, where the product can, with the bus taken
+// for the write (config.i2c_write_by).
+void ucsi_ppm_phy_set_write_by(UcsiPpm* ppm, uint32_t write_by_ms);
+
 // Reads one frame from the RX FIFO. An empty FIFO returns Ok with
 // *out_received false and reads nothing. Call in a loop on MessageRx: several
 // frames can queue between events. A token other than SOP, SOP' or SOP''

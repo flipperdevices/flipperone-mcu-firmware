@@ -155,14 +155,18 @@ static void usb_pd_hal_alert(void* context) {
     instance->alert_pending = true;
 }
 
-static UcsiPpmStatus usb_pd_hal_i2c_write(void* context, uint8_t addr, const uint8_t* data, size_t len) {
-    UsbPd* instance = context;
+// With `by`: nothing is written when the bus came at or past `deadline_ms`.
+static UcsiPpmStatus usb_pd_hal_i2c_write_at(UsbPd* instance, uint8_t addr, const uint8_t* data, size_t len, bool by, uint32_t deadline_ms) {
     const uint32_t t0 = time_us_32();
     furi_hal_i2c_acquire(instance->config.i2c_bus);
     const uint32_t t1 = time_us_32();
+    instance->tick_i2c_wait_us += t1 - t0;
+    if(by && (int32_t)(furi_get_tick() - deadline_ms) >= 0) {
+        furi_hal_i2c_release(instance->config.i2c_bus);
+        return UcsiPpmStatusBusy;
+    }
     const int rc = furi_hal_i2c_master_tx_blocking(instance->config.i2c_bus, addr, data, len, FURI_HAL_I2C_TIMEOUT_US);
     furi_hal_i2c_release(instance->config.i2c_bus);
-    instance->tick_i2c_wait_us += t1 - t0;
     instance->tick_i2c_busy_us += time_us_32() - t1;
     instance->tick_i2c_txns++;
     if(rc < 0) {
@@ -170,6 +174,16 @@ static UcsiPpmStatus usb_pd_hal_i2c_write(void* context, uint8_t addr, const uin
         return UcsiPpmStatusHalError;
     }
     return UcsiPpmStatusOk;
+}
+
+static UcsiPpmStatus usb_pd_hal_i2c_write(void* context, uint8_t addr, const uint8_t* data, size_t len) {
+    return usb_pd_hal_i2c_write_at(context, addr, data, len, false, 0u);
+}
+
+// The wait for the shared bus is not bounded, but a frame late once the bus
+// is ours does not start.
+static UcsiPpmStatus usb_pd_hal_i2c_write_by(void* context, uint8_t addr, const uint8_t* data, size_t len, uint32_t deadline_ms) {
+    return usb_pd_hal_i2c_write_at(context, addr, data, len, true, deadline_ms);
 }
 
 static UcsiPpmStatus usb_pd_hal_i2c_read(void* context, uint8_t addr, uint8_t* data, size_t len) {
@@ -343,6 +357,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->alert = usb_pd_hal_alert;
     out->i2c_read = usb_pd_hal_i2c_read;
     out->i2c_write = usb_pd_hal_i2c_write;
+    out->i2c_write_by = usb_pd_hal_i2c_write_by;
     out->i2c_write_read = usb_pd_hal_i2c_write_read;
     out->gpio_write_vbus_source = usb_pd_hal_vbus_source;
     out->gpio_write_vbus_discharge = instance->config.vbus_discharge_set ? usb_pd_hal_vbus_discharge : NULL;

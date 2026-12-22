@@ -1,6 +1,7 @@
 #include "ucsi_ppm_pe.h"
 
 #include "ucsi_ppm_pwr.h"
+#include "ucsi_ppm_cmp.h"
 #include "ucsi_ppm_prl.h"
 #include "ucsi_ppm_tc.h"
 
@@ -1117,18 +1118,34 @@ static uint32_t pe_src_ps_rdy_write_remaining_ms(const UcsiPpm* ppm) {
     return left > 0 ? (uint32_t)left : 0u;
 }
 
+// Milliseconds the supply may still be told to move in: what is left for
+// the PS_RDY's write less the settle that follows the move.
+// UCSI_PPM_NO_TIMEOUT while the Accept is unwritten, or taken back by a
+// collision: tSrcTransReq has not begun.
+static uint32_t pe_src_move_remaining_ms(const UcsiPpm* ppm) {
+    uint32_t at;
+    if(!ppm->pe_src_accept_acked && !ucsi_ppm_prl_tx_written(ppm, &at)) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    const uint32_t left = pe_src_ps_rdy_write_remaining_ms(ppm);
+    const uint32_t settle = ppm->config.source_supply_settle_ms;
+    return left > settle ? left - settle : 0u;
+}
+
 static void pe_src_command_supply(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply || ppm->pe_src_supply_commanded) {
         return;
     }
-    if(pe_src_transition_remaining_ms(ppm) != 0u) {
+    // Not for a transition there is no time left to finish, the settle
+    // after the move included (a worker that came back late): the supply
+    // stays where it is. Before the wait for tSrcTransition, which a late
+    // GoodCRC would start only now.
+    if(pe_src_move_remaining_ms(ppm) == 0u) {
+        UCSI_LOG_W(ppm, "no time left in tSrcTransReq for the supply to move and settle");
+        pe_request_hard_reset(ppm);
         return;
     }
-    // Not for a transition there is no time left to finish (a worker
-    // that came back late): the supply stays where it is.
-    if(pe_src_ps_rdy_write_remaining_ms(ppm) == 0u) {
-        UCSI_LOG_W(ppm, "tSrcTransReq over before the supply was told to move");
-        pe_request_hard_reset(ppm);
+    if(pe_src_transition_remaining_ms(ppm) != 0u) {
         return;
     }
     ppm->pe_src_supply_commanded = true;
@@ -1156,17 +1173,24 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
         pe_request_hard_reset(ppm);
         return;
     }
-    if(!ucsi_ppm_pwr_supply_confirmed(ppm, ppm->pe_src_pending_voltage_mv)) {
+    uint32_t read_at_ms;
+    if(!ucsi_ppm_pwr_supply_confirmed(ppm, ppm->pe_src_pending_voltage_mv, &read_at_ms)) {
         return;
     }
+    // This try's write begins while the reading is the bus still: within a
+    // measurement's span of it, and inside the transition's own deadline.
+    uint32_t write_by_ms = read_at_ms + UCSI_PPM_CMP_SPAN_MS;
+    if((int32_t)(write_by_ms - pe_src_ps_rdy_write_by_ms(ppm)) > 0) {
+        write_by_ms = pe_src_ps_rdy_write_by_ms(ppm);
+    }
+    ucsi_ppm_phy_set_write_by(ppm, write_by_ms);
     if(!ppm->pe_src_ps_rdy_sent) {
-        // The deadline goes with the frame: the PHY looks at the clock once
-        // more with the chip's transmit FIFO flushed, before the write.
+        // Marked as a frame with a deadline: the PHY looks at the clock
+        // again with the chip's transmit FIFO flushed, before the write.
         UcsiPpmPhyPdMsg msg = {
             .sop_type = UcsiPpmPhySopTypeSop,
             .header = pe_make_header(ppm, PD_MSG_TYPE_PS_RDY, 0u),
             .write_by = true,
-            .write_by_ms = pe_src_ps_rdy_write_by_ms(ppm),
         };
         if(ucsi_ppm_prl_send_message(ppm, &msg) != UcsiPpmStatusOk) {
             pe_to_error(ppm);
@@ -3556,7 +3580,9 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_TRANSITION_MS);
         if(!ppm->pe_src_supply_commanded) {
             const uint32_t wait = pe_src_transition_remaining_ms(ppm);
-            return wait < give_up ? wait : give_up;
+            const uint32_t move = pe_src_move_remaining_ms(ppm);
+            const uint32_t next = wait < move ? wait : move;
+            return next < give_up ? next : give_up;
         }
         if(ppm->pe_src_ps_rdy_written) {
             const uint32_t wait = pe_src_ps_rdy_remaining_ms(ppm);

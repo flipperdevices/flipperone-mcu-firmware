@@ -11908,6 +11908,9 @@ static bool test_pwr_src_rejected_at_9v_without_contract_is_a_hard_reset(void) {
     return true;
 }
 
+// Where a window reading's time goes when the test does not use it.
+static uint32_t g_test_read_at_ms;
+
 static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
     UcsiPpm* ppm = mock_src_ready_at_9v();
     simulate_src_soft_reset_rx(ppm);
@@ -11928,11 +11931,11 @@ static bool test_pwr_src_unanswered_at_9v_is_a_hard_reset(void) {
 // alone: the rest of the core would move on meanwhile.
 static bool mock_pwr_vbus_at(UcsiPpm* ppm, uint16_t mv) {
     ucsi_ppm_cmp_pass_end(ppm); // past the last look's outcome
-    bool at = ucsi_ppm_pwr_vbus_at(ppm, mv);
+    bool at = ucsi_ppm_pwr_vbus_at(ppm, mv, &g_test_read_at_ms);
     for(unsigned i = 0u; i < 16u && ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerWindow); i++) {
         g_mock_time_ms += 2u;
         ucsi_ppm_tc_tick(ppm);
-        at = ucsi_ppm_pwr_vbus_at(ppm, mv);
+        at = ucsi_ppm_pwr_vbus_at(ppm, mv, &g_test_read_at_ms);
     }
     return at;
 }
@@ -11965,7 +11968,7 @@ static bool test_pwr_vbus_window_upper_edge_is_read_last(void) {
         ucsi_ppm_tc_tick(ppm);
         ucsi_ppm_cmp_pass_end(ppm);
         g_mock_vbus_mv = 9000u;
-        TEST_ASSERT(!ucsi_ppm_pwr_vbus_at(ppm, 9000u));
+        TEST_ASSERT(!ucsi_ppm_pwr_vbus_at(ppm, 9000u, &g_test_read_at_ms));
         g_mock_time_ms += 2u;
         ucsi_ppm_tc_tick(ppm); // the lower edge read at 9 V
         TEST_ASSERT(mock_cmp_running(ppm) && ppm->cmp_next == 1u);
@@ -11975,7 +11978,7 @@ static bool test_pwr_vbus_window_upper_edge_is_read_last(void) {
         g_mock_time_ms += 2u;
         ucsi_ppm_tc_tick(ppm); // the upper edge
         TEST_ASSERT(!mock_cmp_running(ppm));
-        TEST_ASSERT(ucsi_ppm_pwr_vbus_at(ppm, 9000u) == !rise);
+        TEST_ASSERT(ucsi_ppm_pwr_vbus_at(ppm, 9000u, &g_test_read_at_ms) == !rise);
     }
 
     ucsi_ppm_free(ppm);
@@ -12021,7 +12024,7 @@ static bool test_pwr_distinguishable_voltages_are_told_apart(void) {
             for(uint32_t v = from * 95u / 100u; v <= from * 105u / 100u; v += 20u) {
                 mock_txns_reset();
                 g_mock_vbus_mv = v;
-                TEST_ASSERT(!ucsi_ppm_pwr_vbus_at(ppm, (uint16_t)to));
+                TEST_ASSERT(!ucsi_ppm_pwr_vbus_at(ppm, (uint16_t)to, &g_test_read_at_ms));
             }
         }
     }
@@ -17347,10 +17350,11 @@ static UcsiPpmStatus t64_write_by(void* ctx, uint8_t addr, const uint8_t* data, 
 // - The product's deadline write waits 25 ms for the bus: no PS_RDY; 3 ms:
 //   it goes out.
 // - The Accept's GoodCRC served at 255 or 304 ms with a 50 ms settle to
-//   come: the supply is not told to move, and the Hard Reset is by 305 ms;
-//   at 300 ms the port asks to be woken within what is left.
+//   come: the supply is not told to move, and the Hard Reset is at once;
+//   served at 240 ms, the port asks to be woken at 255 ms, not after
+//   tSrcTransition, and Hard Resets then.
 static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
-    enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack300, Cases };
+    enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack240, Cases };
     for(unsigned c = 0u; c < (unsigned)Cases; c++) {
         const bool to_5v = c == StaleTo5;
         UcsiPpm* ppm = to_5v ? mock_src_ready_at_9v() : mock_src_ready_two_pdos();
@@ -17362,15 +17366,17 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
         const uint32_t accept_at = g_mock_time_ms;
         const uint8_t resets = ppm->pe_hard_reset_counter;
         const unsigned psu_calls = g_mock_psu_calls;
-        if(c == Ack255 || c == Ack304 || c == Ack300) {
+        if(c == Ack255 || c == Ack304 || c == Ack240) {
             const Fusb302InterruptARegBits inta = {.i_tx_sent = 1};
             g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
             ucsi_ppm_notify_fusb302_irq(ppm);
-            g_mock_time_ms += c == Ack255 ? 255u : c == Ack304 ? 304u : 300u;
+            g_mock_time_ms += c == Ack255 ? 255u : c == Ack304 ? 304u : 240u;
         }
         simulate_tx_success(ppm); // the Accept
-        if(c == Ack300) {
-            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
+        if(c == Ack240) {
+            // Not tSrcTransition's 27 ms: the move would come too late.
+            TEST_ASSERT(ppm->pe_hard_reset_counter == resets);
+            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
         }
         simulate_vbus_ok_irq_only(ppm);
         ppm->config.i2c_write = t59_write;
@@ -17406,7 +17412,8 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
         case BusWait25:
             TEST_ASSERT(g_t59_ps_rdy_writes == 0u);
             TEST_ASSERT(ppm->pe_contract.voltage_mv != to_mv || !ppm->pe_contract.in_place);
-            TEST_ASSERT(reset_at != 0u && reset_at <= 305u);
+            // The last try's own wait for the bus holds the worker too.
+            TEST_ASSERT(reset_at != 0u && reset_at <= (c == BusWait25 ? 330u : 305u));
             TEST_ASSERT(c != BusWait25 || g_t64_write_by_calls != 0u);
             break;
         case SlowFlushOnce:
@@ -17419,7 +17426,7 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
         default:
             TEST_ASSERT(g_t59_ps_rdy_writes == 0u);
             TEST_ASSERT(g_mock_psu_calls == psu_calls);
-            TEST_ASSERT(reset_at != 0u && reset_at <= (c == Ack304 ? 306u : 305u));
+            TEST_ASSERT(reset_at != 0u && reset_at <= (c == Ack304 ? 305u : 256u));
             break;
         }
         ucsi_ppm_free(ppm);

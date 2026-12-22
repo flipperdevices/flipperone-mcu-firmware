@@ -104,7 +104,7 @@ bool ucsi_ppm_pwr_off_pending(const UcsiPpm* ppm);
 // `voltage_mv`: its ±5 % and a DAC step more, the edges rounded inward
 // (docs/type-c.md §9). False unless Attached.SRC, on a read failure, and
 // while the look is under way: the caller polls.
-bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv);
+bool ucsi_ppm_pwr_vbus_at(UcsiPpm* ppm, uint16_t voltage_mv, uint32_t* read_at_ms);
 
 // The product reported the supply last set (ucsi_ppm_pwr_source_set) ready.
 void ucsi_ppm_pwr_on_supply_ready(UcsiPpm* ppm);
@@ -113,7 +113,8 @@ void ucsi_ppm_pwr_on_supply_ready(UcsiPpm* ppm);
 // was last set, settled (ucsi_ppm_pwr_settle_remaining_ms), and VBUS inside
 // the window on the comparator (ucsi_ppm_pwr_vbus_at). False until then: the
 // caller polls, waking at ucsi_ppm_pwr_supply_confirm_timeout_ms.
-bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv);
+// `*read_at_ms`, with true: when the window's last threshold was read.
+bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv, uint32_t* read_at_ms);
 
 // Milliseconds until ucsi_ppm_pwr_supply_confirmed may answer otherwise:
 // the settle's end, then the poll period; UCSI_PPM_NO_TIMEOUT until the

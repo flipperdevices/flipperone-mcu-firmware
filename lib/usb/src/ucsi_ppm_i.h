@@ -30,10 +30,10 @@ typedef struct {
     // in place of its GoodCRC parks this one for a retry and is a Protocol
     // Error for any other (docs/protocol.md §4). The PHY ignores it.
     bool ams_first;
-    // Set by PE on a frame that is late past `write_by_ms`: the PHY does not
-    // begin its write to the chip then, and answers Busy.
+    // Set by PE on a frame that must not start late: the PHY does not begin
+    // its write to the chip at or past the time PE gave for this try
+    // (ucsi_ppm_phy_set_write_by), and answers Busy.
     bool write_by;
-    uint32_t write_by_ms;
 } UcsiPpmPhyPdMsg;
 
 // Message Type field of the PD Message Header (PD R3.2 Tables 6.4 and 6.5).
@@ -603,6 +603,9 @@ struct UcsiPpm {
     // takes back.
     bool pe_src_ps_rdy_written;
     bool pe_src_ps_rdy_go;
+    // By when a write of a frame with write_by set must begin, for the try
+    // PE last let go.
+    uint32_t phy_tx_write_by_ms;
     // Our Accept to the partner's DR_Swap is queued: the role flips at its
     // GoodCRC, or once its verdict window is over (docs/policy-engine.md §4).
     bool pe_dr_swap_accept_pending;

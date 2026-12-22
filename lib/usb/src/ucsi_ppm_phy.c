@@ -505,7 +505,7 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
     }
     // The flush took the bus, however long that was: a frame with a
     // deadline is looked at again before the write that starts it.
-    if(msg->write_by && (int32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - msg->write_by_ms) >= 0) {
+    if(msg->write_by && (int32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->phy_tx_write_by_ms) >= 0) {
         return UcsiPpmStatusBusy;
     }
 
@@ -525,7 +525,16 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
         UCSI_LOG_D(ppm, "tx frame %s", hex);
     }
 
+    // The write waits for the bus too: a product that can look at the clock
+    // with the bus in hand does, for a frame with a deadline.
+    if(msg->write_by && ppm->config.i2c_write_by) {
+        return ppm->config.i2c_write_by(ppm->config.hal_ctx, ppm->config.fusb302_i2c_addr, buf, len, ppm->phy_tx_write_by_ms);
+    }
     return ppm->config.i2c_write(ppm->config.hal_ctx, ppm->config.fusb302_i2c_addr, buf, len);
+}
+
+void ucsi_ppm_phy_set_write_by(UcsiPpm* ppm, uint32_t write_by_ms) {
+    ppm->phy_tx_write_by_ms = write_by_ms;
 }
 
 // Checked by the chip, read out and discarded.
