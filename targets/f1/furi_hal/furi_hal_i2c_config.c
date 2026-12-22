@@ -102,16 +102,13 @@ static int furi_hal_i2c_bus_i2c_read_blocking(void* instance, uint8_t addr, uint
 }
 
 static int furi_hal_i2c_bus_i2c_write_blocking(void* instance, uint8_t addr, const uint8_t* src, size_t len, bool nostop, absolute_time_t until) {
+    // The controller cannot send an address alone: an empty write carries one zero byte
+    static const uint8_t empty_write = 0;
     if(len == 0) {
-        // The controller cannot send an address alone: an empty write carries a zero byte
-        // that the device may refuse
-        static const uint8_t empty_write = 0;
-        int sent = i2c_write_blocking_until(instance, addr, &empty_write, 1, nostop, until);
-        return sent < 0 ? sent : 0;
+        src = &empty_write;
+        len = 1;
     }
-    // A refused data byte comes back as a short count, not as an error
-    int sent = i2c_write_blocking_until(instance, addr, src, len, nostop, until);
-    return (sent >= 0 && (size_t)sent != len) ? PICO_ERROR_GENERIC : sent;
+    return i2c_write_blocking_until(instance, addr, src, len, nostop, until);
 }
 
 FuriHalI2cBus furi_hal_i2c_bus_control = {
