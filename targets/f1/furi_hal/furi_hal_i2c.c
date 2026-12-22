@@ -92,11 +92,12 @@ int furi_hal_i2c_master_trx_blocking(
 
 bool furi_hal_i2c_device_ready(const FuriHalI2cBusHandle* handle, uint8_t device_address, uint32_t timeout_us) {
     int ret;
-    uint8_t rxdata = 0;
-    if((device_address & 0x78) == 0 || (device_address & 0x78) == 0x78)
+    if((device_address & 0x78) == 0 || (device_address & 0x78) == 0x78) {
         ret = PICO_ERROR_GENERIC;
-    else
-        ret = furi_hal_i2c_master_tx_blocking(handle, device_address, &rxdata, 1, timeout_us);
+    } else {
+        // The address alone: a data byte could be refused by a device that is there
+        ret = furi_hal_i2c_master_tx_blocking(handle, device_address, NULL, 0, timeout_us);
+    }
 
     return ret < PICO_OK ? false : true;
 }

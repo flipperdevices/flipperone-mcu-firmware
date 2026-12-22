@@ -102,6 +102,12 @@ static int furi_hal_i2c_bus_i2c_read_blocking(void* instance, uint8_t addr, uint
 }
 
 static int furi_hal_i2c_bus_i2c_write_blocking(void* instance, uint8_t addr, const uint8_t* src, size_t len, bool nostop, absolute_time_t until) {
+    // The controller cannot send an address alone: an empty write carries one zero byte
+    static const uint8_t empty_write = 0;
+    if(len == 0) {
+        src = &empty_write;
+        len = 1;
+    }
     return i2c_write_blocking_until(instance, addr, src, len, nostop, until);
 }
 
