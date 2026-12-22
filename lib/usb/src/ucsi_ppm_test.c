@@ -7692,6 +7692,83 @@ static UcsiPpm* mock_snk_ready(void) {
     return ppm;
 }
 
+// A product whose charger holds no input limit under 100 mA: a sink PDO or
+// a SET_POWER_LEVEL current under it is a Policy Conflict with nothing
+// changed and nothing sent, at init an invalid config; 100 mA passes. A
+// source that offers less is asked for its offer with Capability Mismatch
+// and our minimum as the maximum current.
+static bool test_snk_currents_under_the_products_minimum_are_refused(void) {
+    UcsiPpm* raw = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    cfg.sink_min_current_ma = 100u;
+    cfg.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 90, true, false, false, true, true);
+    TEST_ASSERT(ucsi_ppm_init(raw, &cfg) == UcsiPpmStatusInvalidConfig);
+    cfg.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 100, true, false, false, true, true);
+    TEST_ASSERT(ucsi_ppm_init(raw, &cfg) == UcsiPpmStatusOk);
+    ucsi_ppm_free(raw);
+
+    static const uint16_t pdo_ma[] = {10u, 90u, 100u, 110u};
+    for(unsigned k = 0u; k < COUNT_OF(pdo_ma); k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.sink_min_current_ma = 100u;
+        const UcsiPpmPdoList before = ppm->config.sink_caps;
+        mock_txns_reset();
+        const uint32_t cap = ucsi_ppm_pdo_fixed_sink(5000, pdo_ma[k], true, false, false, true, true);
+        send_set_pdos(ppm, false, &cap, 1);
+        ucsi_ppm_tick(ppm);
+        const bool refused = (read_cci(ppm) & UCSI_PPM_CCI_ERROR) != 0u;
+        TEST_ASSERT(refused == (pdo_ma[k] < 100u));
+        if(refused) {
+            TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+            TEST_ASSERT(memcmp(&before, &ppm->config.sink_caps, sizeof(before)) == 0);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    // The minimum is the sink's: a source PDO under it is no conflict.
+    UcsiPpm* src = mock_snk_ready();
+    src->config.sink_min_current_ma = 100u;
+    const uint32_t offer = ucsi_ppm_pdo_fixed_source(5000, 50, true, false, true, true);
+    send_set_pdos(src, true, &offer, 1);
+    ucsi_ppm_tick(src);
+    TEST_ASSERT(!(read_cci(src) & UCSI_PPM_CCI_ERROR));
+    ucsi_ppm_free(src);
+
+    static const uint16_t level_ma[] = {50u, 100u};
+    for(unsigned k = 0u; k < COUNT_OF(level_ma); k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.sink_min_current_ma = 100u;
+        mock_txns_reset();
+        send_set_power_level(ppm, false, level_ma[k]);
+        ucsi_ppm_tick(ppm);
+        const bool refused = (read_cci(ppm) & UCSI_PPM_CCI_ERROR) != 0u;
+        TEST_ASSERT(refused == (level_ma[k] < 100u));
+        if(refused) {
+            TEST_ASSERT(ppm->error_info & UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+            TEST_ASSERT(ppm->pe_contract.current_ma == 3000u);
+        } else {
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
+            TEST_ASSERT(((ppm->pe_current_rdo >> 10) & 0x3FFu) * 10u == 100u);
+        }
+        ucsi_ppm_free(ppm);
+    }
+
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->config.sink_min_current_ma = 100u;
+    mock_txns_reset();
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 50, true, false, true, true);
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
+    const uint32_t rdo = ppm->pe_current_rdo;
+    TEST_ASSERT(((rdo >> 10) & 0x3FFu) * 10u == 50u);
+    TEST_ASSERT((rdo & 0x3FFu) * 10u == 100u);
+    TEST_ASSERT(rdo & (1u << 26));
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 static int g_stub_sink_path_calls;
 static bool g_stub_sink_path_last;
 static bool g_stub_sink_path_answer = true;
@@ -18012,6 +18089,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_within_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc),
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
+    TEST_ENTRY(test_snk_currents_under_the_products_minimum_are_refused),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
