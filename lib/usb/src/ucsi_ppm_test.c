@@ -15780,6 +15780,117 @@ static bool test_pwr_switch_on_vsafe0v_reading_ages(void) {
     return true;
 }
 
+// The last read of CC before our supply, made by mock_edge_during_cc_read:
+// 1 has someone else's 5 V come up (VBUSOK), 2 has Rd go (BC_LVL 0), each
+// with its interrupt, as the STATUS0 read on CC is served.
+static UcsiPpm* g_edge_port;
+static int g_edge_change;
+static UcsiPpmStatus mock_edge_during_cc_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
+    const bool status = g_mock_txn_count != 0u && g_mock_txns[g_mock_txn_count - 1u].data[0] == Fusb302RegStatus0 && len == 1u;
+    if(g_edge_change != 0 && status && !(g_mock_regs[Fusb302RegMeasure] & 0x40u)) {
+        if(g_edge_change == 1) {
+            g_mock_vbus_mv = 5000u;
+            g_mock_regs[Fusb302RegStatus0] |= 0x80u;
+            g_mock_regs[Fusb302RegInterrupt] = 0x80u;
+        } else {
+            g_mock_regs[Fusb302RegStatus0] = 0u;
+            g_mock_regs[Fusb302RegInterrupt] = 0x01u;
+        }
+        ucsi_ppm_notify_fusb302_irq(g_edge_port);
+        g_edge_change = 0;
+    }
+    return mock_i2c_read_fn(ctx, addr, data, len);
+}
+
+// Rp 3 A, VBUS read at vSafe0V; as CC is read again on the watch, someone
+// else's VBUS comes up or Rd goes. That read says so, and our supply stays
+// off.
+static bool test_pwr_switch_on_last_cc_read_is_read_whole(void) {
+    for(int change = 1; change <= 2; change++) {
+        UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        g_mock_time_ms = 0;
+        g_mock_vbus_mv = 0u;
+        simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        mock_step(ppm, 150u);
+        TEST_ASSERT(ppm->cmp_running);
+        mock_step(ppm, 2u);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        g_edge_port = ppm;
+        g_edge_change = change;
+        ppm->config.i2c_read = mock_edge_during_cc_read;
+        mock_step(ppm, 2u);
+        TEST_ASSERT(g_edge_change == 0);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        ppm->config.i2c_read = mock_i2c_read_fn;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// VBUS read at vSafe0V, the write back to CC taking 4 ms, and VBUS rising
+// to 1.5 V with no edge: the 20 ms a reading stands count from the read, not
+// from the write after it.
+static bool test_pwr_switch_on_vsafe0v_age_counts_from_the_read(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    TEST_ASSERT(ppm->cmp_running);
+    g_slow_cc_write_ms = 4u;
+    ppm->config.i2c_write = mock_slow_cc_write;
+    mock_step(ppm, 2u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    g_mock_vbus_mv = 1500u;
+    mock_step(ppm, 18u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our supply back after a Hard Reset, Rp 3 A: the partner leaves while VBUS
+// is read, with no edge. CC is read again on the watch before the supply
+// goes on, and it does not.
+static bool test_pe_src_recover_cc_open_without_an_edge_gets_none(void) {
+    for(int open = 0; open <= 1; open++) {
+        UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        g_mock_time_ms = 0;
+        g_mock_vbus_mv = 0u;
+        simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        mock_step(ppm, 150u);
+        mock_step(ppm, 2u);
+        mock_step(ppm, 2u);
+        simulate_vbus_changed(ppm, true);
+        simulate_hard_reset_rx(ppm);
+        mock_step(ppm, 30u);
+        TEST_ASSERT(!g_mock_vbus_source_last);
+        g_mock_vbus_mv = 0u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        mock_step(ppm, 10u);
+        mock_step(ppm, 2u);
+        mock_step(ppm, 2u);
+        TEST_ASSERT(ppm->pe_src_recover_drained);
+        mock_step(ppm, 760u);
+        TEST_ASSERT(ppm->cmp_running);
+        g_mock_vbus_source_ons = 0u;
+        if(open) {
+            g_mock_regs[Fusb302RegStatus0] |= 0x20u;
+        }
+        for(unsigned i = 0u; i < 10u; i++) {
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == (open ? 0u : 1u));
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16548,6 +16659,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_src_attach_with_cc_open_leaves_at_once),
     TEST_ENTRY(test_pe_pr_swap_to_source_without_rp_gets_no_supply),
     TEST_ENTRY(test_pwr_switch_on_vsafe0v_reading_ages),
+    TEST_ENTRY(test_pwr_switch_on_last_cc_read_is_read_whole),
+    TEST_ENTRY(test_pwr_switch_on_vsafe0v_age_counts_from_the_read),
+    TEST_ENTRY(test_pe_src_recover_cc_open_without_an_edge_gets_none),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
