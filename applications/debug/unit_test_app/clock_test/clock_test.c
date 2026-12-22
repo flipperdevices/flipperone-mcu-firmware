@@ -26,8 +26,8 @@
 #define TEST_TICK_WAIT_MS            (100)
 // The flash clock, SCK, at each speed. With the clock the ROM leaves, a third of clk_sys, the code that is not
 // in the cache is so slow at the low speed that the UART interrupts are late for their bytes.
-#define TEST_FLASH_SCK_LOW_HZ        (48 * MHZ)
-#define TEST_FLASH_SCK_FULL_HZ       (75 * MHZ)
+#define TEST_FLASH_SCK_LOW_HZ        (USB_CLK_HZ)
+#define TEST_FLASH_SCK_FULL_HZ       (SYS_CLK_HZ / 2)
 // The start of the flash, read past the cache: the partition table and the first firmware slot
 #define TEST_FLASH_READ_SIZE         (256 * 1024)
 #define TEST_NVM_KEY                 "ut_clock"
@@ -160,12 +160,9 @@ MU_TEST(clock_current_speed) {
 MU_TEST(clock_flash_clock_after_write) {
     const uint32_t checksum = clock_test_flash_checksum();
 
-    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32(TEST_NVM_KEY, furi_get_tick()));
-    clock_test_check_flash_clock(furi_bsp_speed_get());
+    const FuriHalNvmStorage stored = furi_hal_nvm_set_uint32(TEST_NVM_KEY, furi_get_tick());
     furi_hal_nvm_delete(TEST_NVM_KEY);
-    if(minunit_status) {
-        return;
-    }
+    mu_assert_int_eq(FuriHalNvmStorageOK, stored);
     clock_test_check_flash_clock(furi_bsp_speed_get());
     if(minunit_status) {
         return;
@@ -175,10 +172,12 @@ MU_TEST(clock_flash_clock_after_write) {
 
 // Low -> full -> low. The speed is put back before the test can return.
 MU_TEST(clock_speed_change) {
-    if(furi_bsp_speed_get() != FuriBspSpeedLow) {
-        // The host is powered and needs the full speed
+    if(furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu) {
+        // The speed may not change under a powered host, see furi_bsp_speed_set()
+        mu_warn("skipped: the host is powered, the speed change is not tested");
         return;
     }
+    mu_assert_int_eq(FuriBspSpeedLow, furi_bsp_speed_get());
 
     ClockTestTimings low = {0}, full = {0}, low_again = {0};
     const uint32_t tick_start = furi_get_tick();

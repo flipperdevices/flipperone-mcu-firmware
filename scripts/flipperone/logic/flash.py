@@ -70,7 +70,10 @@ def slot_image(plan):
 
 
 def wait_for_buy(plan, timeout=STAGE_TIMEOUT):
-    """Wait for the bootrom to buy the staged image; returns its new image definition."""
+    """Wait for the bootrom to buy the staged image; returns its new image definition.
+
+    The first read comes BUY_POLL_PERIOD after the call, however short the timeout is.
+    """
     deadline = time.monotonic() + timeout
     while True:
         time.sleep(BUY_POLL_PERIOD)

@@ -39,12 +39,16 @@ void furi_hal_os_tick(void) {
 
 static inline bool furi_hal_os_deep_sleep_available(void) {
     //todo: Add a check for enabling/disabling deep sleep mode
-    return !furi_hal_debug_is_gdb_session_active();
+    // The wake-up brings the clocks back with clk_sys on the system PLL. What counts clk_sys, the flash clock
+    // first of all, has to be set for that clock already: no deep sleep at another speed.
+    return !furi_hal_debug_is_gdb_session_active() && clock_get_hz(clk_sys) == SYS_CLK_HZ;
 }
 
 // The port's version counts clk_sys. The 1 us reference tick keeps the tick period when clk_sys changes.
 void vPortSetupTimerInterrupt(void) {
     furi_check(ticks_hw->ticks[TICK_PROC0].ctrl & TICKS_PROC0_CTRL_RUNNING_BITS);
+    // The reload value below takes the reference tick for 1 us
+    furi_check(clock_get_hz(clk_ref) == ticks_hw->ticks[TICK_PROC0].cycles * MHZ);
     systick_hw->csr = 0;
     systick_hw->cvr = 0;
     systick_hw->rvr = (MHZ / configTICK_RATE_HZ) - 1;
@@ -53,6 +57,7 @@ void vPortSetupTimerInterrupt(void) {
 
 // On every pass of the idle task, so the core never spins until the next tick. Nothing to check before
 // sleeping: a task that an interrupt makes ready preempts the idle task before it gets back here.
+// The deep sleep of vPortSuppressTicksAndSleep(), once it is in use, comes after this one: up to a tick later.
 void vApplicationIdleHook(void) {
     // A debugger reads memory and flash while the core sleeps, which the stopped clocks would not let it
     furi_hal_clock_sleep_gating(!furi_hal_debug_is_attached());

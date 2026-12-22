@@ -1,6 +1,6 @@
 #include "furi_bsp_linux.h"
 #include "furi_bsp_expander.h"
-#include "furi_bsp_speed.h"
+#include <furi_bsp_speed.h>
 #include <furi.h>
 
 #define TAG "FuriHalBspLinux"

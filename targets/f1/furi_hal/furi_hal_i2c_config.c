@@ -245,6 +245,9 @@ FuriHalI2cBus furi_hal_i2c_bus_cpu = {
         },
 };
 
+// The slave is set up: a clock update may set its timings
+static bool furi_hal_i2c_bus_cpu_ready = false;
+
 void furi_hal_i2c_bus_handle_cpu_event(const FuriHalI2cBusHandle* handle, FuriHalI2cBusHandleEvent event) {
     if(event == FuriHalI2cBusHandleEventActivate) {
         i2c_init(handle->bus->data, FURI_HAL_I2C_CONFIG_I2C_TIMINGS_1000);
@@ -257,11 +260,24 @@ void furi_hal_i2c_bus_handle_cpu_event(const FuriHalI2cBusHandle* handle, FuriHa
 
         i2c_slave_init(handle->bus->data, FURI_HAL_I2C_CONFIG_I2C_SLAVE_ADDRESS, &furi_hal_i2c_bus_cpu_slave_callback);
 
-    } else if(event == FuriHalI2cBusHandleEventClockUpdate) {
-        // Spike filter and data hold are counted in clk_sys; the slave configuration stays as it is
+        // A clk_sys change while the slave was being set up has passed it by: caught up with here
+        FURI_CRITICAL_ENTER();
+        furi_hal_i2c_bus_cpu_ready = true;
         i2c_set_baudrate(handle->bus->data, FURI_HAL_I2C_CONFIG_I2C_TIMINGS_1000);
+        FURI_CRITICAL_EXIT();
+
+    } else if(event == FuriHalI2cBusHandleEventClockUpdate) {
+        FURI_CRITICAL_ENTER();
+        if(furi_hal_i2c_bus_cpu_ready) {
+            // Spike filter and data hold are counted in clk_sys; the slave configuration stays as it is
+            i2c_set_baudrate(handle->bus->data, FURI_HAL_I2C_CONFIG_I2C_TIMINGS_1000);
+        }
+        FURI_CRITICAL_EXIT();
 
     } else if(event == FuriHalI2cBusHandleEventDeactivate) {
+        FURI_CRITICAL_ENTER();
+        furi_hal_i2c_bus_cpu_ready = false;
+        FURI_CRITICAL_EXIT();
         i2c_slave_deinit(handle->bus->data);
         i2c_deinit(handle->bus->data);
 

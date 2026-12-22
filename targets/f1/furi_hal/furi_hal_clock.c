@@ -93,14 +93,13 @@ static FURI_ALWAYS_INLINE void furi_hal_clock_select(clock_hw_t* clock, uint32_t
 // to be inlined: its caller is in the flash.
 //
 // The aux mux of clk_sys is not glitch-free: it changes while clk_sys runs from clk_ref. For that time clk_ref
-// takes the USB PLL instead of the crystal, so clk_sys never gets below 48 MHz: at the 12 MHz of the crystal
-// the DMA channel that feeds the display let its FIFO run empty. The 1 us ticks count clk_ref and gain a few
-// microseconds.
+// takes the USB PLL instead of the crystal, so clk_sys never gets below USB_CLK_HZ: at XOSC_HZ the DMA channel
+// that feeds the display let its FIFO run empty. The 1 us ticks count clk_ref and gain a few microseconds.
 static void __no_inline_not_in_flash_func(furi_hal_clock_sys_set_aux)(uint32_t auxsrc) {
     clock_hw_t* sys = &clocks_hw->clk[clk_sys];
     clock_hw_t* ref = &clocks_hw->clk[clk_ref];
     const uint32_t interrupts = save_and_disable_interrupts();
-    const uint32_t ref_src = ref->ctrl & CLOCKS_CLK_REF_CTRL_SRC_BITS;
+    const uint32_t ref_ctrl = ref->ctrl;
 
     hw_write_masked(&ref->ctrl, CLOCKS_CLK_REF_CTRL_AUXSRC_VALUE_CLKSRC_PLL_USB << CLOCKS_CLK_REF_CTRL_AUXSRC_LSB, CLOCKS_CLK_REF_CTRL_AUXSRC_BITS);
     furi_hal_clock_select(ref, CLOCKS_CLK_REF_CTRL_SRC_VALUE_CLKSRC_CLK_REF_AUX, CLOCKS_CLK_REF_CTRL_SRC_BITS);
@@ -109,12 +108,15 @@ static void __no_inline_not_in_flash_func(furi_hal_clock_sys_set_aux)(uint32_t a
     hw_write_masked(&sys->ctrl, auxsrc << CLOCKS_CLK_SYS_CTRL_AUXSRC_LSB, CLOCKS_CLK_SYS_CTRL_AUXSRC_BITS);
     furi_hal_clock_select(sys, CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLKSRC_CLK_SYS_AUX, CLOCKS_CLK_SYS_CTRL_SRC_BITS);
 
-    furi_hal_clock_select(ref, ref_src, CLOCKS_CLK_REF_CTRL_SRC_BITS);
+    furi_hal_clock_select(ref, ref_ctrl & CLOCKS_CLK_REF_CTRL_SRC_BITS, CLOCKS_CLK_REF_CTRL_SRC_BITS);
+    hw_write_masked(&ref->ctrl, ref_ctrl, CLOCKS_CLK_REF_CTRL_AUXSRC_BITS);
     restore_interrupts(interrupts);
 }
 
 void furi_hal_clock_sys_set_source(FuriHalClockSource source) {
     furi_check(source == FuriHalClockSourcePllSys || source == FuriHalClockSourcePllUsb);
+    // No interrupt, of any priority, between the new clock and the frequency that is reported for it
+    const uint32_t interrupts = save_and_disable_interrupts();
     if(source == FuriHalClockSourcePllSys) {
         furi_hal_clock_sys_set_aux(CLOCKS_CLK_SYS_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS);
         clock_set_reported_hz(clk_sys, SYS_CLK_HZ);
@@ -123,6 +125,7 @@ void furi_hal_clock_sys_set_source(FuriHalClockSource source) {
         clock_set_reported_hz(clk_sys, USB_CLK_HZ);
     }
     SystemCoreClockUpdate();
+    restore_interrupts(interrupts);
 }
 
 void furi_hal_clock_suspend_tick(void) {

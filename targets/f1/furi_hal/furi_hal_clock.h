@@ -53,9 +53,9 @@ void furi_hal_clock_pll_sys_disable(void);
 
 /** Clock clk_sys from a PLL
  *
- * On the way clk_sys runs from the USB PLL for a few microseconds, so it never gets below 48 MHz. The dividers
- * that count clk_sys keep their values: what uses them has to be idle meanwhile, and has to be given the new
- * clock afterwards.
+ * On the way clk_sys runs from the USB PLL for a few microseconds, so it never gets below USB_CLK_HZ. The
+ * dividers that count clk_sys keep their values: what uses them has to be idle meanwhile, and has to be given
+ * the new clock afterwards.
  *
  * @param[in] source FuriHalClockSourcePllSys or FuriHalClockSourcePllUsb; the PLL has to be running
  */

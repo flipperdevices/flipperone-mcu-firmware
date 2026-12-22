@@ -42,6 +42,12 @@ static void __isr __not_in_flash_func(dma_complete_handler)(void) {
     }
 }
 
+static void ws2812_set_clkdiv(Ws2812* instance) {
+    for(size_t i = 0; i < instance->line_count; i++) {
+        pio_sm_set_clkdiv(instance->lines[i].pio, instance->lines[i].sm, ws2812_program_clkdiv(WS2812_BIT_RATE_HZ));
+    }
+}
+
 Ws2812* ws2812_init(const GpioPin* pins, size_t line_count) {
     furi_check(!ws2812_instance); //only one instance allowed
     Ws2812* instance = malloc(sizeof(Ws2812));
@@ -67,7 +73,12 @@ Ws2812* ws2812_init(const GpioPin* pins, size_t line_count) {
     dma_channel_set_irq1_enabled(instance->dma_tx_channel, true);
     irq_set_enabled(DMA_IRQ_1, true);
 
+    // A clk_sys change while the lines were being set up has passed them by: caught up with as the instance
+    // appears for ws2812_clock_update_end()
+    FURI_CRITICAL_ENTER();
     ws2812_instance = instance;
+    ws2812_set_clkdiv(instance);
+    FURI_CRITICAL_EXIT();
 
     return instance;
 }
@@ -103,9 +114,7 @@ void ws2812_clock_update_end(void) {
     if(!instance) {
         return;
     }
-    for(size_t i = 0; i < instance->line_count; i++) {
-        pio_sm_set_clkdiv(instance->lines[i].pio, instance->lines[i].sm, ws2812_program_clkdiv(WS2812_BIT_RATE_HZ));
-    }
+    ws2812_set_clkdiv(instance);
     if(ws2812_clock_update_held) {
         ws2812_clock_update_held = false;
         furi_check(furi_semaphore_release(instance->dma_busy) == FuriStatusOk);

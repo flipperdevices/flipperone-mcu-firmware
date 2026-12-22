@@ -24,6 +24,7 @@ typedef struct {
     uint32_t baud_rate;
     uint32_t baud_rate_request;
     uint32_t baud_rate_clock_hz; // clk_peri the divisor was set for
+    bool ready; // set up: furi_hal_serial_clock_update() looks after its bit clock
 } FuriHalSerial;
 
 typedef struct {
@@ -178,6 +179,32 @@ static void furi_hal_serial_dma_rx_init(FuriHalSerialHandle* handle) {
     // Not implemented
 }
 
+// Set the bit clock of a port for the clocks as they are now. With interrupts masked.
+static void furi_hal_serial_clock_apply(FuriHalSerialId serial_id, FuriHalSerial* serial) {
+    if(serial_id == FuriHalSerialIdUartPio) {
+        // PIO counts clk_sys
+        uart_pio_clock_update();
+    } else {
+        const uint32_t clock_hz = clock_get_hz(clk_peri);
+        // Setting the divisor stops the UART for 15 bit times: only if its clock has in fact changed
+        if(serial->baud_rate_clock_hz != clock_hz) {
+            serial->baud_rate_clock_hz = clock_hz;
+            serial->baud_rate = uart_set_baudrate(serial->periph_ptr, serial->baud_rate_request);
+        }
+    }
+}
+
+// furi_hal_serial_clock_update() leaves a port alone while it is being set up or taken down. A clock change
+// that came meanwhile is caught up with at the moment the port becomes ready.
+static void furi_hal_serial_set_ready(FuriHalSerialId serial_id, FuriHalSerial* serial, bool ready) {
+    FURI_CRITICAL_ENTER();
+    serial->ready = ready;
+    if(ready) {
+        furi_hal_serial_clock_apply(serial_id, serial);
+    }
+    FURI_CRITICAL_EXIT();
+}
+
 void furi_hal_serial_init(FuriHalSerialHandle* handle, uint32_t baud_rate) {
     furi_check(handle);
 
@@ -194,6 +221,7 @@ void furi_hal_serial_init(FuriHalSerialHandle* handle, uint32_t baud_rate) {
 
     if(serial_id == FuriHalSerialIdUartPio) {
         uart_pio_init(baud_rate, furi_hal_serial_resources[serial_id].gpio[FuriHalSerialPinTx]);
+        furi_hal_serial_set_ready(serial_id, serial, true);
         return;
     }
 
@@ -219,6 +247,7 @@ void furi_hal_serial_init(FuriHalSerialHandle* handle, uint32_t baud_rate) {
 
     uart_set_fifo_enabled(periph, true);
     furi_hal_serial_clear(handle);
+    furi_hal_serial_set_ready(serial_id, serial, true);
 }
 
 static void furi_hal_serial_dma_tx_deinit(FuriHalSerialHandle* handle) {
@@ -241,11 +270,12 @@ void furi_hal_serial_deinit(FuriHalSerialHandle* handle) {
     // TODO: deinit() should NOT be called before init()
     if(serial == NULL) return;
 
+    furi_hal_serial_set_ready(serial_id, serial, false);
     uart_inst_t* periph = serial->periph_ptr;
 
     if(serial_id == FuriHalSerialIdUartPio) {
-        free(serial);
         furi_hal_serial[serial_id] = NULL;
+        free(serial);
         uart_pio_deinit();
         return;
     }
@@ -264,9 +294,8 @@ void furi_hal_serial_deinit(FuriHalSerialHandle* handle) {
         }
     }
 
-    free(serial);
-
     furi_hal_serial[serial_id] = NULL;
+    free(serial);
 }
 
 inline void furi_hal_serial_suspend(FuriHalSerialHandle* handle) {
@@ -317,13 +346,16 @@ void furi_hal_serial_set_baud_rate(FuriHalSerialHandle* handle, uint32_t baud_ra
     furi_check(handle);
     furi_check(furi_hal_serial_is_baud_rate_supported(handle, baud_rate));
 
-    if(handle->id == FuriHalSerialIdUartPio) {
-        uart_pio_set_baud_rate(baud_rate);
-        return;
-    }
-
     FuriHalSerial* serial = furi_hal_serial[handle->id];
     furi_check(serial);
+
+    if(handle->id == FuriHalSerialIdUartPio) {
+        // The PIO UART is taken down and set up again
+        furi_hal_serial_set_ready(handle->id, serial, false);
+        uart_pio_set_baud_rate(baud_rate);
+        furi_hal_serial_set_ready(handle->id, serial, true);
+        return;
+    }
 
     uart_inst_t* periph = serial->periph_ptr;
     serial->baud_rate_request = baud_rate;
@@ -332,22 +364,15 @@ void furi_hal_serial_set_baud_rate(FuriHalSerialHandle* handle, uint32_t baud_ra
 }
 
 void furi_hal_serial_clock_update(void) {
-    const uint32_t clock_hz = clock_get_hz(clk_peri);
+    FURI_CRITICAL_ENTER();
     for(size_t id = 0; id < FuriHalSerialIdMax; id++) {
         FuriHalSerial* serial = furi_hal_serial[id];
-        if(!serial) {
-            // Not initialized: there is no bit clock to set
-            continue;
-        }
-        if(id == FuriHalSerialIdUartPio) {
-            // PIO counts clk_sys
-            uart_pio_clock_update();
-        } else if(serial->baud_rate_clock_hz != clock_hz) {
-            // Setting the divisor stops the UART for 15 bit times: only if its clock has in fact changed
-            serial->baud_rate_clock_hz = clock_hz;
-            serial->baud_rate = uart_set_baudrate(serial->periph_ptr, serial->baud_rate_request);
+        // Not initialized, or in the middle of it: furi_hal_serial_set_ready() sets its bit clock then
+        if(serial && serial->ready) {
+            furi_hal_serial_clock_apply(id, serial);
         }
     }
+    FURI_CRITICAL_EXIT();
 }
 
 void furi_hal_serial_set_hw_flow_control(FuriHalSerialHandle* handle, FuriHalSerialHwFlowControl flow_control) {

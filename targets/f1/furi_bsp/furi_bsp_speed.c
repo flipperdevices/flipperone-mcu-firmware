@@ -1,6 +1,7 @@
-#include "furi_bsp_speed.h"
+#include <furi_bsp_speed.h>
 
 #include <furi.h>
+#include <furi_bsp_expander.h>
 #include <furi_hal_clock.h>
 #include <furi_hal_cpu.h>
 #include <furi_hal_flash.h>
@@ -14,16 +15,17 @@
 #define TAG "FuriBspSpeed"
 
 // The flash clock counts clk_sys: SCK is clk_sys divided, and the data is sampled a number of clk_sys half
-// cycles after the rising edge of SCK. The ROM leaves a divider of 3: 50 MHz at the full speed, and 16 MHz at
-// the low one, where the code that is not in the cache then comes so slowly that the UART interrupts are late
-// for their bytes. On the board the sample points 0 to 3 read right at the full speed, 0 and 1 at the low one;
-// the later one of the two in the middle gives the flash more time to put its data out.
-#define FURI_BSP_SPEED_FULL_FLASH_DIVIDER  (2) // 75 MHz
+// cycles after the rising edge of SCK. With the divider of 3 that the ROM leaves, the code that is not in the
+// cache comes so slowly at the low speed that the UART interrupts are late for their bytes.
+//
+// The sample points are from a measurement on an F2 board at room temperature: 0 to 3 read right at the full
+// speed, 0 and 1 at the low one. The later of the middle ones gives the flash more time to put its data out.
+#define FURI_BSP_SPEED_FULL_FLASH_DIVIDER  (2)
 #define FURI_BSP_SPEED_FULL_FLASH_RX_DELAY (2)
-#define FURI_BSP_SPEED_LOW_FLASH_DIVIDER   (1) // 48 MHz
+#define FURI_BSP_SPEED_LOW_FLASH_DIVIDER   (1)
 #define FURI_BSP_SPEED_LOW_FLASH_RX_DELAY  (1)
 
-static FuriBspSpeed furi_bsp_speed = FuriBspSpeedFull;
+static FuriBspSpeed furi_bsp_speed_current = FuriBspSpeedFull;
 static FuriMutex* furi_bsp_speed_mutex = NULL;
 
 void furi_bsp_speed_init(void) {
@@ -33,8 +35,8 @@ void furi_bsp_speed_init(void) {
     furi_hal_flash_set_clock(FURI_BSP_SPEED_FULL_FLASH_DIVIDER, FURI_BSP_SPEED_FULL_FLASH_RX_DELAY);
 }
 
-// The display and USB need nothing here: their clocks do not change, and clk_sys stays at 48 MHz or above on
-// the way, which is enough for the DMA channel that feeds the display
+// The display and USB need nothing here: their clocks do not change, and clk_sys stays at USB_CLK_HZ or above
+// on the way, which is enough for the DMA channel that feeds the display
 static void furi_bsp_speed_switch(FuriBspSpeed speed) {
     FURI_CRITICAL_ENTER();
     furi_hal_serial_control_log_flush();
@@ -48,6 +50,8 @@ static void furi_bsp_speed_switch(FuriBspSpeed speed) {
         furi_hal_flash_set_clock(FURI_BSP_SPEED_LOW_FLASH_DIVIDER, FURI_BSP_SPEED_LOW_FLASH_RX_DELAY);
     }
     furi_hal_serial_clock_update();
+    // Together with the clock: furi_bsp_speed_get() never names a speed the MCU does not run at
+    furi_bsp_speed_current = speed;
     FURI_CRITICAL_EXIT();
 }
 
@@ -55,7 +59,10 @@ void furi_bsp_speed_set(FuriBspSpeed speed) {
     furi_check(furi_bsp_speed_mutex);
     furi_check(furi_mutex_acquire(furi_bsp_speed_mutex, FuriWaitForever) == FuriStatusOk);
 
-    if(speed != furi_bsp_speed) {
+    if(speed != furi_bsp_speed_current) {
+        // The I2C slave of the host link is taken off the bus for a moment when it gets its new timings below
+        furi_check(furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu);
+
         // Nothing that counts clk_sys may be at work while it changes. The I2C masters set their timings on
         // every acquire, so holding the buses is all they need.
         furi_hal_i2c_acquire(&furi_hal_i2c_handle_control);
@@ -76,7 +83,6 @@ void furi_bsp_speed_set(FuriBspSpeed speed) {
         furi_hal_i2c_release(&furi_hal_i2c_handle_main);
         furi_hal_i2c_release(&furi_hal_i2c_handle_control);
 
-        furi_bsp_speed = speed;
         FURI_LOG_I(TAG, "clk_sys: %lu MHz", furi_hal_cpu_get_frequency() / 1000000);
     }
 
@@ -84,5 +90,5 @@ void furi_bsp_speed_set(FuriBspSpeed speed) {
 }
 
 FuriBspSpeed furi_bsp_speed_get(void) {
-    return furi_bsp_speed;
+    return furi_bsp_speed_current;
 }

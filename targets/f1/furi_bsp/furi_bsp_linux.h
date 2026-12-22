@@ -16,8 +16,9 @@ extern "C" {
 
 /** Pick the MCU speed for the host as the MCU finds it at boot: an MCU reset leaves a powered host running
  *
- * Until then the MCU runs at the full speed it boots at. Call it once the boot no longer rewrites flash: a
- * slower boot moves the buy of a new image under the first flash read of the tool that waits for it.
+ * Until then the MCU runs at the full speed it boots at. Call it after the updater has bought a new image: at
+ * the low speed the boot is slower, and the buy would fall on the first flash read of flash.py, which can hang
+ * the firmware.
  */
 void furi_bsp_linux_init(void);
 
