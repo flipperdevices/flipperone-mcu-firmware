@@ -45,6 +45,24 @@ bool furi_hal_flash_fw_partition_is_valid(FlashPartitionId partition_id);
  * try-before-you-buy, which only a flash-update boot starts */
 bool furi_hal_flash_fw_partition_is_bought(FlashPartitionId partition_id);
 
+/** Check the SHA-256 hash of a firmware partition's image
+ *
+ * @param[in]  partition_id  partition id
+ * @return     true if the image has a matching picobin SHA-256 hash, false otherwise
+ */
+bool furi_hal_flash_fw_partition_is_verified(FlashPartitionId partition_id);
+
+/** Check the picobin SHA-256 hash of an image in memory
+ *
+ * The image starts at `image`, the partition's base address is the image's
+ * load address (XIP_BASE). Images without a hash fail the check.
+ *
+ * @param[in]  image  image bytes
+ * @param[in]  size   image buffer size in bytes
+ * @return     true if the image has a matching SHA-256 hash, false otherwise
+ */
+bool furi_hal_flash_image_hash_is_valid(const uint8_t* image, size_t size);
+
 /** Invalidate firmware partition (clear IMAGE_DEF block header)
  *
  * @param[in]  partition_id  partition id

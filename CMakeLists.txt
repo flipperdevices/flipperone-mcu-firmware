@@ -256,6 +256,8 @@ target_link_libraries(${PROJECT_NAME}
     rtt
 )
 
+# SHA-256 hash in the picobin image, checked by the bootrom and before a rollback
+pico_hash_binary(${PROJECT_NAME})
 pico_add_extra_outputs(${PROJECT_NAME})
 
 # The I2C slave ISR runs above FURI_CRITICAL, also during flash write: its whole

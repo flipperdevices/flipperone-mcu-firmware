@@ -35,6 +35,7 @@ python3 scripts/flash.py --slot b --build-dir build/f1-release --no-partition-ta
 - Flash holds a partition table and two firmware slots, A and B ([`targets/partition_table.json`](../targets/partition_table.json)). The bootrom boots the valid image with the higher version; with equal versions, A.
 - Builds are try-before-you-buy (TBYB) images: the bootrom runs a newly written image once, through a flash-update boot, and keeps it only after the firmware accepts it. A normal reset skips an image that was never accepted.
 - A flash-update boot runs the new image whatever the other slot holds. When the image is accepted, the bootrom erases the other slot's header if that slot would otherwise boot instead: an image written to A erases B if B's version is higher; an image written to B erases A if B's version is the same or lower. Otherwise the other slot stays as a fallback.
+- Builds carry a SHA-256 hash of the image in the second picobin image definition block at their end. The bootrom verifies it at boot, and MCU Rollback (Settings > System) checks it in the other slot before invalidating the running image, so a corrupted other slot cannot leave the device without a working firmware. An image without a hash, such as one from an older build, is not rolled back to.
 
 ## Recovery
 
