@@ -17354,7 +17354,7 @@ static UcsiPpmStatus t64_write_by(void* ctx, uint8_t addr, const uint8_t* data, 
 //   served at 240 ms, the port asks to be woken at 255 ms, not after
 //   tSrcTransition, and Hard Resets then.
 static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
-    enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack240, Cases };
+    enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack240, Late250, Late251, Late254, Cases };
     for(unsigned c = 0u; c < (unsigned)Cases; c++) {
         const bool to_5v = c == StaleTo5;
         UcsiPpm* ppm = to_5v ? mock_src_ready_at_9v() : mock_src_ready_two_pdos();
@@ -17378,7 +17378,15 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
             TEST_ASSERT(ppm->pe_hard_reset_counter == resets);
             TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
         }
+        // The worker back this long after the Accept's write: the supply
+        // settles for 50 ms and the window takes two thresholds' settles
+        // more, so a move from 251 ms on cannot be confirmed by 305 ms.
+        const bool late = c == Late250 || c == Late251 || c == Late254;
         simulate_vbus_ok_irq_only(ppm);
+        if(late) {
+            // The next step is the worker's first pass since the Accept.
+            g_mock_time_ms = accept_at + (c == Late250 ? 249u : c == Late251 ? 250u : 253u);
+        }
         ppm->config.i2c_write = t59_write;
         g_t59_ps_rdy_writes = 0u;
         g_t59_flush_lag_ms = (c == StaleTo9 || c == StaleTo5 || c == SlowFlushOnce) ? 17u : 0u;
@@ -17390,10 +17398,12 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
             ppm->config.i2c_write_by = t64_write_by;
         }
         uint32_t reset_at = 0u;
+        bool late_ready = false;
         for(unsigned i = 1u; i <= 390u; i++) {
             mock_txns_reset();
             mock_step(ppm, 1u);
-            if(i == 27u) {
+            if(late ? (!late_ready && g_mock_psu_calls != psu_calls) : i == 27u) {
+                late_ready = true;
                 ucsi_ppm_notify_power_supply_ready(ppm);
             }
             if(ppm->pe_hard_reset_counter != resets && reset_at == 0u) {
@@ -17418,6 +17428,7 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
             break;
         case SlowFlushOnce:
         case BusWait3:
+        case Late250:
             TEST_ASSERT(g_t59_ps_rdy_writes == 1u);
             TEST_ASSERT(ppm->pe_contract.voltage_mv == to_mv);
             TEST_ASSERT(reset_at == 0u);
