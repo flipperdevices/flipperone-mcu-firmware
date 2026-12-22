@@ -628,6 +628,10 @@ static uint32_t handle_set_power_level(UcsiPpm* ppm) {
     if(!ucsi_ppm_pe_has_contract(ppm) || ppm->tc_role_is_src || ppm->pe_contract.pdo_index == 0u) {
         return fail_with_error(ppm, UCSI_PPM_ERR_INVALID_CMD_PARAMS);
     }
+    if(op_current_ma != 0u && op_current_ma < ppm->config.sink_min_current_ma) {
+        UCSI_LOG_W(ppm, "set_power_level: %u mA is under the %u mA the product can hold", (unsigned)op_current_ma, (unsigned)ppm->config.sink_min_current_ma);
+        return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    }
     uint16_t request_ma = op_current_ma;
     if(op_current_ma == 0u) {
         // Our choice, the spec leaves 0 undefined: the contract PDO's maximum.
@@ -751,6 +755,10 @@ static uint32_t handle_set_pdos(UcsiPpm* ppm) {
     }
     if(source && !ucsi_ppm_pdo_source_currents_on_step(list, ppm->config.source_current_step_ma)) {
         UCSI_LOG_W(ppm, "set_pdos: a source current off the %u mA step", (unsigned)ppm->config.source_current_step_ma);
+        return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
+    }
+    if(!source && !ucsi_ppm_pdo_currents_at_least(list, ppm->config.sink_min_current_ma)) {
+        UCSI_LOG_W(ppm, "set_pdos: a sink current under the %u mA the product can hold", (unsigned)ppm->config.sink_min_current_ma);
         return fail_with_error(ppm, UCSI_PPM_ERR_PPM_POLICY_CONFLICT);
     }
     if(ppm->config.pdos_accept && !ppm->config.pdos_accept(ppm->config.hal_ctx, source, list)) {

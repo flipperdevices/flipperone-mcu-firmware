@@ -364,6 +364,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->source_caps = cfg->source_caps;
     out->sink_caps = cfg->sink_caps;
     out->sink_preferred_mv = cfg->sink_preferred_mv;
+    out->sink_min_current_ma = cfg->sink_min_current_ma;
     out->source_current_step_ma = cfg->source_current_step_ma;
     out->source_supply_settle_ms = cfg->source_supply_settle_ms;
     out->identity = cfg->identity;

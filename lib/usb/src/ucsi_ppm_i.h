@@ -679,6 +679,8 @@ bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 // every PDO a Fixed supply with a current, the first at 5 V. NULL when
 // nothing is; else the reason, and the PDO's index in `*index`.
 const char* ucsi_ppm_pdo_list_fault(const UcsiPpmPdoList* list, uint8_t* index);
+// No Fixed PDO of the list under `min_ma`.
+bool ucsi_ppm_pdo_currents_at_least(const UcsiPpmPdoList* list, uint16_t min_ma);
 bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list);
 
 // Whether every Fixed current of a source list is one our supply can set:

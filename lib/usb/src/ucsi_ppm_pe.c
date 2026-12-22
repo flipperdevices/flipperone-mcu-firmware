@@ -164,13 +164,21 @@ static uint16_t pe_build_header(uint8_t msg_type, uint8_t num_objects, bool powe
     return hdr;
 }
 
-static uint32_t pe_build_rdo(uint8_t obj_position, uint16_t operating_current_ma, bool usb_comms) {
+// Maximum Current is the Operating Current, but for a source that offers
+// less than the product can hold its input to (config.sink_min_current_ma):
+// that minimum then, with Capability Mismatch (PD R3.2 §6.4.2).
+static uint32_t pe_build_rdo(const UcsiPpm* ppm, uint8_t obj_position, uint16_t operating_current_ma, bool usb_comms) {
     uint32_t rdo = 0u;
     rdo |= ((uint32_t)(obj_position & 0x07u) << RDO_OBJ_POSITION_SHIFT);
     if(usb_comms) rdo |= RDO_USB_COMMS_BIT;
     rdo |= RDO_NO_USB_SUSPEND_BIT; // PD-managed devices typically refuse USB suspend
     rdo |= ((uint32_t)((operating_current_ma / 10u) & 0x3FFu) << RDO_OP_CURRENT_SHIFT);
-    rdo |= ((uint32_t)(operating_current_ma / 10u) & 0x3FFu); // max = op for simplicity
+    uint16_t max_current_ma = operating_current_ma;
+    if(operating_current_ma < ppm->config.sink_min_current_ma) {
+        max_current_ma = ppm->config.sink_min_current_ma;
+        rdo |= RDO_CAP_MISMATCH_BIT;
+    }
+    rdo |= ((uint32_t)(max_current_ma / 10u) & 0x3FFu);
     return rdo;
 }
 
@@ -842,7 +850,7 @@ static void pe_send_request(UcsiPpm* ppm) {
     }
 
     const uint32_t pdo = ppm->pe_received_pdos[pos - 1u];
-    const uint32_t rdo = pe_build_rdo(pos, max_current_ma, true);
+    const uint32_t rdo = pe_build_rdo(ppm, pos, max_current_ma, true);
     UCSI_LOG_I(
         ppm,
         "request pdo%u %u mV %u mA (pdo=%08lX rdo=%08lX)",
@@ -2617,7 +2625,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     if(req_ma > allowed_ma) {
         req_ma = allowed_ma;
     }
-    const uint32_t rdo = pe_build_rdo(pos, req_ma, true);
+    const uint32_t rdo = pe_build_rdo(ppm, pos, req_ma, true);
     if(pe_snk_wait_covers(ppm, rdo)) {
         return UcsiPpmStatusOk;
     }
@@ -2865,7 +2873,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
 
     uint16_t current_ma = 0u;
     const uint8_t pos = pe_select_pdo(ppm, &current_ma);
-    if(pos != 0u && pe_snk_wait_covers(ppm, pe_build_rdo(pos, current_ma, true))) {
+    if(pos != 0u && pe_snk_wait_covers(ppm, pe_build_rdo(ppm, pos, current_ma, true))) {
         return UcsiPpmStatusOk;
     }
     ppm->pe_snk_request_retry_pending = false;
@@ -2878,7 +2886,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
         }
         return UcsiPpmStatusOk;
     }
-    const uint32_t rdo = pe_build_rdo(pos, current_ma, true);
+    const uint32_t rdo = pe_build_rdo(ppm, pos, current_ma, true);
     // A position names a voltage only with its list: after new
     // Source_Capabilities whose Request was refused the contract's RDO may
     // name another voltage now.

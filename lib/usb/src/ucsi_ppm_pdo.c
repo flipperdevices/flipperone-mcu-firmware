@@ -90,6 +90,15 @@ const char* ucsi_ppm_pdo_list_fault(const UcsiPpmPdoList* list, uint8_t* index) 
     return NULL;
 }
 
+bool ucsi_ppm_pdo_currents_at_least(const UcsiPpmPdoList* list, uint16_t min_ma) {
+    for(uint8_t i = 0; i < list->count; ++i) {
+        if(ucsi_ppm_pdo_is_fixed(list->pdos[i]) && ucsi_ppm_pdo_fixed_current_ma(list->pdos[i]) < min_ma) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list) {
     uint16_t last_mv = 0u;
     for(uint8_t i = 0; i < list->count; ++i) {

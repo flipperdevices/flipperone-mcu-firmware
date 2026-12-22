@@ -546,6 +546,8 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->sink_caps.pdos[4] = ucsi_ppm_pdo_fixed_sink(20000, 1250, false, false, false, false, false);
     config->sink_caps.count = 5;
     config->sink_preferred_mv = 12000;
+    // The charger's IINDPM goes no lower.
+    config->sink_min_current_ma = PD_SINK_MIN_INPUT_MA;
 
     // XID is USB-IF assigned with a certification we do not have. The
     // firmware version is not counted yet; the hardware version is 0 when the
