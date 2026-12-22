@@ -72,6 +72,24 @@ uint16_t ucsi_ppm_pdo_fixed_current_ma(UcsiPpmPdo pdo) {
     return (uint16_t)(((pdo >> PDO_FIXED_CURRENT_SHIFT) & PDO_FIXED_FIELD_MASK) * PDO_FIXED_CURRENT_UNIT_MA);
 }
 
+const char* ucsi_ppm_pdo_list_fault(const UcsiPpmPdoList* list, uint8_t* index) {
+    for(uint8_t i = 0; i < list->count; ++i) {
+        *index = i;
+        if(!ucsi_ppm_pdo_is_fixed(list->pdos[i])) {
+            return "not a fixed supply";
+        }
+        // A PDO with no current offers or asks nothing, and a sink list of
+        // them leaves PDO selection nothing to bound a Request by.
+        if(ucsi_ppm_pdo_fixed_current_ma(list->pdos[i]) == 0u) {
+            return "no current";
+        }
+        if(i == 0u && ucsi_ppm_pdo_fixed_voltage_mv(list->pdos[0]) != 5000u) {
+            return "the first must be 5 V";
+        }
+    }
+    return NULL;
+}
+
 bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list) {
     uint16_t last_mv = 0u;
     for(uint8_t i = 0; i < list->count; ++i) {

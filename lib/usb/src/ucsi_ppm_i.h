@@ -668,6 +668,10 @@ bool ucsi_ppm_pdo_source_voltages_separable(const UcsiPpmPdoList* list);
 
 // Whether the Fixed PDOs of a list go up in voltage, none twice (PD R3.2
 // §6.4.1): a position names its voltage only then, for us and the partner.
+// What is wrong with the shape of a PDO list, for init and SET_PDOS alike:
+// every PDO a Fixed supply with a current, the first at 5 V. NULL when
+// nothing is; else the reason, and the PDO's index in `*index`.
+const char* ucsi_ppm_pdo_list_fault(const UcsiPpmPdoList* list, uint8_t* index);
 bool ucsi_ppm_pdo_fixed_voltages_ascending(const UcsiPpmPdoList* list);
 
 // Whether every Fixed current of a source list is one our supply can set:

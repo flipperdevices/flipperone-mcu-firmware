@@ -45,10 +45,6 @@ static bool range_touches_readonly(uint16_t offset, uint16_t length) {
     return false;
 }
 
-static bool pdo_is_fixed_5v(UcsiPpmPdo pdo) {
-    return ucsi_ppm_pdo_is_fixed(pdo) && ucsi_ppm_pdo_fixed_voltage_mv(pdo) == 5000u;
-}
-
 static bool config_is_valid(const UcsiPpmConfig* c) {
     // What init refuses: docs/integration.md §2.
     if(!c->time_ms) return false;
@@ -64,8 +60,10 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
 
     if(c->source_caps.count == 0 || c->source_caps.count > UCSI_PPM_MAX_PDOS) return false;
     if(c->sink_caps.count == 0 || c->sink_caps.count > UCSI_PPM_MAX_PDOS) return false;
-    if(!pdo_is_fixed_5v(c->source_caps.pdos[0])) return false;
-    if(!pdo_is_fixed_5v(c->sink_caps.pdos[0])) return false;
+    uint8_t at;
+    if(ucsi_ppm_pdo_list_fault(&c->source_caps, &at) || ucsi_ppm_pdo_list_fault(&c->sink_caps, &at)) {
+        return false;
+    }
     if(!ucsi_ppm_pdo_source_voltages_separable(&c->source_caps)) {
         return false;
     }

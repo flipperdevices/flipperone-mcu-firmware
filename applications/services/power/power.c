@@ -940,14 +940,14 @@ bool power_bq2579x_get_input_current_limit_ma(Power* instance, uint16_t* input_c
 
 bool power_bq2579x_get_input_voltage_limit_mv(Power* instance, uint16_t* input_voltage_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_get_input_voltage_limit_mv, instance->bq2579x_header, input_voltage_limit, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_set_input_voltage_limit_mv(Power* instance, uint16_t input_voltage_limit) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_set_input_voltage_limit_mv, instance->bq2579x_header, input_voltage_limit, result);
     return result == Bq2579xStatusOk;
 }
@@ -996,14 +996,14 @@ bool power_bq2579x_charge_enable(Power* instance, bool enable) {
 
 bool power_bq2579x_ico_enable(Power* instance, bool enable) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_ico_enable, instance->bq2579x_header, enable, result);
     return result == Bq2579xStatusOk;
 }
 
 bool power_bq2579x_vbus_pulldown_enable(Power* instance, bool enable) {
     furi_check(instance);
-    Bq2579xStatus result;
+    Bq2579xStatus result = Bq2579xStatusError;
     POWER_API_CALL_PARAM(PowerDeviceBq2579x, bq2579x_vbus_pulldown_enable, instance->bq2579x_header, enable, result);
     return result == Bq2579xStatusOk;
 }

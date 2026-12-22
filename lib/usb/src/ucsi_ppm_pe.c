@@ -882,6 +882,22 @@ static bool pe_src_above_vsafe5v(const UcsiPpm* ppm) {
     return true;
 }
 
+// Our VBUS read up now, before a Source_Capabilities. The read goes to the
+// Power Path as an edge does, so a rise whose interrupt was lost is known
+// there too; a VBUS that had been up and reads down is our supply lost,
+// and Error Recovery.
+static bool pe_src_vbus_up(UcsiPpm* ppm) {
+    bool vbus_ok = false;
+    if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) != UcsiPpmStatusOk) {
+        return false;
+    }
+    if(!ucsi_ppm_pwr_on_vbus(ppm, vbus_ok)) {
+        pe_error_recovery(ppm, "our vbus lost");
+        return false;
+    }
+    return vbus_ok;
+}
+
 // PE_SRC_Capability_Response after the Reject went out (PD R3.2 §9.2.3.8).
 static void pe_src_after_reject(UcsiPpm* ppm) {
     // The Explicit Contract stands: back to Ready on the old terms.
@@ -1929,9 +1945,10 @@ void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm) {
     // Only with VBUS up (docs/policy-engine.md §3): the regulator TC just
     // switched on needs tens of ms. Otherwise SourceCapabilityTimer sends the
     // first one, still inside tFirstSourceCap.
-    bool vbus_ok = false;
-    if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) != UcsiPpmStatusOk || !vbus_ok) {
-        UCSI_LOG_I(ppm, "vbus not up yet, first source caps deferred");
+    if(!pe_src_vbus_up(ppm)) {
+        if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc) {
+            UCSI_LOG_I(ppm, "vbus not up yet, first source caps deferred");
+        }
         return;
     }
     if(!pe_src_send_caps(ppm, true)) {
@@ -3317,8 +3334,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         }
         if(pe_timer_expired(ppm, UCSI_PPM_PE_SOURCE_CAP_MS)) {
             // No advertisement without VBUS behind it, and no retry spent.
-            bool vbus_ok = false;
-            if(ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) != UcsiPpmStatusOk || !vbus_ok) {
+            if(!pe_src_vbus_up(ppm)) {
+                if(ppm->pe_state != (int)UcsiPpmPeSrcSendCapabilities) {
+                    break;
+                }
                 UCSI_LOG_I(ppm, "vbus not up yet, holding off source caps");
                 pe_arm_timer(ppm);
                 break;
