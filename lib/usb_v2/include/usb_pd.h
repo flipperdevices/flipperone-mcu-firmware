@@ -62,6 +62,14 @@ typedef bool (*UsbPdVbusSourceFn)(void* context, bool enable);
  * vbus_source_set(true) is not called until one takes. */
 typedef bool (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
+/** Read VBUS as the product measures it (the charger's ADC), in mV. Tells
+ * vSafe0V (up to 0.8 V) where the FUSB302 comparator, in 0.42 V steps, cannot:
+ * without it a port held at 0.6 V by a sink's leakage never gets our supply.
+ * False when it could not be read, taken as VBUS not at vSafe0V. Worker
+ * thread, before vbus_source_set(true) and while VBUS drains, when no frame
+ * is due. */
+typedef bool (*UsbPdVbusReadMvFn)(void* context, uint16_t* mv);
+
 /** Program the source supply. Worker thread. Return false on failure: the
  * Accept is already out, so the link is Hard Reset at once.
  *
@@ -130,6 +138,8 @@ typedef struct {
     UsbPdVbusSourceFn vbus_source_set;
     /** Optional. */
     UsbPdVbusDischargeFn vbus_discharge_set;
+    /** Optional. */
+    UsbPdVbusReadMvFn vbus_read_mv;
     /** Required. */
     UsbPdPowerSupplySetFn power_supply_set;
     /** Optional. */

@@ -30,6 +30,11 @@ static bool vbus_discharge_set(void* ctx, bool enable) {
     return power_bq25792_vbus_pulldown_enable(power, enable);
 }
 
+static bool vbus_read_mv(void* ctx, uint16_t* mv) {
+    Power* power = ctx;
+    return power_bq25792_get_vbus_mv(power, mv);
+}
+
 static bool power_supply_set(void* ctx, uint16_t mv, uint16_t ma) {
     Power* power = ctx;
     return power_bq25792_set_otg_params(power, mv, ma);
@@ -48,6 +53,8 @@ void example(void) {
     // Optional: bleeds VBUS to vSafe0V after OTG goes off in a PR_Swap.
     // bq25792's internal 6 kOhm pull-down does for partners without a bleed.
     config.vbus_discharge_set = vbus_discharge_set;
+    // Optional: vSafe0V by the ADC at 0.8 V, not the comparator's 0.42 V step.
+    config.vbus_read_mv = vbus_read_mv;
     config.power_supply_set = power_supply_set;
     config.ucsi_alert = ucsi_alert;
 

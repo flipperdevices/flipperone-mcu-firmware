@@ -16445,15 +16445,19 @@ static bool test_pwr_vsafe0v_reading_at_its_last_millisecond_is_no_zero_timeout(
     return true;
 }
 
-// A source attach, Rp 3 A, the product reading VBUS, with `vbus_mv` on the
-// bus our discharge cannot take lower (a light sink fed from somewhere at
+// A source attach, Rp 3 A, the product reading VBUS (`adc`; `stale_mv`
+// >= 0 is what it answers, `adc_fails` reads fail first), with `vbus_mv` on
+// the bus our discharge cannot take lower (a light sink fed from somewhere at
 // that level): up to 40 ticks of 10 ms.
-static UcsiPpm* mock_src_attach_at(uint16_t vbus_mv, bool adc) {
+static UcsiPpm* mock_src_attach_at(uint16_t vbus_mv, bool adc, int32_t stale_mv, unsigned adc_fails) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
     if(adc) {
         ppm->config.vbus_read_mv = mock_vbus_read_mv;
     }
+    g_mock_adc_stale = stale_mv >= 0;
+    g_mock_adc_stale_mv = stale_mv >= 0 ? (uint16_t)stale_mv : 0u;
+    g_mock_adc_fails = adc_fails;
     g_mock_time_ms = 0;
     g_mock_vbus_mv = vbus_mv;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
@@ -16470,11 +16474,11 @@ static UcsiPpm* mock_src_attach_at(uint16_t vbus_mv, bool adc) {
 // reading, 0.6 V is that and our supply goes on; the comparator alone, its
 // step under 0.8 V at 0.42 V, cannot tell.
 static bool test_pwr_vsafe0v_by_the_reading_takes_0v6(void) {
-    UcsiPpm* ppm = mock_src_attach_at(600u, true);
+    UcsiPpm* ppm = mock_src_attach_at(600u, true, -1, 0u);
     TEST_ASSERT(g_mock_vbus_source_ons == 1u);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
     ucsi_ppm_free(ppm);
-    ppm = mock_src_attach_at(600u, false);
+    ppm = mock_src_attach_at(600u, false, -1, 0u);
     TEST_ASSERT(g_mock_vbus_source_ons == 0u);
     ucsi_ppm_free(ppm);
     return true;
@@ -16484,7 +16488,7 @@ static bool test_pwr_vsafe0v_by_the_reading_takes_0v6(void) {
 static bool test_pwr_vsafe0v_by_the_reading_refuses_above_0v8(void) {
     static const uint16_t levels[] = {810u, 1700u};
     for(unsigned i = 0u; i < 2u; i++) {
-        UcsiPpm* ppm = mock_src_attach_at(levels[i], true);
+        UcsiPpm* ppm = mock_src_attach_at(levels[i], true, -1, 0u);
         TEST_ASSERT(g_mock_vbus_source_ons == 0u);
         ucsi_ppm_free(ppm);
     }
@@ -16494,52 +16498,54 @@ static bool test_pwr_vsafe0v_by_the_reading_refuses_above_0v8(void) {
 // The reading lags: one that says 0 V while the comparator sees VBUS above
 // its 0.84 V step gives no supply, nor does a reading that fails.
 static bool test_pwr_vsafe0v_reading_stale_or_failed_gets_none(void) {
-    g_mock_adc_stale = true;
-    g_mock_adc_stale_mv = 0u;
-    UcsiPpm* ppm = mock_src_attach_at(1000u, true);
+    UcsiPpm* ppm = mock_src_attach_at(1000u, true, 0, 0u);
     TEST_ASSERT(g_mock_vbus_source_ons == 0u);
     ucsi_ppm_free(ppm);
-    g_mock_adc_fails = 1000u;
-    ppm = mock_src_attach_at(0u, true);
+    ppm = mock_src_attach_at(0u, true, -1, 1000u);
     TEST_ASSERT(g_mock_vbus_source_ons == 0u);
     ucsi_ppm_free(ppm);
     return true;
 }
 
 // After a Hard Reset the drain and the switch-on take the same vSafe0V: a
-// bus held at 0.6 V gets the supply back.
+// bus held at 0.6 V gets the supply back, one held at 0.81 V is not drained.
 static bool test_pe_src_recover_takes_0v6_by_the_reading(void) {
-    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
-    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
-    ppm->config.vbus_read_mv = mock_vbus_read_mv;
-    g_mock_time_ms = 0;
-    g_mock_vbus_mv = 0u;
-    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
-    g_mock_regs[Fusb302RegStatus0] = 0x03u;
-    mock_step(ppm, 150u);
-    for(unsigned i = 0u; i < 10u && g_mock_vbus_source_ons == 0u; i++) {
-        mock_step(ppm, 2u);
+    for(int held = 0; held < 2; held++) {
+        UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        ppm->config.vbus_read_mv = mock_vbus_read_mv;
+        g_mock_time_ms = 0;
+        g_mock_vbus_mv = 0u;
+        simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        mock_step(ppm, 150u);
+        for(unsigned i = 0u; i < 10u && g_mock_vbus_source_ons == 0u; i++) {
+            mock_step(ppm, 2u);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        simulate_vbus_changed(ppm, true);
+        simulate_hard_reset_rx(ppm);
+        mock_step(ppm, 30u);
+        TEST_ASSERT(!g_mock_vbus_source_last);
+        g_mock_vbus_mv = held ? 810u : 600u;
+        simulate_vbus_changed(ppm, false);
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        for(unsigned i = 0u; i < 20u && !ppm->pe_src_recover_drained; i++) {
+            mock_step(ppm, 2u);
+        }
+        TEST_ASSERT(ppm->pe_src_recover_drained == !held);
+        if(held) {
+            ucsi_ppm_free(ppm);
+            continue;
+        }
+        mock_step(ppm, 760u);
+        g_mock_vbus_source_ons = 0u;
+        for(unsigned i = 0u; i < 20u && g_mock_vbus_source_ons == 0u; i++) {
+            mock_step(ppm, 2u);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        ucsi_ppm_free(ppm);
     }
-    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
-    simulate_vbus_changed(ppm, true);
-    simulate_hard_reset_rx(ppm);
-    mock_step(ppm, 30u);
-    TEST_ASSERT(!g_mock_vbus_source_last);
-    g_mock_vbus_mv = 600u;
-    simulate_vbus_changed(ppm, false);
-    g_mock_vbus_mv = 600u;
-    g_mock_regs[Fusb302RegStatus0] = 0x03u;
-    for(unsigned i = 0u; i < 20u && !ppm->pe_src_recover_drained; i++) {
-        mock_step(ppm, 2u);
-    }
-    TEST_ASSERT(ppm->pe_src_recover_drained);
-    mock_step(ppm, 760u);
-    g_mock_vbus_source_ons = 0u;
-    for(unsigned i = 0u; i < 20u && g_mock_vbus_source_ons == 0u; i++) {
-        mock_step(ppm, 2u);
-    }
-    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
-    ucsi_ppm_free(ppm);
     return true;
 }
 

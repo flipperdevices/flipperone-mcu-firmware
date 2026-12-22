@@ -217,6 +217,13 @@ static bool pd_vbus_discharge_set(void* context, bool enable) {
     return power_bq2579x_vbus_pulldown_enable(instance->power, enable);
 }
 
+// Blocks on the power service; called only before our supply goes on and while
+// VBUS drains, when no frame is due (integration.md §6).
+static bool pd_vbus_read_mv(void* context, uint16_t* mv) {
+    Pd* instance = context;
+    return power_bq2579x_get_vbus_mv(instance->power, mv);
+}
+
 static bool pd_power_supply_set(void* context, uint16_t voltage_mv, uint16_t current_limit_ma) {
     Pd* instance = context;
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "supply %u mV %u mA", voltage_mv, current_limit_ma);
@@ -491,6 +498,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->callback_context = instance;
     config->vbus_source_set = pd_vbus_source_set;
     config->vbus_discharge_set = pd_vbus_discharge_set;
+    config->vbus_read_mv = pd_vbus_read_mv;
     config->power_supply_set = pd_power_supply_set;
     config->source_supply_settle_ms = PD_SUPPLY_SETTLE_MS;
     config->sink_limits_set = pd_sink_limits_set;

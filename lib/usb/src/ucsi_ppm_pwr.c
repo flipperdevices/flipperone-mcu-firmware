@@ -44,14 +44,6 @@ static UcsiPpmCmpResult pwr_vbus_above(UcsiPpm* ppm, UcsiPpmCmpOwner owner, uint
     return r;
 }
 
-static UcsiPpmCmpResult pwr_vbus_below(UcsiPpm* ppm, UcsiPpmCmpOwner owner, uint16_t voltage_mv, bool* below) {
-    const UcsiPpmCmpRequest req = {.mv = {ucsi_ppm_phy_vbus_threshold_mv(voltage_mv, false)}, .count = 1u};
-    UcsiPpmCmpOutcome out = {0};
-    const UcsiPpmCmpResult r = ucsi_ppm_cmp_measure(ppm, owner, &req, &out);
-    *below = r == UcsiPpmCmpDone && !out.above[0];
-    return r;
-}
-
 // Where VBUS may be for a supply at `voltage_mv`: its tolerance.
 static void pwr_tolerance(uint16_t voltage_mv, uint32_t* lo_mv, uint32_t* hi_mv) {
     const uint32_t off = (uint32_t)voltage_mv * UCSI_PPM_PWR_TOLERANCE_PCT / 100u;
@@ -70,8 +62,33 @@ static void pwr_window(uint16_t voltage_mv, uint16_t* lo_mv, uint16_t* hi_mv) {
     *hi_mv = ucsi_ppm_phy_vbus_threshold_mv((uint16_t)(hi > UINT16_MAX ? UINT16_MAX : hi), false);
 }
 
+// vSafe0V on the comparator. With the product's VBUS reading its step above
+// 0.8 V (0.84 V): read now, it bounds a reading that may lag. Without, its
+// step under (0.42 V).
+static uint16_t pwr_safe0v_threshold_mv(const UcsiPpm* ppm) {
+    return ucsi_ppm_phy_vbus_threshold_mv(UCSI_PPM_PWR_VSAFE0V_MV, ppm->config.vbus_read_mv != NULL);
+}
+
+// VBUS under the comparator's vSafe0V threshold is vSafe0V when the product's
+// reading, if it has one, says 0.8 V at most. A reading that fails is not.
+static bool pwr_safe0v_by_reading(UcsiPpm* ppm) {
+    if(ppm->config.vbus_read_mv == NULL) {
+        return true;
+    }
+    uint16_t mv = 0u;
+    if(!ppm->config.vbus_read_mv(ppm->config.hal_ctx, &mv)) {
+        UCSI_LOG_W(ppm, "vbus not readable for vSafe0V");
+        return false;
+    }
+    return mv <= UCSI_PPM_PWR_VSAFE0V_MV;
+}
+
 UcsiPpmCmpResult ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
-    return pwr_vbus_below(ppm, UcsiPpmCmpOwnerPeSafe0v, UCSI_PPM_PWR_VSAFE0V_MV, safe);
+    const UcsiPpmCmpRequest req = {.mv = {pwr_safe0v_threshold_mv(ppm)}, .count = 1u};
+    UcsiPpmCmpOutcome out = {0};
+    const UcsiPpmCmpResult r = ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerPeSafe0v, &req, &out);
+    *safe = r == UcsiPpmCmpDone && !out.above[0] && pwr_safe0v_by_reading(ppm);
+    return r;
 }
 
 static void pwr_source_on_cancel(UcsiPpm* ppm) {
@@ -153,7 +170,7 @@ static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, 
     // VBUS looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
     const UcsiPpmCmpRequest req = {
-        .mv = {ucsi_ppm_phy_vbus_threshold_mv(UCSI_PPM_PWR_VSAFE0V_MV, false)},
+        .mv = {pwr_safe0v_threshold_mv(ppm)},
         .count = 1u,
         .check_cc = check_cc,
     };
@@ -175,7 +192,7 @@ static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, 
             return cc;
         }
     }
-    if(out.above[0]) {
+    if(out.above[0] || !pwr_safe0v_by_reading(ppm)) {
         pwr_source_on_cancel(ppm);
         return UcsiPpmPwrVbusPresent;
     }
