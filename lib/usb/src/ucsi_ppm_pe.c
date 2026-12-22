@@ -74,6 +74,10 @@
 // How long the partner's VBUS may stay above vSafe0V after its PS_RDY said it
 // was off. Inside tNewSRC (275 ms), which also has to hold our supply's start.
 #define UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS       150u
+// The end of all the switch-on's checks after the partner's PS_RDY, start-
+// overs included: the VBUS wait and one measurement's grace, still inside
+// tNewSRC.
+#define UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS       (UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS + UCSI_PPM_CMP_GRACE_MS)
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
 #define UCSI_PPM_PE_SRC_RECOVER_MS 760u
 // tSrcRecover's maximum: the switch-on's checks after it, start-overs and
@@ -1573,6 +1577,11 @@ static bool pe_pr_swap_snk_assert_rp(UcsiPpm* ppm) {
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On in one switch-on, polled from the
 // tick until tPRSwapVbusOff.
 static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
+    // Checked before a pass that could switch the supply on.
+    if(pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS)) {
+        pe_error_recovery(ppm, "pr_swap: supply checks timed out");
+        return;
+    }
     const UcsiPpmPwrResult r = ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnPrSwap, pe_pr_swap_snk_assert_rp, NULL);
     switch(r) {
     case UcsiPpmPwrOk:
@@ -2019,7 +2028,8 @@ static bool pe_message_place(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg, boo
     case(int)UcsiPpmPePrSwapSrcWaitSourceOn:
         *started = true;
         *response = PeProtocolErrorRecovery;
-        *expected = ps_rdy;
+        // One PS_RDY: past the first, the swap is our switch-on's.
+        *expected = ps_rdy && (ppm->pe_state != (int)UcsiPpmPePrSwapSnkWaitForSourceOff || !ppm->pe_pr_swap_snk_source_off);
         break;
     case(int)UcsiPpmPePrSwapSnkSourceOn:
     case(int)UcsiPpmPePrSwapSrcTransitionToOff:
@@ -3361,8 +3371,11 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         if(ppm->pe_pr_swap_snk_source_off) {
-            // The switch-on's own next pass, a start-over at once.
-            const uint32_t poll = pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerSourceOn, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
+            // The switch-on's own next pass, a start-over at once; past the
+            // poll period the limit is all that is left of the wait.
+            const uint32_t poll = pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS) ?
+                                      pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS) :
+                                      pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerSourceOn, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
             const uint32_t on = ucsi_ppm_pwr_source_on_timeout_ms(ppm);
             return on < poll ? on : poll;
         }
