@@ -850,6 +850,28 @@ static bool test_init_refuses_an_empty_identity(void) {
     return true;
 }
 
+// Init holds a PDO list to what SET_PDOS does: every PDO a Fixed supply
+// with a current.
+static bool test_init_refuses_pdo_lists_set_pdos_refuses(void) {
+    for(unsigned k = 0u; k < 3u; k++) {
+        UcsiPpm* ppm = ucsi_ppm_alloc();
+        UcsiPpmConfig cfg;
+        make_valid_config(&cfg);
+        cfg.source_current_step_ma = 40u;
+        if(k == 0u) {
+            cfg.source_caps.pdos[0] &= ~0x3FFu;
+        } else if(k == 1u) {
+            cfg.sink_caps.pdos[0] &= ~0x3FFu;
+        } else {
+            cfg.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 2000, false, false, false, false) | (2u << 30);
+            cfg.source_caps.count = 2u;
+        }
+        TEST_ASSERT(ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusInvalidConfig);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 static bool test_init_validates_i2c_addr(void) {
     UcsiPpm* ppm = ucsi_ppm_alloc();
     UcsiPpmConfig cfg;
@@ -4016,16 +4038,45 @@ static bool test_tc_detach_reattach_full_cycle(void) {
     return true;
 }
 
+static int find_fifo_burst_by_msg_type(uint8_t msg_type);
+
 static bool test_tc_vbus_lost_in_attached_src_no_detach(void) {
     // A source drives VBUS itself and detects detach on CC, so VBUSOK going
-    // low is no detach.
-    UcsiPpm* ppm = mock_attach(true);
+    // low is no detach: here on a supply never yet seen up.
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    g_mock_vbus_source_dead = true;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_time_ms = 150;
+    ucsi_ppm_tick(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) < 0);
 
     simulate_vbus_changed(ppm, false);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
 
+    g_mock_vbus_source_dead = false;
     ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The policy engine's own look at VBUS before Source_Capabilities is a
+// sighting as the interrupt's is: with the rise's interrupt lost, a fall
+// after the capabilities went out is still our supply lost (type-c.md).
+static bool test_tc_vbus_lost_after_caps_is_error_recovery(void) {
+    for(unsigned irq = 0u; irq < 2u; irq++) {
+        UcsiPpm* ppm = mock_attach(true);
+        TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
+        if(irq) {
+            simulate_vbus_changed(ppm, true);
+        }
+        simulate_vbus_changed(ppm, false);
+        TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+        TEST_ASSERT(!g_mock_vbus_source_last);
+        ucsi_ppm_free(ppm);
+    }
     return true;
 }
 
@@ -17571,6 +17622,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_init_double),
     TEST_ENTRY(test_init_validates_callbacks),
     TEST_ENTRY(test_init_refuses_an_empty_identity),
+    TEST_ENTRY(test_init_refuses_pdo_lists_set_pdos_refuses),
     TEST_ENTRY(test_init_validates_i2c_addr),
     TEST_ENTRY(test_init_validates_pdo),
     TEST_ENTRY(test_init_validates_power_source),
@@ -17731,6 +17783,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_attach_wait_timeout_restarts_toggle),
     TEST_ENTRY(test_tc_detach_reattach_full_cycle),
     TEST_ENTRY(test_tc_vbus_lost_in_attached_src_no_detach),
+    TEST_ENTRY(test_tc_vbus_lost_after_caps_is_error_recovery),
 
     TEST_ENTRY(test_prl_init_zero_state),
     TEST_ENTRY(test_prl_send_stamps_msg_id_zero),
