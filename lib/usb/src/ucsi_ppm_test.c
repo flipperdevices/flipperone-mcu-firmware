@@ -16702,6 +16702,140 @@ static void mock_bus_up_and_back(UcsiPpm* ppm, const bool* below, const uint32_t
     g_mock_vbus_mv = 810u;
 }
 
+// A second Hard Reset inside the first one's drain: the drain starts over,
+// its age counted afresh, so a reading of 0.6 V from before does not drain a
+// bus at 0.81 V.
+static bool test_pe_second_hard_reset_drains_afresh(void) {
+    UcsiPpm* ppm = mock_src_attach_at(600u, true, 600, 0u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    mock_adc_lag(ppm, 40u, 600u);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    g_mock_vbus_mv = 600u;
+    simulate_vbus_changed(ppm, false);
+    for(unsigned i = 0u; i < 10u && !ppm->pwr_drain_below; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(ppm->pwr_drain_below);
+    mock_step(ppm, 12u);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    // The reading's last round, just before the bus came back to 0.81 V.
+    mock_adc_lag(ppm, 40u, 600u);
+    g_mock_vbus_mv = 810u;
+    for(unsigned i = 0u; i < 40u && !ppm->pe_src_recover_drained; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(!ppm->pe_src_recover_drained);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A second Hard Reset while the first one's switch-on waits for its reading:
+// the second switch-on counts its age afresh, so a reading of 0.6 V taken
+// before the bus came back to 0.81 V gives no supply.
+static bool test_pe_second_hard_reset_switches_on_afresh(void) {
+    UcsiPpm* ppm = mock_src_attach_at(600u, true, 600, 0u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    mock_adc_lag(ppm, 40u, 600u);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    g_mock_vbus_mv = 600u;
+    simulate_vbus_changed(ppm, false);
+    for(unsigned i = 0u; i < 50u && !ppm->pe_src_recover_drained; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    mock_step(ppm, 760u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(ppm->pwr_on_below);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    for(unsigned i = 0u; i < 50u && !ppm->pe_src_recover_drained; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    g_mock_vbus_source_ons = 0u;
+    mock_step(ppm, 758u);
+    mock_adc_lag(ppm, 40u, 600u);
+    g_mock_vbus_mv = 810u;
+    mock_step(ppm, 2u);
+    for(unsigned i = 0u; i < 28u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The leaking sink after a Hard Reset, the product refusing the discharge's
+// off once or twice as our supply is to go on: the discharge stays on until
+// the switch-on's own retry takes it off, so the bus is still at 0.6 V then
+// and the supply comes back.
+static bool test_pe_src_recover_leak_survives_a_refused_discharge_off(void) {
+    for(unsigned refusals = 1u; refusals <= 2u; refusals++) {
+        UcsiPpm* ppm = mock_src_attach_at(600u, true, 600, 0u);
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        simulate_vbus_changed(ppm, true);
+        g_mock_vbus_leak_mv = 1700u;
+        simulate_hard_reset_rx(ppm);
+        mock_step(ppm, 30u);
+        simulate_vbus_changed(ppm, false);
+        for(unsigned i = 0u; i < 60u && !ppm->pe_src_recover_drained; i++) {
+            mock_step(ppm, 2u);
+        }
+        TEST_ASSERT(ppm->pe_src_recover_drained);
+        g_mock_vbus_source_ons = 0u;
+        g_mock_discharge_off_refusals = refusals;
+        for(unsigned i = 0u; i < 500u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+            mock_txns_reset();
+            mock_step(ppm, 2u);
+        }
+        TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery);
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// PR_Swap to source with a reading as old as the product says, the
+// partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
+// goes on; with 160 ms it would go on past tNewSRC (275 ms), so the swap ends
+// in Error Recovery with none.
+static bool test_pe_pr_swap_to_source_bounded_by_tnewsrc(void) {
+    static const uint16_t ages[] = {40u, 160u};
+    for(unsigned k = 0u; k < 2u; k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        mock_adc_lag(ppm, ages[k], 2000u);
+        g_mock_vbus_mv = 2000u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_mock_vbus_source_ons = 0u;
+        const uint32_t start = g_mock_time_ms;
+        mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        for(unsigned i = 1u; i < 400u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+            if(i == 140u) {
+                g_mock_vbus_mv = 600u;
+            }
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+        }
+        if(k == 0u) {
+            TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        } else {
+            TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u || g_mock_vbus_source_at_ms - start <= 225u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 static bool test_pwr_reading_age_counts_from_the_bus_back_under(void) {
     // The drain after a Hard Reset.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
@@ -17565,6 +17699,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_recover_keeps_the_discharge_for_a_leak),
     TEST_ENTRY(test_pe_pr_swap_to_source_waits_out_a_lagging_reading),
     TEST_ENTRY(test_pwr_reading_age_counts_from_the_bus_back_under),
+    TEST_ENTRY(test_pe_second_hard_reset_drains_afresh),
+    TEST_ENTRY(test_pe_second_hard_reset_switches_on_afresh),
+    TEST_ENTRY(test_pe_src_recover_leak_survives_a_refused_discharge_off),
+    TEST_ENTRY(test_pe_pr_swap_to_source_bounded_by_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
