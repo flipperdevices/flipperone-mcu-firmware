@@ -127,8 +127,13 @@ bool power_get_battery_info(Power* instance, PowerBatteryInfo* info);
 const char* power_battery_type_name(PowerBatteryType battery_type);
 
 /** Power off after time_s without a key press or a touch: 0 never, at most
- * an hour. Kept in NVM. */
+ * an hour. Applies at once and restarts the countdown; a failed NVM write
+ * still applies it, until a reset. */
 void power_auto_off_set_time(Power* instance, uint32_t time_s);
+
+/** power_auto_off_set_time(), and true when the time is kept in NVM: false
+ * when the new time is active only until a reset. */
+bool power_auto_off_set_time_kept(Power* instance, uint32_t time_s);
 
 uint32_t power_auto_off_get_time(Power* instance);
 
