@@ -36,7 +36,8 @@ typedef enum {
     // Back after a Hard Reset (PE_SRC_Transition_to_default): Rp still on,
     // the same checks.
     UcsiPpmPwrOnRecover,
-    // PR_Swap from Sink: Rd until `prepare` puts Rp on, so CC is not checked.
+    // PR_Swap from Sink: Rd until `prepare` puts Rp on, so CC is checked
+    // only after it.
     UcsiPpmPwrOnPrSwap,
 } UcsiPpmPwrOnMode;
 
@@ -57,9 +58,10 @@ typedef enum {
 typedef bool (*UcsiPpmPwrPrepareFn)(UcsiPpm* ppm);
 
 // Our supply on at vSafe5V, one transaction polled from the tick
-// (docs/type-c.md §9): VBUS against vSafe0V, then, with our Rp on (`mode`
-// not PR_Swap), CC read again on the watch; then `prepare`, the discharge
-// path off and the supply on, in the pass that read answers. Each CC
+// (docs/type-c.md §9): VBUS against vSafe0V (with CC, our Rp on), then in
+// a PR_Swap `prepare`, once, which puts our Rp on; then CC read again on the
+// watch, and the discharge path off and the supply on in the pass that read
+// answers. Each CC
 // sample is judged whole: a busy line reads again, VBUS-OK high is
 // VbusPresent, no Rd for the Rp on is CcInvalid (the reason in
 // `*cc_reason`). A VBUS-OK edge or a CC event meanwhile

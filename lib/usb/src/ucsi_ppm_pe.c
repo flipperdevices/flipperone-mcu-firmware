@@ -3313,13 +3313,12 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             } else if(pe_vbus_poll_expired(ppm, look == UcsiPpmCmpPending, UcsiPpmCmpOwnerPeSafe0v, UCSI_PPM_PE_SAFE0V_MS)) {
                 pe_error_recovery(ppm, "hard reset: vbus did not reach vSafe0V in time");
             }
+        } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MAX_MS)) {
+            // The checks before the supply, start-overs and all, end inside
+            // tSrcRecover's maximum: a pass woken later has no supply to give.
+            pe_error_recovery(ppm, "hard reset: supply checks timed out");
         } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MS)) {
             pe_src_recover_done(ppm);
-            // Still here: the checks before the supply are under way, all
-            // their start-overs inside tSrcRecover's maximum.
-            if(ppm->pe_state == (int)UcsiPpmPeSrcRecover && pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MAX_MS)) {
-                pe_error_recovery(ppm, "hard reset: supply checks timed out");
-            }
         }
         break;
     default:
@@ -3362,7 +3361,10 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         if(ppm->pe_pr_swap_snk_source_off) {
-            return pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerSourceOn, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
+            // The switch-on's own next pass, a start-over at once.
+            const uint32_t poll = pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerSourceOn, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
+            const uint32_t on = ucsi_ppm_pwr_source_on_timeout_ms(ppm);
+            return on < poll ? on : poll;
         }
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_OFF_MS);
     case(int)UcsiPpmPePrSwapSnkSourceOn: {

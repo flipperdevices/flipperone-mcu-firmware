@@ -10381,6 +10381,23 @@ static bool test_pe_snk_one_request_is_out_at_a_time(void) {
     return true;
 }
 
+// The partner of a PR_Swap to source has put Rd on by its PS_RDY: CC
+// reads the Rd level for our Rp once that goes on.
+static void mock_pr_swap_partner_rd(const UcsiPpm* ppm) {
+    static const uint8_t rd_level[] = {0x01u, 0x02u, 0x03u};
+    const uint8_t rp = (uint8_t)ppm->config.source_rp_current;
+    g_mock_regs[Fusb302RegStatus0] = (uint8_t)((g_mock_regs[Fusb302RegStatus0] & ~0x03u) | (rp < 3u ? rd_level[rp] : 0x01u));
+}
+
+// A PR_Swap to source past VBUS read at vSafe0V: our Rp goes on and CC is
+// read again on it a settle later, then the supply.
+static void mock_pr_swap_until_supply(UcsiPpm* ppm) {
+    for(unsigned i = 0u; i < 20u && ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff; i++) {
+        g_mock_time_ms += 1u;
+        ucsi_ppm_tick(ppm);
+    }
+}
+
 // The partner's PS_RDY says its VBUS is off; our supply goes on only once
 // the comparator says so too.
 static bool test_pe_pr_swap_snk_waits_for_vbus_off_before_sourcing(void) {
@@ -10400,8 +10417,10 @@ static bool test_pe_pr_swap_snk_waits_for_vbus_off_before_sourcing(void) {
     TEST_ASSERT(g_mock_vbus_source_calls == 0);
 
     g_mock_vbus_mv = 0u;
+    mock_pr_swap_partner_rd(ppm);
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm);
+    mock_pr_swap_until_supply(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     TEST_ASSERT(g_mock_vbus_source_calls == 1);
     TEST_ASSERT(g_mock_vbus_source_last);
@@ -10741,7 +10760,9 @@ static bool test_pe_pr_swap_roles_not_in_the_chip_is_error_recovery(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     g_mock_vbus_mv = 0u;
+    mock_pr_swap_partner_rd(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
     s0.vbusok = 1u;
@@ -10768,7 +10789,9 @@ static bool test_pe_pr_swap_ps_rdy_the_chip_never_took_is_error_recovery(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     g_mock_vbus_mv = 0u;
+    mock_pr_swap_partner_rd(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
     s0.vbusok = 1u;
@@ -11095,7 +11118,9 @@ static bool test_pe_pr_swap_full_snk_to_src_flow(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
 
     g_mock_vbus_mv = 0u; // the partner's supply is off
+    mock_pr_swap_partner_rd(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     TEST_ASSERT(ppm->tc_role_is_src);
     TEST_ASSERT(g_mock_vbus_source_calls >= 1);
@@ -11141,7 +11166,9 @@ static bool test_pe_pr_swap_back_to_source_starts_unacknowledged(void) {
     TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     g_mock_vbus_mv = 0u; // the partner's supply is off
+    mock_pr_swap_partner_rd(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
     Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
     s0.vbusok = 1u;
@@ -15809,7 +15836,8 @@ static UcsiPpm* g_edge_port;
 static int g_edge_change;
 static UcsiPpmStatus mock_edge_during_cc_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
     const bool status = g_mock_txn_count != 0u && g_mock_txns[g_mock_txn_count - 1u].data[0] == Fusb302RegStatus0 && len == 1u;
-    if(g_edge_change != 0 && status && !(g_mock_regs[Fusb302RegMeasure] & 0x40u)) {
+    // On CC with our Rp on.
+    if(g_edge_change != 0 && status && !(g_mock_regs[Fusb302RegMeasure] & 0x40u) && (g_mock_regs[Fusb302RegSwitches0] & 0xC0u)) {
         if(g_edge_change == 3) {
             // The line busy for this read alone, no interrupt.
             const uint8_t was = g_mock_regs[Fusb302RegStatus0];
@@ -16196,7 +16224,11 @@ static bool test_pe_src_recover_requires_rd_at_first_sample(void) {
 // SWITCHES0 write), after VBUS was read at vSafe0V.
 static UcsiPpm* g_rise_port;
 static bool g_rise_on_rp;
+static unsigned g_rp_writes;
 static UcsiPpmStatus mock_rise_on_rp_write(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
+    if(len == 2u && data[0] == Fusb302RegSwitches0 && (data[1] & 0xC0u)) {
+        g_rp_writes++;
+    }
     if(g_rise_on_rp && len == 2u && data[0] == Fusb302RegSwitches0 && (data[1] & 0xC0u)) {
         g_rise_on_rp = false;
         g_mock_vbus_mv = 5000u;
@@ -16208,9 +16240,11 @@ static UcsiPpmStatus mock_rise_on_rp_write(void* ctx, uint8_t addr, const uint8_
 }
 
 // PR_Swap to source: the bus is checked again once our Rp is on, and VBUS
-// up by then keeps our supply off; with the bus quiet it goes on.
+// up by then keeps our supply off; with the bus quiet it goes on. A busy
+// read on the way, or VBUS that comes and goes, costs a start-over, due at
+// once, not a second Rp.
 static bool test_pe_pr_swap_to_source_vbus_up_at_rp_gets_no_supply(void) {
-    for(int rise = 0; rise <= 1; rise++) {
+    for(int rise = 0; rise <= 3; rise++) {
         UcsiPpm* ppm = mock_snk_ready();
         ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
         TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
@@ -16218,15 +16252,37 @@ static bool test_pe_pr_swap_to_source_vbus_up_at_rp_gets_no_supply(void) {
         g_mock_vbus_mv = 0u;
         g_mock_regs[Fusb302RegStatus0] = 0x03u;
         g_rise_port = ppm;
-        g_rise_on_rp = rise != 0;
+        g_rise_on_rp = rise == 1 || rise == 3;
+        g_rp_writes = 0u;
         g_mock_vbus_source_ons = 0u;
         ppm->config.i2c_write = mock_rise_on_rp_write;
+        if(rise == 2) {
+            g_edge_port = ppm;
+            g_edge_change = 3;
+            ppm->config.i2c_read = mock_edge_during_cc_read;
+        }
         simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        if(rise == 2) {
+            TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnAgain);
+            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+        }
+        if(rise == 3) {
+            mock_step(ppm, 12u);
+            TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+            g_mock_vbus_mv = 0u;
+            g_mock_regs[Fusb302RegStatus0] &= (uint8_t)~0x80u;
+            g_mock_regs[Fusb302RegInterrupt] = 0x80u;
+            ucsi_ppm_notify_fusb302_irq(ppm);
+        }
         for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
             mock_step(ppm, 1u);
         }
         TEST_ASSERT(!g_rise_on_rp);
-        TEST_ASSERT(g_mock_vbus_source_ons == (rise ? 0u : 1u));
+        TEST_ASSERT(g_edge_change == 0);
+        TEST_ASSERT(g_mock_vbus_source_ons == (rise == 1 ? 0u : 1u));
+        TEST_ASSERT(g_rp_writes == 1u);
+        g_edge_change = 0;
+        ppm->config.i2c_read = mock_i2c_read_fn;
         ppm->config.i2c_write = mock_i2c_write_fn;
         ucsi_ppm_free(ppm);
     }
@@ -16402,7 +16458,9 @@ static bool test_pe_pr_swap_snk_source_on_timeout_is_error_recovery(void) {
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     g_mock_vbus_mv = 0u; // the partner's supply is off
     g_mock_vbus_source_dead = true; // and ours never comes up
+    mock_pr_swap_partner_rd(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
 
     Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);

@@ -303,6 +303,8 @@ struct UcsiPpm {
     // again.
     uint8_t pwr_on_phase;
     bool pwr_on_check_cc;
+    // A PR_Swap's prepare step has run: our Rp is on.
+    bool pwr_on_prepared;
     bool pwr_on_disturbed;
     // Confirming: VBUS read at vSafe0V then; the reading stands for
     // UCSI_PPM_PWR_VSAFE0V_AGE_MS.

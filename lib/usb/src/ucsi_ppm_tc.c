@@ -729,7 +729,10 @@ static uint32_t tc_state_timeout_ms(const UcsiPpm* ppm) {
         // arrives as I_VBUSOK, so only the give-up is left.
         if(ppm->tc_role_is_src) {
             const uint32_t give_up = tc_remaining_ms(ppm, ppm->tc_attach_wait_start_ms, UCSI_PPM_TC_VBUS_OFF_MS);
-            return give_up < UCSI_PPM_TC_VBUS_POLL_MS ? give_up : UCSI_PPM_TC_VBUS_POLL_MS;
+            const uint32_t next = give_up < UCSI_PPM_TC_VBUS_POLL_MS ? give_up : UCSI_PPM_TC_VBUS_POLL_MS;
+            // The switch-on's own next pass, a start-over at once.
+            const uint32_t on = ucsi_ppm_pwr_source_on_timeout_ms(ppm);
+            return on < next ? on : next;
         }
         return tc_remaining_ms(ppm, ppm->tc_attach_wait_start_ms, UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS);
     }

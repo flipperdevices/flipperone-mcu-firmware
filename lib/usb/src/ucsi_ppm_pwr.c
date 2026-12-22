@@ -118,19 +118,36 @@ static UcsiPpmPwrResult pwr_judge_cc(UcsiPpm* ppm, const UcsiPpmPhyCcSample* cc,
     return UcsiPpmPwrOk;
 }
 
-static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
-static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare);
+static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, const char** cc_reason);
+static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm);
+
+static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
 
 UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
+    if(mode != UcsiPpmPwrOnPrSwap) {
+        ppm->pwr_on_prepared = false;
+    }
+    const UcsiPpmPwrResult r = pwr_source_on_step(ppm, mode, prepare, cc_reason);
+    // A PR_Swap's prepare step runs once: it stays done while the swap asks
+    // again over VBUS still up, and goes with the switch-on's end.
+    if(r != UcsiPpmPwrPending && r != UcsiPpmPwrVbusPresent) {
+        ppm->pwr_on_prepared = false;
+    }
+    return r;
+}
+
+static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
     // An event since the checks began, or a reading that did not count:
     // they are made again, from VBUS.
     if(ppm->pwr_on_disturbed || ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnAgain) {
         pwr_source_on_cancel(ppm);
     }
-    const bool check_cc = mode != UcsiPpmPwrOnPrSwap;
+    // Our Rp on: at attach and after a Hard Reset all along, in a PR_Swap
+    // once its prepare step has put it there.
+    const bool check_cc = mode != UcsiPpmPwrOnPrSwap || ppm->pwr_on_prepared;
     ppm->pwr_on_check_cc = check_cc;
     if(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming) {
-        return pwr_source_on_confirm(ppm, prepare, cc_reason);
+        return pwr_source_on_confirm(ppm, cc_reason);
     }
     ppm->pwr_on_phase = (uint8_t)UcsiPpmPwrOnMeasuring;
     // VBUS looked at now, not at some earlier step: the bus may have been
@@ -162,21 +179,28 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, Ucs
         pwr_source_on_cancel(ppm);
         return UcsiPpmPwrVbusPresent;
     }
-    if(check_cc) {
-        // Our Rp is on, and the comparator left CC for VBUS: a partner gone
-        // meanwhile may raise no edge (at Rp 3 A BC_LVL reads an open pin as
-        // Rd). CC is read on the watch again before the supply goes on.
-        ppm->pwr_on_phase = (uint8_t)UcsiPpmPwrOnConfirming;
-        ppm->pwr_on_vbus_ok_at_ms = out.read_at_ms;
-        return UcsiPpmPwrPending;
+    if(!check_cc) {
+        // A PR_Swap: Rd until now, our Rp goes on here, VBUS read at
+        // vSafe0V. The bus may move while it does.
+        if(prepare != NULL && !prepare(ppm)) {
+            pwr_source_on_cancel(ppm);
+            return UcsiPpmPwrAborted;
+        }
+        ppm->pwr_on_prepared = true;
+        ppm->pwr_on_check_cc = true;
     }
-    pwr_source_on_cancel(ppm);
-    return pwr_supply_on(ppm, prepare);
+    // Our Rp is on, and the comparator left CC for VBUS: a partner gone
+    // meanwhile may raise no edge (at Rp 3 A BC_LVL reads an open pin as
+    // Rd), nor may VBUS come up. CC is read on the watch again before the
+    // supply goes on.
+    ppm->pwr_on_phase = (uint8_t)UcsiPpmPwrOnConfirming;
+    ppm->pwr_on_vbus_ok_at_ms = out.read_at_ms;
+    return UcsiPpmPwrPending;
 }
 
 // The switch-on's last step: CC read on the watch since VBUS was, while
 // that reading still stands, and judged whole: then the supply.
-static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
+static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, const char** cc_reason) {
     if((uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms) > UCSI_PPM_PWR_VSAFE0V_AGE_MS) {
         // VBUS read too long ago to stand for now.
         return pwr_source_on_again(ppm);
@@ -190,7 +214,7 @@ static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn 
         return r;
     }
     pwr_source_on_cancel(ppm);
-    return pwr_supply_on(ppm, prepare);
+    return pwr_supply_on(ppm);
 }
 
 uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
@@ -207,14 +231,12 @@ uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
     }
     // Confirming: the comparator's deadline wakes us for the read, this one
     // if it never comes.
+    // The reading still stands at its last millisecond.
     const uint32_t age = (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms);
-    return age >= UCSI_PPM_PWR_VSAFE0V_AGE_MS ? 0u : UCSI_PPM_PWR_VSAFE0V_AGE_MS - age;
+    return age > UCSI_PPM_PWR_VSAFE0V_AGE_MS ? 0u : UCSI_PPM_PWR_VSAFE0V_AGE_MS + 1u - age;
 }
 
-static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare) {
-    if(prepare != NULL && !prepare(ppm)) {
-        return UcsiPpmPwrAborted;
-    }
+static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm) {
     if(!ucsi_ppm_pwr_discharge(ppm, false)) {
         UCSI_LOG_W(ppm, "supply on: the discharge path did not go off");
         return UcsiPpmPwrFailed;
@@ -289,6 +311,7 @@ static bool pwr_discharge_off_owed(const UcsiPpm* ppm) {
 
 void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
     pwr_source_on_cancel(ppm);
+    ppm->pwr_on_prepared = false;
     if(ppm->pwr_source_on || ppm->pwr_off_pending) {
         (void)ucsi_ppm_pwr_source_off(ppm);
     }
