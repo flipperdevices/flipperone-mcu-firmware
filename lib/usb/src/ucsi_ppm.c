@@ -64,7 +64,8 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
     if(ucsi_ppm_pdo_list_fault(&c->source_caps, &at) || ucsi_ppm_pdo_list_fault(&c->sink_caps, &at)) {
         return false;
     }
-    if(!ucsi_ppm_pdo_currents_at_least(&c->sink_caps, c->sink_min_current_ma)) {
+    // A Request carries currents in 10 mA.
+    if(c->sink_min_current_ma % 10u != 0u || !ucsi_ppm_pdo_currents_at_least(&c->sink_caps, c->sink_min_current_ma)) {
         return false;
     }
     if(!ucsi_ppm_pdo_source_voltages_separable(&c->source_caps)) {

@@ -30,6 +30,10 @@ typedef struct {
     // in place of its GoodCRC parks this one for a retry and is a Protocol
     // Error for any other (docs/protocol.md §4). The PHY ignores it.
     bool ams_first;
+    // Set by PE on a frame that is late past `write_by_ms`: the PHY does not
+    // begin its write to the chip then, and answers Busy.
+    bool write_by;
+    uint32_t write_by_ms;
 } UcsiPpmPhyPdMsg;
 
 // Message Type field of the PD Message Header (PD R3.2 Tables 6.4 and 6.5).
@@ -589,7 +593,7 @@ struct UcsiPpm {
     bool pe_src_accept_acked;
     uint32_t pe_src_accept_acked_at_ms;
     bool pe_src_supply_commanded;
-    // From where tSrcTransReq counts: the Accept's GoodCRC, or its write.
+    // From where tSrcTransReq counts: the Accept's write to the chip.
     uint32_t pe_src_accept_at_ms;
     // SrcTransitionSupply: PS_RDY is queued; the contract waits for it to
     // reach the partner.

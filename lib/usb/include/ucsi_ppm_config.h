@@ -140,8 +140,8 @@ typedef struct {
      * least the current our sink_caps entry at it asks for; 0 picks the most
      * power. See docs/policy-engine.md §2. */
     uint16_t sink_preferred_mv;
-    /** The least input current limit the product can hold as a sink, mA; 0
-     * for none. A sink PDO under it, configured or set by SET_PDOS, and a
+    /** The least input current limit the product can hold as a sink, mA, a
+     * multiple of 10; 0 for none. A sink PDO under it, configured or set by SET_PDOS, and a
      * SET_POWER_LEVEL current under it are refused; a source that offers
      * less is asked for what it offers with Capability Mismatch. */
     uint16_t sink_min_current_ma;

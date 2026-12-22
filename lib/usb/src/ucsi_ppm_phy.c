@@ -503,6 +503,11 @@ UcsiPpmStatus ucsi_ppm_phy_send_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg
     if(fs != UcsiPpmStatusOk) {
         return fs;
     }
+    // The flush took the bus, however long that was: a frame with a
+    // deadline is looked at again before the write that starts it.
+    if(msg->write_by && (int32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - msg->write_by_ms) >= 0) {
+        return UcsiPpmStatusBusy;
+    }
 
     uint8_t buf[PHY_TX_FRAME_MAX];
     const size_t len = phy_build_frame(buf, msg, true);

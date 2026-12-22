@@ -54,7 +54,10 @@
 // within it of the Accept's GoodCRC. Ours is written no later than a write's
 // way to the wire before it.
 #define UCSI_PPM_PE_SRC_TRANS_REQ_MS   325u
-#define UCSI_PPM_PE_TX_WIRE_MS         2u
+// What the write may take after the last look at the clock: the wait for
+// the bus the chip shares, 17 ms at the longest measured, and the frame's
+// start on the wire.
+#define UCSI_PPM_PE_TX_WIRE_MS         20u
 #define UCSI_PPM_PE_SOURCE_CAP_MS      150u // tTypeCSendSourceCap nominal
 // tSinkRequest (PD R3.2 §7.31.4.1), a minimum.
 #define UCSI_PPM_PE_SINK_REQUEST_MS    100u
@@ -217,6 +220,12 @@ static const char* pe_state_str(int state) {
 static void pe_set_state(UcsiPpm* ppm, int new_state) {
     if(ppm->pe_state == new_state) return;
     UCSI_LOG_I(ppm, "%s -> %s", pe_state_str(ppm->pe_state), pe_state_str(new_state));
+    if(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply && ppm->pe_src_ps_rdy_sent && !ppm->pe_src_ps_rdy_written) {
+        // The transition's PS_RDY the chip has not taken ends with it,
+        // whatever ends it: outside this state nothing holds it back.
+        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_PS_RDY, false);
+        ppm->pe_src_ps_rdy_sent = false;
+    }
     ppm->pe_state = new_state;
     ppm->pe_ams_started = false;
     // PE_SRC_Wait_New_Capabilities is a posture of SrcSendCapabilities and
@@ -388,6 +397,9 @@ static void pe_request_soft_reset(UcsiPpm* ppm) {
 
 static void pe_request_hard_reset(UcsiPpm* ppm) {
     UCSI_LOG_W(ppm, "hard reset (state=%d, counter=%u)", ppm->pe_state, (unsigned)ppm->pe_hard_reset_counter);
+    // Nothing of the exchange being reset may follow, the signalling sent
+    // or the budget for it spent.
+    ucsi_ppm_prl_cancel_unsent(ppm);
     if(ppm->pe_hard_reset_counter > UCSI_PPM_PE_HARD_RESET_MAX) {
         if(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities) {
             // The source is non-responsive (PD R3.2 §9.2.4.8). Not Error: a
@@ -406,8 +418,6 @@ static void pe_request_hard_reset(UcsiPpm* ppm) {
         pe_to_error(ppm);
         return;
     }
-    // Nothing of the exchange being reset may follow the signalling.
-    ucsi_ppm_prl_cancel_unsent(ppm);
     if(ucsi_ppm_phy_send_hard_reset(ppm) != UcsiPpmStatusOk) {
         pe_to_error(ppm);
         return;
@@ -1094,6 +1104,19 @@ static uint32_t pe_src_transition_remaining_ms(const UcsiPpm* ppm) {
     return since >= wait ? 0u : wait - since;
 }
 
+// When a write of our PS_RDY must have begun by: tSrcTransReq from the
+// Accept's write to the chip, the earliest its GoodCRC can have ended (the
+// GoodCRC's own interrupt may be served late), less the write's way to
+// the wire.
+static uint32_t pe_src_ps_rdy_write_by_ms(const UcsiPpm* ppm) {
+    return ppm->pe_src_accept_at_ms + UCSI_PPM_PE_SRC_TRANS_REQ_MS - UCSI_PPM_PE_TX_WIRE_MS;
+}
+
+static uint32_t pe_src_ps_rdy_write_remaining_ms(const UcsiPpm* ppm) {
+    const int32_t left = (int32_t)(pe_src_ps_rdy_write_by_ms(ppm) - ppm->config.time_ms(ppm->config.hal_ctx));
+    return left > 0 ? (uint32_t)left : 0u;
+}
+
 static void pe_src_command_supply(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply || ppm->pe_src_supply_commanded) {
         return;
@@ -1101,27 +1124,20 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
     if(pe_src_transition_remaining_ms(ppm) != 0u) {
         return;
     }
-    ppm->pe_src_supply_commanded = true;
-    // tSrcTransition is over, so the Accept is written: without a GoodCRC
-    // seen, the write is where the count starts, the earlier of the two.
-    ppm->pe_src_accept_at_ms = ppm->pe_src_accept_acked_at_ms;
-    if(!ppm->pe_src_accept_acked) {
-        (void)ucsi_ppm_prl_tx_written(ppm, &ppm->pe_src_accept_at_ms);
+    // Not for a transition there is no time left to finish (a worker
+    // that came back late): the supply stays where it is.
+    if(pe_src_ps_rdy_write_remaining_ms(ppm) == 0u) {
+        UCSI_LOG_W(ppm, "tSrcTransReq over before the supply was told to move");
+        pe_request_hard_reset(ppm);
+        return;
     }
+    ppm->pe_src_supply_commanded = true;
     const uint16_t voltage_mv = ppm->pe_src_pending_voltage_mv;
     const uint16_t current_ma = ppm->pe_src_pending_current_ma;
     if(ucsi_ppm_pwr_source_set(ppm, voltage_mv, current_ma) != UcsiPpmStatusOk) {
         UCSI_LOG_W(ppm, "supply refused %u mV %u mA", (unsigned)voltage_mv, (unsigned)current_ma);
         pe_request_hard_reset(ppm);
     }
-}
-
-// Milliseconds a write of our PS_RDY may still begin in: tSrcTransReq from
-// the Accept, less the write's way to the wire.
-static uint32_t pe_src_ps_rdy_write_remaining_ms(const UcsiPpm* ppm) {
-    const uint32_t limit = UCSI_PPM_PE_SRC_TRANS_REQ_MS - UCSI_PPM_PE_TX_WIRE_MS;
-    const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_src_accept_at_ms);
-    return since >= limit ? 0u : limit - since;
 }
 
 // PS_RDY needs our supply confirmed at the new voltage by the Power Path:
@@ -1144,7 +1160,15 @@ static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
         return;
     }
     if(!ppm->pe_src_ps_rdy_sent) {
-        if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
+        // The deadline goes with the frame: the PHY looks at the clock once
+        // more with the chip's transmit FIFO flushed, before the write.
+        UcsiPpmPhyPdMsg msg = {
+            .sop_type = UcsiPpmPhySopTypeSop,
+            .header = pe_make_header(ppm, PD_MSG_TYPE_PS_RDY, 0u),
+            .write_by = true,
+            .write_by_ms = pe_src_ps_rdy_write_by_ms(ppm),
+        };
+        if(ucsi_ppm_prl_send_message(ppm, &msg) != UcsiPpmStatusOk) {
             pe_to_error(ppm);
             return;
         }
@@ -3135,6 +3159,11 @@ void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 }
 
 void ucsi_ppm_pe_on_tx_written(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    const bool accept = (msg->header & PD_HDR_MSG_TYPE_MASK) == PD_MSG_TYPE_ACCEPT && (msg->header & (PD_HDR_NUM_OBJ_MASK | PD_HDR_EXTENDED_BIT)) == 0u;
+    if(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply && accept) {
+        // tSrcTransReq counts from here, a retry after a collision anew.
+        ppm->pe_src_accept_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    }
     if(pe_is_src_ps_rdy(ppm, msg)) {
         ppm->pe_src_ps_rdy_written = true;
     }
