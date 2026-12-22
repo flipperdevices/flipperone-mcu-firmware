@@ -233,20 +233,10 @@ static void battery_info_on_alloc(Scene* scene, void* context) {
     view_set_input_callback(view, battery_info_input, scene);
 }
 
-static void battery_info_on_enter(Scene* scene, void* context) {
-    UNUSED(context);
-    uint8_t health = 0;
-    uint16_t capacity = 0, design_capacity = 0, cycles = 0;
-    float temp = 0;
-    // Settings show only with the host off: the shared I2C bus is free
-    Power* power = furi_record_open(RECORD_POWER);
-    const bool health_known = power_bq28z620_get_state_of_health(power, &health);
-    const bool capacity_known = power_bq28z620_get_full_charge_capacity(power, &capacity);
-    const bool design_capacity_known = power_bq28z620_get_design_capacity(power, &design_capacity);
-    const bool temp_known = power_bq28z620_get_temperature(power, &temp);
-    const bool cycles_known = power_bq28z620_get_cycle_count(power, &cycles);
+static void battery_info_update_battery(Scene* scene) {
     // The header's charge, not a fresh gauge read, so the page agrees with it
     uint8_t charge = 0;
+    Power* power = furi_record_open(RECORD_POWER);
     const bool charge_known = power_get_battery_charge(power, &charge);
     PowerChargeState charge_state = PowerChargeStateDischarging;
     const bool charging = power_get_charge_state(power, &charge_state) && charge_state == PowerChargeStateCharging;
@@ -259,6 +249,37 @@ static void battery_info_on_enter(Scene* scene, void* context) {
             model->battery.charge_known = charge_known;
             model->battery.charge_percent = MIN(charge, 100);
             model->battery.charging = charging;
+        },
+        true);
+}
+
+static bool battery_info_on_event(Scene* scene, uint32_t event, void* data) {
+    UNUSED(data);
+    if(event != DesktopSceneEventTypeBatteryUpdate) {
+        return false;
+    }
+    battery_info_update_battery(scene);
+    return true;
+}
+
+static void battery_info_on_enter(Scene* scene, void* context) {
+    UNUSED(context);
+    uint8_t health = 0;
+    uint16_t capacity = 0, design_capacity = 0, cycles = 0;
+    float temp = 0;
+    // Settings show only with the host off: the shared I2C bus is free
+    Power* power = furi_record_open(RECORD_POWER);
+    const bool health_known = power_bq28z620_get_state_of_health(power, &health);
+    const bool capacity_known = power_bq28z620_get_full_charge_capacity(power, &capacity);
+    const bool design_capacity_known = power_bq28z620_get_design_capacity(power, &design_capacity);
+    const bool temp_known = power_bq28z620_get_temperature(power, &temp);
+    const bool cycles_known = power_bq28z620_get_cycle_count(power, &cycles);
+    furi_record_close(RECORD_POWER);
+
+    with_view_model(
+        scene_get_view(scene),
+        BatteryInfoModel * model,
+        {
             if(health_known) {
                 furi_string_printf(model->health, "Health: %u%%", health);
             } else {
@@ -286,11 +307,12 @@ static void battery_info_on_enter(Scene* scene, void* context) {
             }
         },
         true);
+    battery_info_update_battery(scene);
 }
 
 const SceneCallbacks scene_battery_info_callbacks = {
     .on_alloc = battery_info_on_alloc,
     .on_enter = battery_info_on_enter,
     .on_exit = NULL,
-    .on_event = NULL,
+    .on_event = battery_info_on_event,
 };
