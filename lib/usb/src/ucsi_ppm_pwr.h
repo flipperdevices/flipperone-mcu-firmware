@@ -28,21 +28,48 @@ typedef enum {
     UcsiPpmPwrFailed,
 } UcsiPpmPwrResult;
 
+// Who switches our supply on, and so what is checked before.
+typedef enum {
+    // AttachWait.SRC (Type-C R2.5 §4.5.2.2.8.2): our Rp on, CC checked at the
+    // look at VBUS and read again on the watch before the supply.
+    UcsiPpmPwrOnAttach,
+    // Back after a Hard Reset (PE_SRC_Transition_to_default): Rp still on,
+    // the same checks.
+    UcsiPpmPwrOnRecover,
+    // PR_Swap from Sink: Rd until `prepare` puts Rp on, so CC is not checked.
+    UcsiPpmPwrOnPrSwap,
+} UcsiPpmPwrOnMode;
+
+// Where a switch-on stands (pwr_on_phase).
+typedef enum {
+    UcsiPpmPwrOnIdle,
+    // VBUS (and CC with it) being looked at.
+    UcsiPpmPwrOnMeasuring,
+    // VBUS read at vSafe0V: CC read again on the watch is awaited.
+    UcsiPpmPwrOnConfirming,
+    // A reading that does not count (a busy line, a stale vSafe0V): looked at
+    // again from the next pass.
+    UcsiPpmPwrOnAgain,
+} UcsiPpmPwrOnPhase;
+
 // The caller's last step before the supply goes on, VBUS seen at vSafe0V in
 // the same pass: false stops the switch-on.
 typedef bool (*UcsiPpmPwrPrepareFn)(UcsiPpm* ppm);
 
 // Our supply on at vSafe5V, one transaction polled from the tick
-// (docs/type-c.md §9): with `check_cc`, CC on the settled detach watch
-// (its verdict from ucsi_ppm_tc_src_attach_cc_verdict, the reason in
-// `*cc_reason`), then VBUS against vSafe0V right after, then `prepare`, then
-// the discharge path off and the supply on, all in the pass the look
-// answers. A VBUS-OK edge or a CC event meanwhile (ucsi_ppm_pwr_on_cc_event)
-// starts it over. VBUS is then expected up within tSrcTurnOn.
-UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
+// (docs/type-c.md §9): VBUS against vSafe0V, then, with our Rp on (`mode`
+// not PR_Swap), CC read again on the watch; then `prepare`, the discharge
+// path off and the supply on, in the pass that read answers. Each CC
+// sample is judged whole: a busy line reads again, VBUS-OK high is
+// VbusPresent, no Rd for the Rp on is CcInvalid (the reason in
+// `*cc_reason`). A VBUS-OK edge or a CC event meanwhile
+// (ucsi_ppm_pwr_on_cc_event) starts it over. VBUS is then expected up within
+// tSrcTurnOn.
+UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
 
-// A switch-on waiting for CC read again after VBUS: the milliseconds until
-// its vSafe0V reading no longer stands, when it starts over. None otherwise.
+// A switch-on under way: the milliseconds until it is to be asked again, 0
+// when it starts over at once. None with no switch-on under way. The caller
+// bounds the whole.
 uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm);
 
 // CC moved under a switch-on that checks it: it starts over.

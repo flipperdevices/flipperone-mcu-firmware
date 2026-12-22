@@ -130,6 +130,7 @@ static bool g_mock_vbus_source_last = false;
 static uint32_t g_mock_vbus_source_at_ms = 0;
 // VBUS as the comparator sees it with MEASURE.MEAS_VBUS set.
 static uint16_t g_mock_vbus_mv;
+#define MOCK_VBUSOK_MV 4000u
 static bool g_mock_vbus_source_refuses = false;
 static unsigned g_mock_vbus_source_off_fails = 0;
 // The switch closes but VBUS stays where it was: a shorted or dead OTG rail.
@@ -564,6 +565,15 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
                     value |= (uint8_t)(1u << 5);
                 } else {
                     value &= (uint8_t)~(1u << 5);
+                }
+            }
+            // STATUS0.VBUSOK follows the rail (datasheet vVBUSthr, 4 V); an
+            // interrupt for it is the test's to raise.
+            if(cur_reg == Fusb302RegStatus0) {
+                if(g_mock_vbus_mv >= MOCK_VBUSOK_MV) {
+                    value |= 0x80u;
+                } else {
+                    value &= (uint8_t)~0x80u;
                 }
             }
             data[i] = value;
@@ -3126,9 +3136,23 @@ static void simulate_toggle_done(UcsiPpm* ppm, uint8_t togss) {
     ucsi_ppm_tick(ppm);
 }
 
+// A VBUS-OK interrupt alone, the rail where it was: a glitch.
+static void simulate_vbus_ok_irq_only(UcsiPpm* ppm) {
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    const Fusb302InterruptRegBits intr = {.i_vbusok = 1};
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+}
+
+// The rail crosses VBUS-OK's threshold and the interrupt says so.
 static void simulate_vbus_changed(UcsiPpm* ppm, bool vbus_ok) {
     if(!vbus_ok) {
         mock_snk_terms_reset();
+    }
+    if(vbus_ok != (g_mock_vbus_mv >= MOCK_VBUSOK_MV)) {
+        g_mock_vbus_mv = vbus_ok ? 5000u : 0u;
     }
     g_mock_regs[Fusb302RegInterruptA] = 0;
     g_mock_regs[Fusb302RegInterruptB] = 0;
@@ -3199,7 +3223,9 @@ static UcsiPpm* mock_attach(bool as_src) {
     }
     simulate_toggle_done(ppm, as_src ? FUSB302_STATUS1A_TOGSS_SRCON_CC1 : FUSB302_STATUS1A_TOGSS_SNKON_CC1);
     g_mock_time_ms = 10;
-    simulate_vbus_changed(ppm, true);
+    if(!as_src) {
+        simulate_vbus_changed(ppm, true);
+    }
     g_mock_time_ms = 150;
     ucsi_ppm_tick(ppm);
     return ppm;
@@ -3623,7 +3649,7 @@ static bool test_tc_attach_commits_src_after_debounce(void) {
 
     // Too early to commit.
     g_mock_time_ms = 10;
-    simulate_vbus_changed(ppm, true);
+    TEST_ASSERT(ucsi_ppm_tick(ppm) == UcsiPpmStatusOk);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
 
     // Past UCSI_PPM_TC_CC_DEBOUNCE_MS.
@@ -3690,6 +3716,7 @@ static bool test_tc_attach_no_vbus_stays_attach_wait(void) {
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     mock_i2c_reset();
     g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
 
     // Past the debounce, short of UCSI_PPM_TC_ATTACH_WAIT_TIMEOUT_MS
@@ -3710,7 +3737,7 @@ static bool test_tc_attach_vbus_before_debounce_holds(void) {
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
 
     g_mock_time_ms = 5;
-    simulate_vbus_changed(ppm, true);
+    simulate_vbus_ok_irq_only(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
 
     g_mock_time_ms = 50;
@@ -3906,6 +3933,7 @@ static bool test_tc_attach_wait_timeout_restarts_toggle(void) {
 
     g_mock_time_ms = 0;
     // Only a sink waits for the partner's VBUS in AttachWait.
+    g_mock_vbus_mv = 0u;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
 
@@ -3936,8 +3964,6 @@ static bool test_tc_detach_reattach_full_cycle(void) {
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachWait);
     TEST_ASSERT(ppm->tc_orientation == (int)UcsiPpmPhyCc2);
 
-    g_mock_time_ms = 310;
-    simulate_vbus_changed(ppm, true);
     g_mock_time_ms = 450;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateAttachedSrc);
@@ -6236,10 +6262,11 @@ static void simulate_src_recovery(UcsiPpm* ppm) {
     g_mock_time_ms += 10;
     ucsi_ppm_tick(ppm); // drained
     g_mock_time_ms += 760;
-    ucsi_ppm_tick(ppm); // tSrcRecover over, VBUS back on
-    g_mock_vbus_mv = 5000u;
-    const Fusb302Status0RegBits s0 = {.vbusok = 1};
-    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
+    ucsi_ppm_tick(ppm); // tSrcRecover over: the checks before the supply
+    for(unsigned i = 0u; i < 20u && !g_mock_vbus_source_last; i++) {
+        g_mock_time_ms += 1;
+        ucsi_ppm_tick(ppm);
+    }
     g_mock_time_ms += 150;
     ucsi_ppm_tick(ppm); // first advertisement
 }
@@ -9474,8 +9501,6 @@ static bool test_pe_src_set_pdos_for_a_type_c_only_partner(void) {
 // only advertises again.
 static bool test_pe_src_partner_hard_reset_ends_type_c_only(void) {
     UcsiPpm* ppm = mock_attach(true);
-    const Fusb302Status0RegBits s0 = {.vbusok = 1};
-    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
     for(unsigned i = 0; i < 60u; ++i) {
         mock_txns_reset();
         g_mock_time_ms += 200;
@@ -9500,8 +9525,6 @@ static bool test_pe_src_acknowledged_caps_without_request_is_a_hard_reset(void) 
     // as after nCapsCount.
     UcsiPpm* ppm = mock_attach(true);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
-    const Fusb302Status0RegBits s0 = {.vbusok = 1};
-    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
 
     simulate_tx_success(ppm);
     TEST_ASSERT(ppm->pe_src_caps_acked);
@@ -12543,6 +12566,7 @@ static bool test_cs_failed_attach_does_not_notify(void) {
     // the OPM: no Connect Change.
     UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
     g_mock_alert_calls = 0;
 
@@ -14993,9 +15017,7 @@ static void sweep_sink_limits(void* ctx, const UcsiPpmSinkLimits* limits) {
 static void sweep_src_contract(UcsiPpm* ppm, uint8_t pdo_pos, uint16_t ma) {
     g_mock_vbus_mv = 0u;
     SWEEP_STEP(ppm, simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1));
-    g_mock_time_ms += 10;
-    SWEEP_STEP(ppm, simulate_vbus_changed(ppm, true));
-    g_mock_time_ms += 140;
+    g_mock_time_ms += 150;
     SWEEP_STEP(ppm, ucsi_ppm_tick(ppm)); // the first advertisement
     SWEEP_STEP(ppm, simulate_tx_success(ppm));
     const uint32_t rdo = make_request_rdo(pdo_pos, ma);
@@ -15764,13 +15786,13 @@ static bool test_pwr_switch_on_vsafe0v_reading_ages(void) {
     g_mock_vbus_mv = 0u;
     simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
     mock_step(ppm, 150u);
-    for(unsigned i = 0u; i < 20u && !ppm->pwr_on_confirming; i++) {
+    for(unsigned i = 0u; i < 20u && ppm->pwr_on_phase != (uint8_t)UcsiPpmPwrOnConfirming; i++) {
         mock_step(ppm, 1u);
     }
-    TEST_ASSERT(ppm->pwr_on_confirming);
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
     mock_step(ppm, 25u);
     TEST_ASSERT(g_mock_vbus_source_ons == 0u);
-    TEST_ASSERT(!ppm->pwr_on_confirming);
+    TEST_ASSERT(ppm->pwr_on_phase != (uint8_t)UcsiPpmPwrOnConfirming);
     for(unsigned i = 0u; i < 30u && ppm->tc_state == (int)UcsiPpmTcStateAttachWait; i++) {
         mock_step(ppm, 1u);
     }
@@ -15947,10 +15969,10 @@ static bool test_pe_src_recover_waits_for_the_cc_read_asleep(void) {
     mock_step(ppm, 2u);
     TEST_ASSERT(ppm->pe_src_recover_drained);
     mock_step(ppm, 760u);
-    for(unsigned i = 0u; i < 10u && !ppm->pwr_on_confirming; i++) {
+    for(unsigned i = 0u; i < 10u && ppm->pwr_on_phase != (uint8_t)UcsiPpmPwrOnConfirming; i++) {
         mock_step(ppm, 1u);
     }
-    TEST_ASSERT(ppm->pwr_on_confirming);
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
     TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) != 0u);
     ucsi_ppm_free(ppm);
     return true;
@@ -16254,6 +16276,7 @@ static bool test_pe_pr_swap_snk_source_on_timeout_is_error_recovery(void) {
     ucsi_ppm_pe_request_pr_swap_to_source(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     g_mock_vbus_mv = 0u; // the partner's supply is off
+    g_mock_vbus_source_dead = true; // and ours never comes up
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
 

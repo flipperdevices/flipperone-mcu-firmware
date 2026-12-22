@@ -100,9 +100,9 @@ bool ucsi_ppm_tc_source_sink_tx_ng_since(const UcsiPpm* ppm, uint32_t* at_ms);
 // would skip the write.
 void ucsi_ppm_tc_apply_source_rp(UcsiPpm* ppm);
 
-// Whether CC, read on the settled detach watch (BC_LVL and COMP), shows the
-// Rd an AttachWait.SRC commit needs: NULL if so, else why not.
-const char* ucsi_ppm_tc_src_attach_cc_verdict(const UcsiPpm* ppm, uint8_t bc_lvl, bool comp_above);
+// Whether CC, read on the settled detach watch for Rp `rp` (BC_LVL and
+// COMP), shows the Rd our supply needs: NULL if so, else why not.
+const char* ucsi_ppm_tc_src_cc_verdict(UcsiPpmRpCurrent rp, uint8_t bc_lvl, bool comp_above);
 
 // Milliseconds until the next TC deadline, or UCSI_PPM_NO_TIMEOUT.
 uint32_t ucsi_ppm_tc_next_timeout_ms(const UcsiPpm* ppm);

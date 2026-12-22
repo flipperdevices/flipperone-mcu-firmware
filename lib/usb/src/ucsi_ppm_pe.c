@@ -76,6 +76,9 @@
 #define UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS       150u
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
 #define UCSI_PPM_PE_SRC_RECOVER_MS 760u
+// tSrcRecover's maximum: the switch-on's checks after it, start-overs and
+// all, end by then.
+#define UCSI_PPM_PE_SRC_RECOVER_MAX_MS        1000u
 // tPSHardReset (PD R3.2 Table 7.9, §4.4.1), from the Hard Reset signalling to
 // VBUS starting down.
 #define UCSI_PPM_PE_PS_HARD_RESET_MS          30u
@@ -1473,12 +1476,14 @@ static void pe_src_begin_recover(UcsiPpm* ppm) {
 }
 
 // False with the port already in Error Recovery: a source with no supply
-// has nothing to offer the partner, and one with VBUS already on the bus
-// must not add its own. False too, with nothing done, while the look at VBUS
-// is under way (`*pending`): the tick asks again.
+// has nothing to offer the partner, one with VBUS already on the bus must
+// not add its own, and one with no Rd on CC has no partner. False too, with
+// nothing done, while the checks are under way (`*pending`): the tick asks
+// again.
 static bool pe_vbus_source_on(UcsiPpm* ppm, bool* pending) {
     *pending = false;
-    switch(ucsi_ppm_pwr_source_on(ppm, false, NULL, NULL)) {
+    const char* cc_reason = NULL;
+    switch(ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnRecover, NULL, &cc_reason)) {
     case UcsiPpmPwrOk:
         return true;
     case UcsiPpmPwrPending:
@@ -1486,6 +1491,9 @@ static bool pe_vbus_source_on(UcsiPpm* ppm, bool* pending) {
         return false;
     case UcsiPpmPwrVbusPresent:
         pe_error_recovery(ppm, "vbus not at vSafe0V before our supply");
+        return false;
+    case UcsiPpmPwrCcInvalid:
+        pe_error_recovery(ppm, cc_reason != NULL ? cc_reason : "no Rd before our supply");
         return false;
     case UcsiPpmPwrFailed:
     default:
@@ -1565,7 +1573,7 @@ static bool pe_pr_swap_snk_assert_rp(UcsiPpm* ppm) {
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On in one switch-on, polled from the
 // tick until tPRSwapVbusOff.
 static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
-    const UcsiPpmPwrResult r = ucsi_ppm_pwr_source_on(ppm, false, pe_pr_swap_snk_assert_rp, NULL);
+    const UcsiPpmPwrResult r = ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnPrSwap, pe_pr_swap_snk_assert_rp, NULL);
     switch(r) {
     case UcsiPpmPwrOk:
         ppm->pe_pr_swap_snk_source_off = false;
@@ -3307,9 +3315,10 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             }
         } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MS)) {
             pe_src_recover_done(ppm);
-            // Still here: the look at VBUS before the supply is under way.
-            if(ppm->pe_state == (int)UcsiPpmPeSrcRecover && ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerSourceOn) == 0u) {
-                pe_error_recovery(ppm, "hard reset: vbus not looked at before the supply");
+            // Still here: the checks before the supply are under way, all
+            // their start-overs inside tSrcRecover's maximum.
+            if(ppm->pe_state == (int)UcsiPpmPeSrcRecover && pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MAX_MS)) {
+                pe_error_recovery(ppm, "hard reset: supply checks timed out");
             }
         }
         break;
@@ -3406,17 +3415,14 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         }
         if(ppm->pe_src_recover_drained) {
             const uint32_t recover = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SRC_RECOVER_MS);
-            // Past it the supply waits for its look, whose deadline wakes us,
-            // the grace's end at the latest.
-            if(recover == 0u && ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerSourceOn)) {
-                return ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerSourceOn);
+            if(recover != 0u) {
+                return recover;
             }
-            // Then for CC read again: the comparator's deadline wakes us
-            // for the read, this one if it never comes.
-            if(recover == 0u) {
-                return ucsi_ppm_pwr_source_on_timeout_ms(ppm);
-            }
-            return recover;
+            // Past it the switch-on names its next pass, and the give-up
+            // bounds it.
+            const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SRC_RECOVER_MAX_MS);
+            const uint32_t next = ucsi_ppm_pwr_source_on_timeout_ms(ppm);
+            return next < give_up ? next : give_up;
         }
         return pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerPeSafe0v, UCSI_PPM_PE_SAFE0V_MS);
     }

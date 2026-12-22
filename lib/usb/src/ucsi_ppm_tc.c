@@ -308,7 +308,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         // look answers; a CC or VBUS event meanwhile starts it over. Above
         // vSafe0V the tick asks again with the discharge path on.
         const char* cc_reason = NULL;
-        switch(ucsi_ppm_pwr_source_on(ppm, true, NULL, &cc_reason)) {
+        switch(ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnAttach, NULL, &cc_reason)) {
         case UcsiPpmPwrOk:
             break;
         case UcsiPpmPwrPending:
@@ -820,11 +820,11 @@ void ucsi_ppm_tc_update_source_rp(UcsiPpm* ppm) {
     }
 }
 
-const char* ucsi_ppm_tc_src_attach_cc_verdict(const UcsiPpm* ppm, uint8_t bc_lvl, bool comp_above) {
+const char* ucsi_ppm_tc_src_cc_verdict(UcsiPpmRpCurrent rp, uint8_t bc_lvl, bool comp_above) {
     // The toggle can settle on a glitch, Ra only or Rd on the other pin:
     // BC_LVL must read the Rd level for our Rp.
     bool bc_valid;
-    switch(ppm->config.source_rp_current) {
+    switch(rp) {
     case UcsiPpmRpCurrentUsbDefault:
         bc_valid = (bc_lvl == 0b01u);
         break;

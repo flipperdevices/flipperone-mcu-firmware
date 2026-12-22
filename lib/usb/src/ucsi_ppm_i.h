@@ -298,17 +298,14 @@ struct UcsiPpm {
     // the tick looks for it.
     bool pwr_vbus_up;
     uint32_t pwr_on_at_ms;
-    // A switch-on under way (ucsi_ppm_pwr_source_on), and an event since its
-    // checks began that has them made again.
-    bool pwr_on_active;
+    // A switch-on (ucsi_ppm_pwr_source_on): its UcsiPpmPwrOnPhase, whether
+    // it checks CC, and an event since its checks began that has them made
+    // again.
+    uint8_t pwr_on_phase;
     bool pwr_on_check_cc;
     bool pwr_on_disturbed;
-    // VBUS was read at vSafe0V and CC valid at pwr_on_vbus_ok_at_ms: the
-    // supply waits for CC read again on the watch, while that still stands.
-    bool pwr_on_confirming;
-    // VBUS-OK as last known: its last edge (ucsi_ppm_pwr_on_vbus), or the
-    // switch-on's last CC read when that differed.
-    bool pwr_vbus_ok_heard;
+    // Confirming: VBUS read at vSafe0V then; the reading stands for
+    // UCSI_PPM_PWR_VSAFE0V_AGE_MS.
     uint32_t pwr_on_vbus_ok_at_ms;
 
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
