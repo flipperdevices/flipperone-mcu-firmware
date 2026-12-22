@@ -15987,6 +15987,143 @@ static bool test_pe_src_recover_lost_vbus_edge_costs_one_start_over(void) {
     return true;
 }
 
+// Rp 3 A, our supply off after a Hard Reset and VBUS drained (the VBUS-OK
+// fall served or, with `lost_fall`, never), tSrcRecover over: the
+// switch-on's look at VBUS under way.
+static UcsiPpm* mock_src_recover_checking(bool lost_fall) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    g_mock_vbus_mv = 0u;
+    if(!lost_fall) {
+        simulate_vbus_changed(ppm, false);
+    }
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 10u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 760u);
+    g_mock_vbus_source_ons = 0u;
+    return ppm;
+}
+
+// Someone else's 5 V comes up as CC is read the last time before our supply
+// after a Hard Reset: the VBUS-OK that read says forbids the supply, whatever
+// edges were heard before.
+static bool test_pe_src_recover_vbus_ok_at_the_last_read_gets_none(void) {
+    for(int lost = 0; lost <= 1; lost++) {
+        UcsiPpm* ppm = mock_src_recover_checking(lost != 0);
+        TEST_ASSERT(ppm->pe_src_recover_drained);
+        TEST_ASSERT(ppm->cmp_running);
+        mock_step(ppm, 2u);
+        g_edge_port = ppm;
+        g_edge_change = 1;
+        ppm->config.i2c_read = mock_edge_during_cc_read;
+        for(unsigned i = 0u; i < 10u && g_edge_change != 0; i++) {
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(g_edge_change == 0);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        ppm->config.i2c_read = mock_i2c_read_fn;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// Rd goes (BC_LVL 0, COMP low) as CC is read the last time before our supply
+// after a Hard Reset: the same Rd rule as at attach keeps the supply off.
+static bool test_pe_src_recover_rd_gone_at_the_last_read_gets_none(void) {
+    UcsiPpm* ppm = mock_src_recover_checking(false);
+    mock_step(ppm, 2u);
+    g_edge_port = ppm;
+    g_edge_change = 2;
+    ppm->config.i2c_read = mock_edge_during_cc_read;
+    for(unsigned i = 0u; i < 10u && g_edge_change != 0; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_edge_change == 0);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ppm->config.i2c_read = mock_i2c_read_fn;
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A switch-on after a Hard Reset that has to start over (VBUS-OK edge lost,
+// the line busy, the vSafe0V reading too old) is woken by its own deadline:
+// time moved by ucsi_ppm_next_timeout_ms alone brings the supply back.
+static bool test_pe_src_recover_start_over_is_woken_by_the_timer(void) {
+    for(int mode = 0; mode < 3; mode++) {
+        UcsiPpm* ppm = mock_src_recover_checking(mode == 0);
+        mock_step(ppm, 2u);
+        if(mode == 1) {
+            g_mock_regs[Fusb302RegStatus0] |= 0x40u;
+        }
+        mock_step(ppm, mode == 2 ? 21u : 2u);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u || mode == 0);
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        unsigned zeros = 0u;
+        for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u; i++) {
+            const uint32_t dt = ucsi_ppm_next_timeout_ms(ppm);
+            TEST_ASSERT(dt <= 1000u);
+            zeros = dt == 0u ? zeros + 1u : 0u;
+            TEST_ASSERT(zeros < 5u);
+            mock_step(ppm, dt);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// A line busy for good after a Hard Reset: the switch-on's start-overs share
+// one deadline, past which the port goes to Error Recovery, supply off.
+static bool test_pe_src_recover_busy_line_gives_up_in_time(void) {
+    UcsiPpm* ppm = mock_src_recover_checking(false);
+    g_mock_regs[Fusb302RegStatus0] |= 0x40u;
+    for(unsigned i = 0u; i < 400u && ppm->pe_state == (int)UcsiPpmPeSrcRecover; i++) {
+        mock_txns_reset();
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSrcRecover);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The first CC read of a source attach finds the line busy (BC_LVL 0): it
+// means nothing, the port stays in AttachWait, and attaches once a quiet read
+// shows Rd.
+static bool test_tc_src_attach_busy_first_read_waits(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x40u;
+    mock_step(ppm, 150u);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachWait || ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16761,6 +16898,11 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_switch_on_busy_line_reads_again),
     TEST_ENTRY(test_pe_src_recover_waits_for_the_cc_read_asleep),
     TEST_ENTRY(test_pe_src_recover_lost_vbus_edge_costs_one_start_over),
+    TEST_ENTRY(test_pe_src_recover_vbus_ok_at_the_last_read_gets_none),
+    TEST_ENTRY(test_pe_src_recover_rd_gone_at_the_last_read_gets_none),
+    TEST_ENTRY(test_pe_src_recover_start_over_is_woken_by_the_timer),
+    TEST_ENTRY(test_pe_src_recover_busy_line_gives_up_in_time),
+    TEST_ENTRY(test_tc_src_attach_busy_first_read_waits),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
