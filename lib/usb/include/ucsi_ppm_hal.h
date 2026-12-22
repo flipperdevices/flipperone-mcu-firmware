@@ -35,6 +35,15 @@ typedef UcsiPpmStatus (*UcsiPpmI2cWriteFn)(
     const uint8_t* data,
     size_t len);
 
+/** A write that must not start late: once the bus is taken, a time_ms at or
+ * past `deadline_ms` writes nothing and answers UcsiPpmStatusBusy. */
+typedef UcsiPpmStatus (*UcsiPpmI2cWriteByFn)(
+    void* ctx,
+    uint8_t i2c_addr,
+    const uint8_t* data,
+    size_t len,
+    uint32_t deadline_ms);
+
 /** Optional write-then-read with a repeated start, no STOP between. Needed
  * when another driver shares the bus: one that takes it between the register
  * write and the read leaves the FUSB302 reading the wrong register. NULL:

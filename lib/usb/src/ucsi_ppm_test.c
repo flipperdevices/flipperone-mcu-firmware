@@ -17186,9 +17186,19 @@ static bool test_pe_src_ps_rdy_is_written_on_a_window_read_for_it(void) {
 static UcsiPpm* g_t59_ppm;
 static uint32_t g_t59_flush_lag_ms, g_t59_ps_rdy_at_ms;
 static unsigned g_t59_ps_rdy_writes;
+// With the flush before a PS_RDY: the bus goes to this voltage as it
+// starts, when not 0, and the lag is taken once only.
+static uint16_t g_t59_flush_bus_mv;
+static bool g_t59_flush_lag_once;
 static UcsiPpmStatus t59_write(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
     if(g_t59_ppm->pe_src_ps_rdy_go && len >= 2u && data[0] == Fusb302RegControl0 && (data[1] & FUSB302_CONTROL0_TX_FLUSH)) {
+        if(g_t59_flush_bus_mv != 0u) {
+            g_mock_vbus_mv = g_t59_flush_bus_mv;
+        }
         g_mock_time_ms += g_t59_flush_lag_ms;
+        if(g_t59_flush_lag_once) {
+            g_t59_flush_lag_ms = 0u;
+        }
     }
     if(len >= 7u && data[0] == Fusb302RegFifos && data[len - 1u] == FUSB302_TX_TOKEN_TXON && (data[6] & 0x1Fu) == PD_MSG_TYPE_PS_RDY) {
         g_t59_ps_rdy_writes++;
@@ -17312,6 +17322,108 @@ static bool test_pe_src_ps_rdy_ends_with_its_transition(void) {
     cfg.sink_min_current_ma = 105u;
     TEST_ASSERT(ucsi_ppm_init(raw, &cfg) == UcsiPpmStatusInvalidConfig);
     ucsi_ppm_free(raw);
+    return true;
+}
+
+// The product's write with a deadline: the bus is waited for, and a frame
+// late by then is not written.
+static uint32_t g_t64_bus_wait_ms;
+static unsigned g_t64_write_by_calls;
+static UcsiPpmStatus t64_write_by(void* ctx, uint8_t addr, const uint8_t* data, size_t len, uint32_t deadline_ms) {
+    g_t64_write_by_calls++;
+    g_mock_time_ms += g_t64_bus_wait_ms;
+    if((int32_t)(g_mock_time_ms - deadline_ms) >= 0) {
+        return UcsiPpmStatusBusy;
+    }
+    return t59_write(ctx, addr, data, len);
+}
+
+// A source's PS_RDY starts on the wire on a VBUS window read no more than
+// a measurement's span before, and a transition that cannot finish inside
+// tSrcTransReq does not start.
+// - The bus leaves the window as the flush before the write starts, and
+//   the flush takes 17 ms: no PS_RDY, to 9 V and to 5 V. With the bus
+//   steady, the write after the next reading goes out.
+// - The product's deadline write waits 25 ms for the bus: no PS_RDY; 3 ms:
+//   it goes out.
+// - The Accept's GoodCRC served at 255 or 304 ms with a 50 ms settle to
+//   come: the supply is not told to move, and the Hard Reset is by 305 ms;
+//   at 300 ms the port asks to be woken within what is left.
+static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
+    enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack300, Cases };
+    for(unsigned c = 0u; c < (unsigned)Cases; c++) {
+        const bool to_5v = c == StaleTo5;
+        UcsiPpm* ppm = to_5v ? mock_src_ready_at_9v() : mock_src_ready_two_pdos();
+        g_t59_ppm = ppm;
+        ppm->config.source_supply_settle_ms = 50u;
+        const uint32_t rdo = make_request_rdo(to_5v ? 1u : 2u, 2000u);
+        const uint16_t to_mv = to_5v ? 5000u : 9000u;
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+        const uint32_t accept_at = g_mock_time_ms;
+        const uint8_t resets = ppm->pe_hard_reset_counter;
+        const unsigned psu_calls = g_mock_psu_calls;
+        if(c == Ack255 || c == Ack304 || c == Ack300) {
+            const Fusb302InterruptARegBits inta = {.i_tx_sent = 1};
+            g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
+            ucsi_ppm_notify_fusb302_irq(ppm);
+            g_mock_time_ms += c == Ack255 ? 255u : c == Ack304 ? 304u : 300u;
+        }
+        simulate_tx_success(ppm); // the Accept
+        if(c == Ack300) {
+            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 5u);
+        }
+        simulate_vbus_ok_irq_only(ppm);
+        ppm->config.i2c_write = t59_write;
+        g_t59_ps_rdy_writes = 0u;
+        g_t59_flush_lag_ms = (c == StaleTo9 || c == StaleTo5 || c == SlowFlushOnce) ? 17u : 0u;
+        g_t59_flush_lag_once = c == SlowFlushOnce;
+        g_t59_flush_bus_mv = c == StaleTo9 ? 5000u : c == StaleTo5 ? 9000u : 0u;
+        g_t64_write_by_calls = 0u;
+        if(c == BusWait25 || c == BusWait3) {
+            g_t64_bus_wait_ms = c == BusWait25 ? 25u : 3u;
+            ppm->config.i2c_write_by = t64_write_by;
+        }
+        uint32_t reset_at = 0u;
+        for(unsigned i = 1u; i <= 390u; i++) {
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+            if(i == 27u) {
+                ucsi_ppm_notify_power_supply_ready(ppm);
+            }
+            if(ppm->pe_hard_reset_counter != resets && reset_at == 0u) {
+                reset_at = g_mock_time_ms - accept_at;
+            }
+            if(g_t59_ps_rdy_writes != 0u && ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply && find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0) {
+                simulate_tx_success(ppm);
+            }
+        }
+        g_t59_flush_lag_ms = 0u;
+        g_t59_flush_lag_once = false;
+        g_t59_flush_bus_mv = 0u;
+        switch(c) {
+        case StaleTo9:
+        case StaleTo5:
+        case BusWait25:
+            TEST_ASSERT(g_t59_ps_rdy_writes == 0u);
+            TEST_ASSERT(ppm->pe_contract.voltage_mv != to_mv || !ppm->pe_contract.in_place);
+            TEST_ASSERT(reset_at != 0u && reset_at <= 305u);
+            TEST_ASSERT(c != BusWait25 || g_t64_write_by_calls != 0u);
+            break;
+        case SlowFlushOnce:
+        case BusWait3:
+            TEST_ASSERT(g_t59_ps_rdy_writes == 1u);
+            TEST_ASSERT(ppm->pe_contract.voltage_mv == to_mv);
+            TEST_ASSERT(reset_at == 0u);
+            TEST_ASSERT(c != BusWait3 || g_t64_write_by_calls == 1u);
+            break;
+        default:
+            TEST_ASSERT(g_t59_ps_rdy_writes == 0u);
+            TEST_ASSERT(g_mock_psu_calls == psu_calls);
+            TEST_ASSERT(reset_at != 0u && reset_at <= (c == Ack304 ? 306u : 305u));
+            break;
+        }
+        ucsi_ppm_free(ppm);
+    }
     return true;
 }
 
@@ -18224,6 +18336,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc),
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
+    TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
     TEST_ENTRY(test_snk_currents_under_the_products_minimum_are_refused),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),

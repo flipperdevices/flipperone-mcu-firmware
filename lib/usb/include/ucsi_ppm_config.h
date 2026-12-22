@@ -104,6 +104,11 @@ typedef struct {
     UcsiPpmAlertFn alert;
     UcsiPpmI2cReadFn i2c_read;
     UcsiPpmI2cWriteFn i2c_write;
+    /** Optional. i2c_write for a frame that must not start late: with the
+     * bus taken, however long that was, and time_ms at or past deadline_ms,
+     * nothing is written and the answer is UcsiPpmStatusBusy. Without it
+     * the wait for the bus is not bounded by the deadline. */
+    UcsiPpmI2cWriteByFn i2c_write_by;
     /** Optional. */
     UcsiPpmI2cWriteReadFn i2c_write_read;
     UcsiPpmVbusSourceFn gpio_write_vbus_source;
