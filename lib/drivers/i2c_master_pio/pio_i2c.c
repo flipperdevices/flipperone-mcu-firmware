@@ -154,7 +154,8 @@ int pio_i2c_write_blocking(I2cMasterPio* instance, uint8_t addr, const uint8_t* 
     while(len && !err && !pio_i2c_check_error(instance)) {
         if(!pio_sm_is_tx_fifo_full(instance->pio, instance->sm)) {
             --len;
-            if(!pio_i2c_put_or_err(instance, (*txbuf++ << PIO_I2C_DATA_LSB) | ((len == 0) << PIO_I2C_FINAL_LSB) | 1u, until)) {
+            // No Final flag on a write: it would hide the device's NAK on the last byte
+            if(!pio_i2c_put_or_err(instance, (*txbuf++ << PIO_I2C_DATA_LSB) | 1u, until)) {
                 err = PICO_ERROR_GENERIC;
                 break;
             }

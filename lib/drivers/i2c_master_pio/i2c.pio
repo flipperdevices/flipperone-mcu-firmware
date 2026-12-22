@@ -8,39 +8,33 @@
 .program i2c
 .side_set 1 opt pindirs
 
-; TX Encoding:
+; TX FIFO word, 16 bits, written as a halfword so it lands in the OSR at once:
 ; | 15:10 | 9     | 8:1  | 0   |
 ; | Instr | Final | Data | NAK |
 ;
-; If Instr has a value n > 0, then this FIFO word has no
-; data payload, and the next n + 1 words will be executed as instructions.
-; Otherwise, shift out the 8 data bits, followed by the ACK bit.
+; Instr = n > 0: no data in this word, the next n + 1 words are executed as
+; instructions. The driver sends START, STOP and repeated START this way, from
+; the set_scl_sda table below.
 ;
-; The Instr mechanism allows stop/start/repstart sequences to be programmed
-; by the processor, and then carried out by the state machine at defined points
-; in the datastream.
+; Instr = 0: shift out the 8 data bits, then the NAK bit in the ACK slot. A 1
+; releases SDA, so a written byte carries Data and NAK = 1 (the device answers),
+; and a read byte carries Data = 0xff and NAK = 0 to acknowledge it.
 ;
-; The "Final" field should be set for the final byte in a transfer.
-; This tells the state machine to ignore a NAK: if this field is not
-; set, then any NAK will cause the state machine to halt and interrupt.
+; A NAK seen in the ACK slot stops the state machine on IRQ flag 0 (relative),
+; which the driver polls as its error flag. Final = 1 lets the NAK pass. The
+; driver sets it only on the last byte of a read, where the master itself sends
+; the NAK; a written byte never has it.
 ;
-; Autopull should be enabled, with a threshold of 16.
-; Autopush should be enabled, with a threshold of 8.
-; The TX FIFO should be accessed with halfword writes, to ensure
-; the data is immediately available in the OSR.
+; One bit takes 32 state machine cycles. SCL is released, not driven high, and
+; waited for, so a device may stretch the clock.
 ;
-; Pin mapping:
-; - Input pin 0 is SDA, 1 is SCL (if clock stretching used)
-; - Jump pin is SDA
-; - Side-set pin 0 is SCL
-; - Set pin 0 is SDA
-; - OUT pin 0 is SDA
-; - SCL must be SDA + 1 (for wait mapping)
-;
-; The OE outputs should be inverted in the system IO controls!
-; (It's possible for the inversion to be done in this program,
-; but costs 2 instructions: 1 for inversion, and one to cope
-; with the side effect of the MOV on TX shift counter.)
+; i2c_program_init sets all of this up:
+; - autopull at 16 bits; autopush at 8 bits, which the driver enables for reads
+;   only (every byte on the bus is sampled, the address byte too)
+; - SDA is input pin 0, the jump pin and the OUT and SET pin; SCL is input pin 1
+;   and the side-set pin, so SCL must be SDA + 1
+; - both output enables are inverted in the IO controls: pindirs 1 releases the
+;   line, pindirs 0 pulls it low
 
 do_nack:
     jmp y-- entry_point        ; Continue if NAK was expected
