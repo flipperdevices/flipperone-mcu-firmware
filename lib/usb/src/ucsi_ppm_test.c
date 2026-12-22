@@ -17181,6 +17181,140 @@ static bool test_pe_src_ps_rdy_is_written_on_a_window_read_for_it(void) {
     return true;
 }
 
+// Counts our PS_RDY reaching the chip's FIFO, when the last one did, and
+// may take long inside the TX_FLUSH before it.
+static UcsiPpm* g_t59_ppm;
+static uint32_t g_t59_flush_lag_ms, g_t59_ps_rdy_at_ms;
+static unsigned g_t59_ps_rdy_writes;
+static UcsiPpmStatus t59_write(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
+    if(g_t59_ppm->pe_src_ps_rdy_go && len >= 2u && data[0] == Fusb302RegControl0 && (data[1] & FUSB302_CONTROL0_TX_FLUSH)) {
+        g_mock_time_ms += g_t59_flush_lag_ms;
+    }
+    if(len >= 7u && data[0] == Fusb302RegFifos && data[len - 1u] == FUSB302_TX_TOKEN_TXON && (data[6] & 0x1Fu) == PD_MSG_TYPE_PS_RDY) {
+        g_t59_ps_rdy_writes++;
+        g_t59_ps_rdy_at_ms = g_mock_time_ms;
+    }
+    return mock_i2c_write_fn(ctx, addr, data, len);
+}
+
+// A transition to 9 V that ends without its PS_RDY leaves none behind, and
+// tSrcTransReq (325 ms) counts from the Accept's write, to the PS_RDY's own
+// write to the chip.
+// - The Hard Reset budget spent (three before): the bus back at 5 V after
+//   a refused write or a collision, the transition ends in Error with no
+//   PS_RDY written again, at the deadline or when a message out of place
+//   ends it before.
+// - The Accept's GoodCRC served 12 ms late: a PS_RDY the chip keeps
+//   refusing is not tried past 305 ms of the Accept's write, 20 ms being
+//   kept for the write itself.
+// - A TX_FLUSH that holds the bus past that: no PS_RDY follows it.
+// - The worker back only at 331 ms: the supply is not told to move.
+static bool test_pe_src_ps_rdy_ends_with_its_transition(void) {
+    enum { SpentNack, SpentCollision, LateAckNacks, SlowFlush, LateWorker, Cases };
+    for(unsigned c = 0u; c < (unsigned)Cases; c++) {
+        UcsiPpm* ppm;
+        if(c == SpentNack || c == SpentCollision) {
+            ppm = mock_attach(true);
+            ppm->config.source_caps.pdos[1] = ucsi_ppm_pdo_fixed_source(9000, 3000, true, false, true, true);
+            ppm->config.source_caps.count = 2;
+            for(unsigned j = 0u; j < 3u; j++) {
+                simulate_tx_success(ppm);
+                g_mock_time_ms += 35;
+                ucsi_ppm_tick(ppm);
+                TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+                simulate_hard_reset_sent(ppm);
+                simulate_src_recovery(ppm);
+            }
+            simulate_tx_success(ppm);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == 3u);
+        } else {
+            ppm = mock_src_ready_two_pdos();
+        }
+        g_t59_ppm = ppm;
+        ppm->config.source_supply_settle_ms = 50u;
+        const uint32_t rdo = make_request_rdo(2u, 2000u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+        const uint32_t accept_at = g_mock_time_ms;
+        if(c == LateAckNacks) {
+            // The GoodCRC is in, its interrupt raised, the worker late.
+            const Fusb302InterruptARegBits inta = {.i_tx_sent = 1};
+            g_mock_regs[Fusb302RegInterruptA] = *(const uint8_t*)&inta;
+            ucsi_ppm_notify_fusb302_irq(ppm);
+            g_mock_time_ms += 12;
+        }
+        simulate_tx_success(ppm); // the Accept
+        simulate_vbus_ok_irq_only(ppm);
+        ppm->config.i2c_write = t59_write;
+        g_t59_flush_lag_ms = c == SlowFlush ? 250u : 0u;
+        g_t59_ps_rdy_writes = 0u;
+        const unsigned psu_calls = g_mock_psu_calls;
+        if(c == LateWorker) {
+            g_mock_time_ms = accept_at + 331u;
+        }
+        if(c == SpentNack) {
+            g_mock_fifos_nack_count = 1u;
+        } else if(c == LateAckNacks) {
+            g_mock_fifos_nack_count = 30u;
+        }
+        bool back = false;
+        for(unsigned i = 1u; i <= 390u; i++) {
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+            if(i == 27u) {
+                ucsi_ppm_notify_power_supply_ready(ppm);
+            }
+            if(c == SpentNack && ppm->prl_tx_refused && !back) {
+                back = true;
+                g_mock_vbus_mv = 5000u;
+            }
+            if(c == SpentNack && i == 150u) {
+                // A message with no place in the transition ends it early.
+                simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, NULL, 0);
+                TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply);
+            }
+            if(c == SpentCollision && g_t59_ps_rdy_writes == 1u && !back) {
+                back = true;
+                g_mock_vbus_mv = 5000u;
+                simulate_collision_alone(ppm);
+            }
+        }
+        g_mock_fifos_nack_count = 0u;
+        switch(c) {
+        case SpentNack:
+            // Each try got the chip's NACK or none was made: nothing on the wire.
+            TEST_ASSERT(back);
+            TEST_ASSERT(g_t59_ps_rdy_writes == 1u);
+            TEST_ASSERT(ppm->pe_contract.voltage_mv != 9000u);
+            break;
+        case SpentCollision:
+            TEST_ASSERT(back);
+            TEST_ASSERT(g_t59_ps_rdy_writes == 1u);
+            break;
+        case LateAckNacks:
+            // By tSrcTransReq less the 20 ms kept for the write itself.
+            TEST_ASSERT(g_t59_ps_rdy_writes > 0u);
+            TEST_ASSERT(g_t59_ps_rdy_at_ms - accept_at <= 305u);
+            break;
+        case SlowFlush:
+            TEST_ASSERT(g_t59_ps_rdy_writes == 0u);
+            break;
+        default:
+            TEST_ASSERT(g_t59_ps_rdy_writes == 0u);
+            TEST_ASSERT(g_mock_psu_calls == psu_calls || g_mock_psu_last_voltage_mv != 9000u);
+            break;
+        }
+        ucsi_ppm_free(ppm);
+    }
+    // The minimum sink current is one a Request can carry: on the 10 mA grid.
+    UcsiPpm* raw = ucsi_ppm_alloc();
+    UcsiPpmConfig cfg;
+    make_valid_config(&cfg);
+    cfg.sink_min_current_ma = 105u;
+    TEST_ASSERT(ucsi_ppm_init(raw, &cfg) == UcsiPpmStatusInvalidConfig);
+    ucsi_ppm_free(raw);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -18089,6 +18223,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_within_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc),
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
+    TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_snk_currents_under_the_products_minimum_are_refused),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
