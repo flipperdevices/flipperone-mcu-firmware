@@ -5,6 +5,7 @@
 
 #include "../unit_tests.h"
 #include <furi_hal_nvm.h>
+#include <kvstore_logkvs.h>
 #include <string.h>
 
 /* ── Test keys (deleted by teardown — excludes keys already deleted by tests) ─ */
@@ -128,6 +129,20 @@ MU_TEST(nvm_not_found) {
     mu_assert_int_eq(FuriHalNvmStorageItemNotFound, res);
 }
 
+/* ── Layout ─────────────────────────────────────────────────────────────── */
+
+MU_TEST(nvm_bank_layout) {
+    kvs_t* kvs = kvs_global_instance();
+    mu_assert_not_null(kvs);
+
+    /* The 1004K Data partition gives each erase-aligned bank 500K. */
+    kvs_logkvs_context_t* context = kvs->context;
+    mu_assert_int_eq(0, context->bank_params[0].address);
+    mu_assert_int_eq(500 * 1024, context->bank_params[0].size);
+    mu_assert_int_eq(500 * 1024, context->bank_params[1].address);
+    mu_assert_int_eq(500 * 1024, context->bank_params[1].size);
+}
+
 /* ── Suite ──────────────────────────────────────────────────────────────── */
 
 MU_TEST_SUITE(nvm_suite) {
@@ -138,6 +153,7 @@ MU_TEST_SUITE(nvm_suite) {
     MU_RUN_TEST(nvm_struct_set_get);
     MU_RUN_TEST(nvm_delete);
     MU_RUN_TEST(nvm_not_found);
+    MU_RUN_TEST(nvm_bank_layout);
 }
 
 int run_nvm_test(void) {
