@@ -16802,11 +16802,11 @@ static bool test_pe_src_recover_leak_survives_a_refused_discharge_off(void) {
 
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
-// goes on; with 160 ms it would go on past tNewSRC (275 ms), so the swap ends
-// in Error Recovery with none.
+// goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
+// up within tNewSRC (275 ms), so the swap ends in Error Recovery with none.
 static bool test_pe_pr_swap_to_source_bounded_by_tnewsrc(void) {
-    static const uint16_t ages[] = {40u, 160u};
-    for(unsigned k = 0u; k < 2u; k++) {
+    static const uint16_t ages[] = {40u, 100u, 160u};
+    for(unsigned k = 0u; k < 3u; k++) {
         UcsiPpm* ppm = mock_snk_ready();
         ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
         TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);

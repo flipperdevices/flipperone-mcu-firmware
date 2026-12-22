@@ -304,8 +304,10 @@ uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
 
 static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm) {
     if(!ucsi_ppm_pwr_discharge(ppm, false)) {
-        // Asked again by the tick; the switch-on is made again from VBUS,
-        // inside its caller's bound.
+        // The switch-on asks again, made again from VBUS inside its caller's
+        // bound: until then the discharge stays wanted, so the tick does not
+        // take it off under a bus a leak would lift.
+        ppm->pwr_discharge_wanted = true;
         UCSI_LOG_W(ppm, "supply on: the discharge path did not go off");
         return pwr_source_on_again(ppm);
     }
@@ -322,7 +324,11 @@ static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm) {
     return UcsiPpmPwrOk;
 }
 
+// A new power cycle: a switch-on under way and a drain's measurement belong
+// to the one before, and start over.
 bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm) {
+    pwr_source_on_cancel(ppm);
+    ppm->pwr_drain_below = false;
     ppm->pwr_source_on = false;
     ppm->pwr_supply_ready = false;
     ppm->pwr_source_mv = 0u;

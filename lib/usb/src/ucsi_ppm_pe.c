@@ -78,6 +78,9 @@
 // overs included: the VBUS wait and one measurement's grace, still inside
 // tNewSRC, and the product's VBUS reading's age (pe_pr_swap_on_limit_ms).
 #define UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS       (UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS + UCSI_PPM_CMP_GRACE_MS)
+// tNewSRC (275 ms) less 50 ms taken for our supply to rise to vSafe5V: the
+// latest our supply may go on after the partner's PS_RDY.
+#define UCSI_PPM_PE_PR_SWAP_ON_BUDGET_MS      225u
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
 #define UCSI_PPM_PE_SRC_RECOVER_MS 760u
 // tSrcRecover's maximum: the switch-on's checks after it, start-overs and
@@ -1574,8 +1577,11 @@ static bool pe_pr_swap_snk_assert_rp(UcsiPpm* ppm) {
     return true;
 }
 
+// Whatever the reading's age, our supply goes on in time to be up within
+// tNewSRC: a later pass gives none.
 static uint32_t pe_pr_swap_on_limit_ms(const UcsiPpm* ppm) {
-    return UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS + (ppm->config.vbus_read_mv != NULL ? ppm->config.vbus_read_age_ms : 0u);
+    const uint32_t limit = UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS + (ppm->config.vbus_read_mv != NULL ? ppm->config.vbus_read_age_ms : 0u);
+    return limit < UCSI_PPM_PE_PR_SWAP_ON_BUDGET_MS ? limit : UCSI_PPM_PE_PR_SWAP_ON_BUDGET_MS;
 }
 
 // The partner's word that its VBUS is off is checked on the wire before our
