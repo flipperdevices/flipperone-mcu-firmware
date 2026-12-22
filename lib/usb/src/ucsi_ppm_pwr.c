@@ -87,7 +87,7 @@ void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm) {
     }
 }
 
-static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare);
+static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
 static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare);
 
 UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
@@ -98,7 +98,7 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
     ppm->pwr_on_active = true;
     ppm->pwr_on_check_cc = check_cc;
     if(ppm->pwr_on_confirming) {
-        return pwr_source_on_confirm(ppm, prepare);
+        return pwr_source_on_confirm(ppm, check_cc, prepare, cc_reason);
     }
     // VBUS looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
@@ -120,7 +120,7 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
         return UcsiPpmPwrFailed;
     }
     if(check_cc) {
-        const char* reason = ucsi_ppm_tc_src_attach_cc_verdict(ppm, out.cc_bc_lvl, out.cc_comp_above);
+        const char* reason = ucsi_ppm_tc_src_attach_cc_verdict(ppm, out.cc.bc_lvl, out.cc.comp_above);
         if(reason != NULL) {
             pwr_source_on_cancel(ppm);
             if(cc_reason != NULL) {
@@ -133,12 +133,12 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
         pwr_source_on_cancel(ppm);
         return UcsiPpmPwrVbusPresent;
     }
-    if(check_cc) {
-        // The comparator left CC for VBUS, and a partner gone meanwhile may
-        // raise no edge (at Rp 3 A BC_LVL reads an open pin as Rd): CC is
-        // read on the watch again before the supply goes on.
+    if(ucsi_ppm_cmp_watch_on(ppm)) {
+        // Our Rp is on, and the comparator left CC for VBUS: a partner gone
+        // meanwhile may raise no edge (at Rp 3 A BC_LVL reads an open pin as
+        // Rd). CC is read on the watch again before the supply goes on.
         ppm->pwr_on_confirming = true;
-        ppm->pwr_on_vbus_ok_at_ms = pwr_now_ms(ppm);
+        ppm->pwr_on_vbus_ok_at_ms = out.read_at_ms;
         return UcsiPpmPwrPending;
     }
     pwr_source_on_cancel(ppm);
@@ -146,18 +146,42 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
 }
 
 // The switch-on's last step: CC read on the watch since VBUS was, while
-// that reading still stands, then the supply.
-static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare) {
+// that reading still stands, and read whole: then the supply.
+static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
     if((uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms) > UCSI_PPM_PWR_VSAFE0V_AGE_MS) {
         // VBUS read too long ago to stand for now: from the start.
         pwr_source_on_cancel(ppm);
         return UcsiPpmPwrPending;
     }
-    if(!ucsi_ppm_cmp_cc_read_since(ppm, ppm->pwr_on_vbus_ok_at_ms)) {
+    UcsiPpmPhyCcSample cc;
+    if(!ucsi_ppm_cmp_cc_read_since(ppm, ppm->pwr_on_vbus_ok_at_ms, &cc)) {
         return UcsiPpmPwrPending;
     }
     pwr_source_on_cancel(ppm);
+    if(cc.vbus_ok != ppm->pwr_vbus_ok_heard || cc.busy) {
+        // A VBUS-OK edge whose interrupt is not served yet, or a line too
+        // busy for BC_LVL to mean anything: from the start, VBUS read again.
+        // The read is VBUS-OK as known from now on, so a lost interrupt costs
+        // one start over, not all of them.
+        ppm->pwr_vbus_ok_heard = cc.vbus_ok;
+        return UcsiPpmPwrPending;
+    }
+    const char* reason = check_cc ? ucsi_ppm_tc_src_attach_cc_verdict(ppm, cc.bc_lvl, cc.comp_above) : cc.comp_above ? "supply on: comp says no Rd" : NULL;
+    if(reason != NULL) {
+        if(cc_reason != NULL) {
+            *cc_reason = reason;
+        }
+        return UcsiPpmPwrCcInvalid;
+    }
     return pwr_supply_on(ppm, prepare);
+}
+
+uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
+    if(!ppm->pwr_on_confirming) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    const uint32_t age = (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms);
+    return age >= UCSI_PPM_PWR_VSAFE0V_AGE_MS ? 0u : UCSI_PPM_PWR_VSAFE0V_AGE_MS - age;
 }
 
 static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare) {
@@ -293,6 +317,7 @@ uint16_t ucsi_ppm_pwr_source_mv(const UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_pwr_on_vbus(UcsiPpm* ppm, bool vbus_ok) {
+    ppm->pwr_vbus_ok_heard = vbus_ok;
     // A switch-on under way looked at the bus before this edge.
     if(ppm->pwr_on_active) {
         ppm->pwr_on_disturbed = true;

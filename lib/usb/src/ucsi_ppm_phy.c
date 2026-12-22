@@ -657,14 +657,16 @@ UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl) {
     return UcsiPpmStatusOk;
 }
 
-UcsiPpmStatus ucsi_ppm_phy_read_cc_level(UcsiPpm* ppm, uint8_t* out_bc_lvl, bool* out_comp_above) {
+UcsiPpmStatus ucsi_ppm_phy_read_cc_sample(UcsiPpm* ppm, UcsiPpmPhyCcSample* out) {
     uint8_t status0;
     const UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegStatus0, &status0);
     if(s != UcsiPpmStatusOk) {
         return s;
     }
-    *out_bc_lvl = (uint8_t)(status0 & 0x03u);
-    *out_comp_above = (status0 & FUSB302_STATUS0_COMP) != 0u;
+    out->bc_lvl = (uint8_t)(status0 & 0x03u);
+    out->comp_above = (status0 & FUSB302_STATUS0_COMP) != 0u;
+    out->busy = (status0 & (1u << 6)) != 0u; // ACTIVITY
+    out->vbus_ok = (status0 & (1u << 7)) != 0u; // VBUSOK
     return UcsiPpmStatusOk;
 }
 

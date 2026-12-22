@@ -9,6 +9,7 @@
 // and the manager writes it again before anything reads COMP.
 
 #include "ucsi_ppm_i.h"
+#include "ucsi_ppm_phy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,11 +49,11 @@ typedef struct {
 } UcsiPpmCmpRequest;
 
 typedef struct {
-    // Whether VBUS was above mv[i].
+    // Whether VBUS was above mv[i], and when the last of them was read.
     bool above[2];
-    // With check_cc: STATUS0.BC_LVL and COMP on the detach threshold.
-    uint8_t cc_bc_lvl;
-    bool cc_comp_above;
+    uint32_t read_at_ms;
+    // With check_cc: the CC pin on the detach threshold.
+    UcsiPpmPhyCcSample cc;
 } UcsiPpmCmpOutcome;
 
 // Events ucsi_ppm_cmp_tick reports to Type-C.
@@ -119,10 +120,13 @@ bool ucsi_ppm_cmp_on_comp_edge(UcsiPpm* ppm, bool above);
 // The watch is on CC and settled: COMP and BC_LVL speak for the CC pin now.
 bool ucsi_ppm_cmp_watching(const UcsiPpm* ppm);
 
+// The CC watch is wanted (ucsi_ppm_cmp_watch_cc): a source's Rp is on.
+bool ucsi_ppm_cmp_watch_on(const UcsiPpm* ppm);
+
 // The watch is on and was read, settled, at or after `since_ms` with no
-// move since: a CC open in between would have been reported
+// move since; that read in `*out`. A CC open in it is reported as well
 // (UCSI_PPM_CMP_EVENT_CC_OPEN).
-bool ucsi_ppm_cmp_cc_read_since(const UcsiPpm* ppm, uint32_t since_ms);
+bool ucsi_ppm_cmp_cc_read_since(const UcsiPpm* ppm, uint32_t since_ms, UcsiPpmPhyCcSample* out);
 
 // Steps the measurement under way, starts a waiting one, puts the watch
 // back and reads it at its settle. Returns UCSI_PPM_CMP_EVENT_* bits.

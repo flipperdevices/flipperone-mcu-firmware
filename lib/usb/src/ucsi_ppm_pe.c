@@ -3411,6 +3411,11 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
             if(recover == 0u && ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerSourceOn)) {
                 return ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerSourceOn);
             }
+            // Then for CC read again: the comparator's deadline wakes us
+            // for the read, this one if it never comes.
+            if(recover == 0u) {
+                return ucsi_ppm_pwr_source_on_timeout_ms(ppm);
+            }
             return recover;
         }
         return pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerPeSafe0v, UCSI_PPM_PE_SAFE0V_MS);

@@ -41,6 +41,10 @@ typedef bool (*UcsiPpmPwrPrepareFn)(UcsiPpm* ppm);
 // starts it over. VBUS is then expected up within tSrcTurnOn.
 UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
 
+// A switch-on waiting for CC read again after VBUS: the milliseconds until
+// its vSafe0V reading no longer stands, when it starts over. None otherwise.
+uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm);
+
 // CC moved under a switch-on that checks it: it starts over.
 void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm);
 

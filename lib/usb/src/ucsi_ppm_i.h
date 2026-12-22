@@ -306,6 +306,9 @@ struct UcsiPpm {
     // VBUS was read at vSafe0V and CC valid at pwr_on_vbus_ok_at_ms: the
     // supply waits for CC read again on the watch, while that still stands.
     bool pwr_on_confirming;
+    // VBUS-OK as last known: its last edge (ucsi_ppm_pwr_on_vbus), or the
+    // switch-on's last CC read when that differed.
+    bool pwr_vbus_ok_heard;
     uint32_t pwr_on_vbus_ok_at_ms;
 
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
@@ -346,6 +349,11 @@ struct UcsiPpm {
     uint8_t cmp_watch_written_rp;
     bool cmp_watch_read_owed;
     uint32_t cmp_watch_read_at_ms;
+    // That read: BC_LVL, COMP, VBUSOK, ACTIVITY (UcsiPpmPhyCcSample).
+    uint8_t cmp_watch_bc_lvl;
+    bool cmp_watch_comp_above;
+    bool cmp_watch_vbus_ok;
+    bool cmp_watch_busy;
     uint8_t cmp_watch_failures;
     bool cmp_fault_pending;
     // The Rp in CONTROL0.HOST_CUR; `valid` is cleared when the chip may no
@@ -369,6 +377,8 @@ struct UcsiPpm {
     uint32_t cmp_read_at_ms[2];
     uint8_t cmp_cc_bc_lvl;
     bool cmp_cc_comp_above;
+    bool cmp_cc_vbus_ok;
+    bool cmp_cc_busy;
     // The last measurement ended at cmp_ended_at_ms.
     bool cmp_ended;
     uint32_t cmp_ended_at_ms;

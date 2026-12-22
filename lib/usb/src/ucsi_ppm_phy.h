@@ -241,9 +241,17 @@ UcsiPpmStatus ucsi_ppm_phy_read_comp(UcsiPpm* ppm, bool* above);
 // is idle (docs/type-c.md §2).
 UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl);
 
-// BC_LVL as above and STATUS0.COMP from the same read: with MEASURE on CC,
-// whether the pin is above the MDAC threshold.
-UcsiPpmStatus ucsi_ppm_phy_read_cc_level(UcsiPpm* ppm, uint8_t* out_bc_lvl, bool* out_comp_above);
+// One STATUS0 read, as it bears on CC: BC_LVL as above, COMP (with MEASURE
+// on CC, whether the pin is above the MDAC threshold), VBUSOK, and ACTIVITY
+// (the line busy, BC_LVL meaningless).
+typedef struct {
+    uint8_t bc_lvl;
+    bool comp_above;
+    bool vbus_ok;
+    bool busy;
+} UcsiPpmPhyCcSample;
+
+UcsiPpmStatus ucsi_ppm_phy_read_cc_sample(UcsiPpm* ppm, UcsiPpmPhyCcSample* out);
 
 // One burst read of the interrupt and status registers (the read clears the
 // interrupts), delivered to `sink` as events in the order of

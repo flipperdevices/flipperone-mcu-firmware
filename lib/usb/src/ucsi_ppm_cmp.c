@@ -83,8 +83,19 @@ bool ucsi_ppm_cmp_watching(const UcsiPpm* ppm) {
     return cmp_on_watch(ppm) && !ppm->cmp_running && cmp_settled(ppm);
 }
 
-bool ucsi_ppm_cmp_cc_read_since(const UcsiPpm* ppm, uint32_t since_ms) {
-    return ucsi_ppm_cmp_watching(ppm) && !ppm->cmp_watch_read_owed && (int32_t)(ppm->cmp_watch_read_at_ms - since_ms) >= 0;
+bool ucsi_ppm_cmp_watch_on(const UcsiPpm* ppm) {
+    return ppm->cmp_watch;
+}
+
+bool ucsi_ppm_cmp_cc_read_since(const UcsiPpm* ppm, uint32_t since_ms, UcsiPpmPhyCcSample* out) {
+    if(!ucsi_ppm_cmp_watching(ppm) || ppm->cmp_watch_read_owed || (int32_t)(ppm->cmp_watch_read_at_ms - since_ms) < 0) {
+        return false;
+    }
+    out->bc_lvl = ppm->cmp_watch_bc_lvl;
+    out->comp_above = ppm->cmp_watch_comp_above;
+    out->vbus_ok = ppm->cmp_watch_vbus_ok;
+    out->busy = ppm->cmp_watch_busy;
+    return true;
 }
 
 // Puts the watch's Rp on the pin, where it is not, and its threshold on the
@@ -201,8 +212,11 @@ UcsiPpmCmpResult ucsi_ppm_cmp_measure(UcsiPpm* ppm, UcsiPpmCmpOwner owner, const
             const bool ok = ppm->cmp_done == 1u;
             out->above[0] = ppm->cmp_above[0];
             out->above[1] = ppm->cmp_above[1];
-            out->cc_bc_lvl = ppm->cmp_cc_bc_lvl;
-            out->cc_comp_above = ppm->cmp_cc_comp_above;
+            out->read_at_ms = ppm->cmp_read_at_ms[ppm->cmp_req_count > 1u ? 1u : 0u];
+            out->cc.bc_lvl = ppm->cmp_cc_bc_lvl;
+            out->cc.comp_above = ppm->cmp_cc_comp_above;
+            out->cc.vbus_ok = ppm->cmp_cc_vbus_ok;
+            out->cc.busy = ppm->cmp_cc_busy;
             ppm->cmp_owner = (uint8_t)UcsiPpmCmpOwnerNone;
             ppm->cmp_done = 0u;
             ppm->cmp_waiting_mask &= (uint8_t)~cmp_bit(owner);
@@ -229,10 +243,14 @@ UcsiPpmCmpResult ucsi_ppm_cmp_measure(UcsiPpm* ppm, UcsiPpmCmpOwner owner, const
     ppm->cmp_next = 0u;
     ppm->cmp_above[0] = false;
     ppm->cmp_above[1] = false;
-    ppm->cmp_cc_bc_lvl = 0u;
-    ppm->cmp_cc_comp_above = false;
+    UcsiPpmPhyCcSample cc = {0};
     ppm->cmp_running = true;
-    if(req->check_cc && ucsi_ppm_phy_read_cc_level(ppm, &ppm->cmp_cc_bc_lvl, &ppm->cmp_cc_comp_above) != UcsiPpmStatusOk) {
+    const bool cc_read = !req->check_cc || ucsi_ppm_phy_read_cc_sample(ppm, &cc) == UcsiPpmStatusOk;
+    ppm->cmp_cc_bc_lvl = cc.bc_lvl;
+    ppm->cmp_cc_comp_above = cc.comp_above;
+    ppm->cmp_cc_vbus_ok = cc.vbus_ok;
+    ppm->cmp_cc_busy = cc.busy;
+    if(!cc_read) {
         cmp_finish(ppm, false);
         return ucsi_ppm_cmp_measure(ppm, owner, req, out);
     }
@@ -382,8 +400,8 @@ static unsigned cmp_keep_watch(UcsiPpm* ppm) {
     if(!ppm->cmp_watch_read_owed) {
         return 0u;
     }
-    bool above = false;
-    if(ucsi_ppm_phy_read_comp(ppm, &above) != UcsiPpmStatusOk) {
+    UcsiPpmPhyCcSample cc;
+    if(ucsi_ppm_phy_read_cc_sample(ppm, &cc) != UcsiPpmStatusOk) {
         cmp_watch_failed(ppm, "read");
         cmp_mark_moved(ppm);
         return 0u;
@@ -391,7 +409,11 @@ static unsigned cmp_keep_watch(UcsiPpm* ppm) {
     ppm->cmp_watch_read_owed = false;
     ppm->cmp_watch_failures = 0u;
     ppm->cmp_watch_read_at_ms = cmp_now(ppm);
-    return above ? UCSI_PPM_CMP_EVENT_CC_OPEN : 0u;
+    ppm->cmp_watch_bc_lvl = cc.bc_lvl;
+    ppm->cmp_watch_comp_above = cc.comp_above;
+    ppm->cmp_watch_vbus_ok = cc.vbus_ok;
+    ppm->cmp_watch_busy = cc.busy;
+    return cc.comp_above ? UCSI_PPM_CMP_EVENT_CC_OPEN : 0u;
 }
 
 unsigned ucsi_ppm_cmp_tick(UcsiPpm* ppm) {

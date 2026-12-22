@@ -15788,6 +15788,15 @@ static int g_edge_change;
 static UcsiPpmStatus mock_edge_during_cc_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
     const bool status = g_mock_txn_count != 0u && g_mock_txns[g_mock_txn_count - 1u].data[0] == Fusb302RegStatus0 && len == 1u;
     if(g_edge_change != 0 && status && !(g_mock_regs[Fusb302RegMeasure] & 0x40u)) {
+        if(g_edge_change == 3) {
+            // The line busy for this read alone, no interrupt.
+            const uint8_t was = g_mock_regs[Fusb302RegStatus0];
+            g_mock_regs[Fusb302RegStatus0] = (uint8_t)(was | 0x40u);
+            const UcsiPpmStatus r = mock_i2c_read_fn(ctx, addr, data, len);
+            g_mock_regs[Fusb302RegStatus0] = was;
+            g_edge_change = 0;
+            return r;
+        }
         if(g_edge_change == 1) {
             g_mock_vbus_mv = 5000u;
             g_mock_regs[Fusb302RegStatus0] |= 0x80u;
@@ -15871,6 +15880,7 @@ static bool test_pe_src_recover_cc_open_without_an_edge_gets_none(void) {
         mock_step(ppm, 30u);
         TEST_ASSERT(!g_mock_vbus_source_last);
         g_mock_vbus_mv = 0u;
+        simulate_vbus_changed(ppm, false);
         g_mock_regs[Fusb302RegStatus0] = 0x03u;
         mock_step(ppm, 10u);
         mock_step(ppm, 2u);
@@ -15888,6 +15898,92 @@ static bool test_pe_src_recover_cc_open_without_an_edge_gets_none(void) {
         TEST_ASSERT(g_mock_vbus_source_ons == (open ? 0u : 1u));
         ucsi_ppm_free(ppm);
     }
+    return true;
+}
+
+// The last CC read before our supply finds the line busy: BC_LVL means
+// nothing then, the supply waits, and goes on after a quiet read.
+static bool test_pwr_switch_on_busy_line_reads_again(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    mock_step(ppm, 2u);
+    g_edge_port = ppm;
+    g_edge_change = 3;
+    ppm->config.i2c_read = mock_edge_during_cc_read;
+    mock_step(ppm, 2u);
+    TEST_ASSERT(g_edge_change == 0);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ppm->config.i2c_read = mock_i2c_read_fn;
+    for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our supply back after a Hard Reset waits for CC read again: the policy
+// engine's deadline does not fall to zero meanwhile.
+static bool test_pe_src_recover_waits_for_the_cc_read_asleep(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    mock_step(ppm, 150u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    g_mock_vbus_mv = 0u;
+    simulate_vbus_changed(ppm, false);
+    mock_step(ppm, 10u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    mock_step(ppm, 760u);
+    for(unsigned i = 0u; i < 10u && !ppm->pwr_on_confirming; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->pwr_on_confirming);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) != 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Our supply back after a Hard Reset, and the VBUS-OK edge of the drain
+// never served: the last CC read before the supply says VBUS-OK is low, the
+// switch-on starts over once, and the supply comes back.
+static bool test_pe_src_recover_lost_vbus_edge_costs_one_start_over(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    g_mock_vbus_mv = 0u;
+    g_mock_regs[Fusb302RegStatus0] = 0x03u; // VBUS-OK low, its edge lost
+    mock_step(ppm, 10u);
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    mock_step(ppm, 760u);
+    g_mock_vbus_source_ons = 0u;
+    for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
     return true;
 }
 
@@ -16662,6 +16758,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_switch_on_last_cc_read_is_read_whole),
     TEST_ENTRY(test_pwr_switch_on_vsafe0v_age_counts_from_the_read),
     TEST_ENTRY(test_pe_src_recover_cc_open_without_an_edge_gets_none),
+    TEST_ENTRY(test_pwr_switch_on_busy_line_reads_again),
+    TEST_ENTRY(test_pe_src_recover_waits_for_the_cc_read_asleep),
+    TEST_ENTRY(test_pe_src_recover_lost_vbus_edge_costs_one_start_over),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
