@@ -257,6 +257,10 @@ void furi_hal_i2c_bus_handle_cpu_event(const FuriHalI2cBusHandle* handle, FuriHa
 
         i2c_slave_init(handle->bus->data, FURI_HAL_I2C_CONFIG_I2C_SLAVE_ADDRESS, &furi_hal_i2c_bus_cpu_slave_callback);
 
+    } else if(event == FuriHalI2cBusHandleEventClockUpdate) {
+        // Spike filter and data hold are counted in clk_sys; the slave configuration stays as it is
+        i2c_set_baudrate(handle->bus->data, FURI_HAL_I2C_CONFIG_I2C_TIMINGS_1000);
+
     } else if(event == FuriHalI2cBusHandleEventDeactivate) {
         i2c_slave_deinit(handle->bus->data);
         i2c_deinit(handle->bus->data);

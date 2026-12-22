@@ -14,6 +14,18 @@ struct FuriHalPwm {
     bool invert;
 };
 
+// Counter steps per second each slice was asked for, 0 for a slice that is not in use: what its divider is
+// computed from, at init and again when clk_sys changes
+static uint32_t furi_hal_pwm_slice_rate[NUM_PWM_SLICES];
+
+static uint8_t furi_hal_pwm_set_divider(uint32_t slice_num) {
+    // The divider has 8 integer bits: a rate out of its reach gets the nearest it can do
+    const float div = roundf((float)clock_get_hz(clk_sys) / (float)furi_hal_pwm_slice_rate[slice_num]);
+    const uint8_t div_value = (uint8_t)MIN(MAX(div, 1.0f), 255.0f);
+    pwm_set_clkdiv_int_frac4(slice_num, div_value, 0);
+    return div_value;
+}
+
 FuriHalPwm* furi_hal_pwm_init(const GpioPin* gpio, size_t bits, size_t freq_hz, bool invert) {
     furi_check(gpio->pin <= NUM_BANK0_GPIOS);
     furi_check(bits > 0 && bits <= 16);
@@ -28,9 +40,8 @@ FuriHalPwm* furi_hal_pwm_init(const GpioPin* gpio, size_t bits, size_t freq_hz, 
     instance->max_value = (1 << bits);
     instance->invert = invert;
 
-    float div = (float)clock_get_hz(clk_sys) / ((float)freq_hz * instance->max_value);
-
-    uint8_t div_value = (uint8_t)roundf(div);
+    furi_hal_pwm_slice_rate[instance->slice_num] = freq_hz * instance->max_value;
+    uint8_t div_value = furi_hal_pwm_set_divider(instance->slice_num);
     float freq_temp = (float)clock_get_hz(clk_sys) / (float)(div_value) / instance->max_value;
     FURI_LOG_D(
         TAG,
@@ -40,9 +51,6 @@ FuriHalPwm* furi_hal_pwm_init(const GpioPin* gpio, size_t bits, size_t freq_hz, 
         instance->channel_num,
         freq_temp / 1000.0f,
         div_value);
-
-    // Set the PWM clock divider
-    pwm_set_clkdiv_int_frac4(instance->slice_num, div_value, 0);
 
     // Set the PWM wrap value
     pwm_set_wrap(instance->slice_num, instance->max_value);
@@ -64,6 +72,7 @@ void furi_hal_pwm_deinit(FuriHalPwm* instance) {
     furi_check(instance);
 
     pwm_set_enabled(instance->slice_num, false);
+    furi_hal_pwm_slice_rate[instance->slice_num] = 0;
     // Clear this channel's inversion bit, preserving the other channel's.
     const uint32_t csr = pwm_hw->slice[instance->slice_num].csr;
     pwm_set_output_polarity(
@@ -73,6 +82,14 @@ void furi_hal_pwm_deinit(FuriHalPwm* instance) {
     furi_hal_gpio_init_ex(instance->gpio, GpioModeInput, GpioPullNo, GpioSpeedLow, GpioAltFnUnused);
 
     free(instance);
+}
+
+void furi_hal_pwm_clock_update(void) {
+    for(uint32_t slice_num = 0; slice_num < NUM_PWM_SLICES; slice_num++) {
+        if(furi_hal_pwm_slice_rate[slice_num]) {
+            furi_hal_pwm_set_divider(slice_num);
+        }
+    }
 }
 
 void furi_hal_pwm_set_duty_cycle(FuriHalPwm* instance, uint32_t value) {

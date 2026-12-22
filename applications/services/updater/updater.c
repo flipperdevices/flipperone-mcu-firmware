@@ -529,6 +529,8 @@ static void updater_commit_flash_update_boot(void) {
         // A failed buy means the bootrom reverts this boot anyway.
         rc = rom_explicit_buy((uint8_t*)explicit_buy_scratch, sizeof(explicit_buy_scratch));
     }
+    // The ROM has put its own flash clock back
+    furi_hal_flash_restore_clock();
     FURI_CRITICAL_EXIT();
     if(rc != 0) {
         // Keep the marker: the old image reports the revert.

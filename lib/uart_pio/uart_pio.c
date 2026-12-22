@@ -53,6 +53,13 @@ size_t uart_pio_blocking_tx(const uint8_t* data, size_t size) {
     return size;
 }
 
+void uart_pio_clock_update(void) {
+    if(uart_pio_instance == NULL) {
+        return;
+    }
+    pio_sm_set_clkdiv(uart_pio_instance->pio, uart_pio_instance->sm, uart_tx_program_clkdiv(uart_pio_instance->baud_rate));
+}
+
 void uart_pio_tx_wait_idle(void) {
     if(uart_pio_instance == NULL) {
         return;

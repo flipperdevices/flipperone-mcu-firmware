@@ -7,6 +7,7 @@
 #include <hardware/regs/uart.h>
 #include <hardware/structs/uart.h>
 #include <hardware/uart.h>
+#include <hardware/clocks.h>
 
 #include <uart_pio.h>
 
@@ -21,6 +22,8 @@ typedef struct {
     uint32_t dma_rx_channel;
     uint32_t dma_tx_channel;
     uint32_t baud_rate;
+    uint32_t baud_rate_request;
+    uint32_t baud_rate_clock_hz; // clk_peri the divisor was set for
 } FuriHalSerial;
 
 typedef struct {
@@ -95,7 +98,9 @@ static inline void furi_hal_serial_check(FuriHalSerialHandle* handle) {
     furi_assert(furi_hal_serial[handle->id], "Serial: handle is not initialized");
 }
 
-static void furi_hal_serial_async_tx_fill(FuriHalSerialHandle* handle, FuriHalSerial* serial, uart_hw_t* hw) {
+// What the UART interrupt runs is in RAM, and reads nothing from the flash: code that is not in the flash cache
+// arrives too late for a FIFO of 32 bytes, the later the slower the flash is clocked
+static void __not_in_flash_func(furi_hal_serial_async_tx_fill)(FuriHalSerialHandle* handle, FuriHalSerial* serial, uart_hw_t* hw) {
     uint8_t byte;
     while(!(hw->fr & UART_UARTFR_TXFF_BITS)) {
         if(!serial->tx_callback(handle, &byte, serial->callback_context)) {
@@ -108,11 +113,11 @@ static void furi_hal_serial_async_tx_fill(FuriHalSerialHandle* handle, FuriHalSe
     // The FIFO is full: its level will fall through the threshold, and that raises the next interrupt
 }
 
-static void furi_hal_serial_irq_callback(void* context) {
+static void __not_in_flash_func(furi_hal_serial_irq_callback)(void* context) {
     FuriHalSerialHandle* handle = context;
 
     FuriHalSerial* serial = furi_hal_serial[handle->id];
-    uart_inst_t* periph = furi_hal_serial_resources[handle->id].periph;
+    uart_inst_t* periph = serial->periph_ptr;
 
     uint32_t events = 0;
     uart_hw_t* hw = uart_get_hw(periph);
@@ -196,6 +201,8 @@ void furi_hal_serial_init(FuriHalSerialHandle* handle, uint32_t baud_rate) {
     furi_hal_serial_dma_tx_init(handle);
     furi_hal_serial_dma_rx_init(handle);
 
+    serial->baud_rate_request = baud_rate;
+    serial->baud_rate_clock_hz = clock_get_hz(clk_peri);
     serial->baud_rate = uart_init(periph, baud_rate);
 
     // Initialize GPIOs
@@ -319,7 +326,28 @@ void furi_hal_serial_set_baud_rate(FuriHalSerialHandle* handle, uint32_t baud_ra
     furi_check(serial);
 
     uart_inst_t* periph = serial->periph_ptr;
+    serial->baud_rate_request = baud_rate;
+    serial->baud_rate_clock_hz = clock_get_hz(clk_peri);
     serial->baud_rate = uart_set_baudrate(periph, baud_rate);
+}
+
+void furi_hal_serial_clock_update(void) {
+    const uint32_t clock_hz = clock_get_hz(clk_peri);
+    for(size_t id = 0; id < FuriHalSerialIdMax; id++) {
+        FuriHalSerial* serial = furi_hal_serial[id];
+        if(!serial) {
+            // Not initialized: there is no bit clock to set
+            continue;
+        }
+        if(id == FuriHalSerialIdUartPio) {
+            // PIO counts clk_sys
+            uart_pio_clock_update();
+        } else if(serial->baud_rate_clock_hz != clock_hz) {
+            // Setting the divisor stops the UART for 15 bit times: only if its clock has in fact changed
+            serial->baud_rate_clock_hz = clock_hz;
+            serial->baud_rate = uart_set_baudrate(serial->periph_ptr, serial->baud_rate_request);
+        }
+    }
 }
 
 void furi_hal_serial_set_hw_flow_control(FuriHalSerialHandle* handle, FuriHalSerialHwFlowControl flow_control) {
@@ -479,15 +507,17 @@ uint8_t furi_hal_serial_rx(FuriHalSerialHandle* handle) {
     return data;
 }
 
-FURI_ALWAYS_INLINE size_t furi_hal_serial_rx_data_non_blocking(FuriHalSerialHandle* handle, uint8_t* data, size_t data_size) {
+// Called from the UART interrupt
+size_t __not_in_flash_func(furi_hal_serial_rx_data_non_blocking)(FuriHalSerialHandle* handle, uint8_t* data, size_t data_size) {
     furi_check(handle);
     if(handle->id == FuriHalSerialIdUartPio) {
         // Not supported
         return 0;
     }
+    uart_inst_t* periph = furi_hal_serial[handle->id]->periph_ptr;
     size_t received = 0;
-    while(received < data_size && uart_is_readable(furi_hal_serial_resources[handle->id].periph)) {
-        data[received++] = (uint8_t)uart_get_hw(furi_hal_serial_resources[handle->id].periph)->dr;
+    while(received < data_size && uart_is_readable(periph)) {
+        data[received++] = (uint8_t)uart_get_hw(periph)->dr;
     }
     return received;
 }

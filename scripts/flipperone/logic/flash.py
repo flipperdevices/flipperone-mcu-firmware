@@ -13,6 +13,9 @@ from .device import DeviceSession
 
 # The image buys itself after the vector is armed; this bounds the wait, in seconds.
 STAGE_TIMEOUT = 120.0
+# The buy rewrites the slot's first sector within the first second of the boot, and a read of flash over SWD
+# at that moment can hang the firmware in it. So no read before this many seconds, nor more often.
+BUY_POLL_PERIOD = 2.0
 # The image definition sits at byte 312 of current builds, so read a whole sector.
 HEADER_WORDS = constants.SECTOR // 4
 # picotool's boot-info block, the only section a UF2 may have outside the slot.
@@ -70,6 +73,7 @@ def wait_for_buy(plan, timeout=STAGE_TIMEOUT):
     """Wait for the bootrom to buy the staged image; returns its new image definition."""
     deadline = time.monotonic() + timeout
     while True:
+        time.sleep(BUY_POLL_PERIOD)
         try:
             image = slot_image(plan)
             if image.get("state") == "valid" and not image.get("tbyb_pending"):
@@ -86,7 +90,6 @@ def wait_for_buy(plan, timeout=STAGE_TIMEOUT):
                 "or the image crashed or hung before accepting itself (the other slot, if bootable, runs instead). "
                 "Check 'f1.py log' and 'f1.py status', then reset the MCU ('f1.py swd reset') and try again"
             )
-        time.sleep(2.0)
 
 
 @contextmanager
