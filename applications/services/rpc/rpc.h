@@ -1,3 +1,8 @@
+/**
+ * @file
+ * RPC service: session lifecycle, message handlers and transport callbacks.
+ */
+
 #pragma once
 
 #include <stddef.h>
@@ -37,7 +42,9 @@ typedef enum {
  */
 RpcSession* rpc_session_open(Rpc* rpc, RpcOwner owner);
 
-/** Close RPC session
+/** Close RPC session and free it
+ *
+ * Stops the worker if it is still running, waits for the terminated callback and releases the session. The pointer is invalid after this call.
  *
  * @param   session     pointer to RpcSession descriptor
  */
