@@ -303,9 +303,10 @@ struct UcsiPpm {
     bool pwr_on_active;
     bool pwr_on_check_cc;
     bool pwr_on_disturbed;
-    // A COMP edge while the comparator was off CC: CC may or may not have
-    // moved, so VBUS low is no go until CC is read again.
-    bool pwr_on_cc_doubt;
+    // VBUS was read at vSafe0V and CC valid at pwr_on_vbus_ok_at_ms: the
+    // supply waits for CC read again on the watch, while that still stands.
+    bool pwr_on_confirming;
+    uint32_t pwr_on_vbus_ok_at_ms;
 
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
     // ucsi_ppm_pe.h, to keep this header free of them.
@@ -344,6 +345,7 @@ struct UcsiPpm {
     uint8_t cmp_watch_rp;
     uint8_t cmp_watch_written_rp;
     bool cmp_watch_read_owed;
+    uint32_t cmp_watch_read_at_ms;
     uint8_t cmp_watch_failures;
     bool cmp_fault_pending;
     // The Rp in CONTROL0.HOST_CUR; `valid` is cleared when the chip may no

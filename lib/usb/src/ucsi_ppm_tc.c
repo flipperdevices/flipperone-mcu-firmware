@@ -543,12 +543,11 @@ static void handle_bc_lvl_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
 
 static void handle_comp_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     // Under a source's switch-on: an open CC on the settled watch starts it
-    // over; an edge off the watch may be VBUS's, and only doubts CC.
+    // over. An edge off the watch may be VBUS's and says nothing; the
+    // switch-on reads CC on the watch again before the supply goes on.
     if(ppm->tc_state == (int)UcsiPpmTcStateAttachWait && ppm->tc_role_is_src) {
         if(ucsi_ppm_cmp_on_comp_edge(ppm, event->u.comp_above)) {
             ucsi_ppm_pwr_on_cc_event(ppm);
-        } else if(!ucsi_ppm_cmp_watching(ppm)) {
-            ucsi_ppm_pwr_on_cc_doubt(ppm);
         }
         return;
     }
@@ -906,6 +905,11 @@ bool ucsi_ppm_tc_pr_swap_to_source(UcsiPpm* ppm) {
     ppm->tc_role_is_src = true;
     tc_set_state(ppm, (int)UcsiPpmTcStateAttachedSrc, "pr_swap");
     ucsi_ppm_tc_apply_source_rp(ppm);
+    // No supply behind an Rp the chip does not hold.
+    UcsiPpmRpCurrent rp;
+    if(!ucsi_ppm_cmp_rp_applied(ppm, &rp)) {
+        return false;
+    }
     const bool ok = ucsi_ppm_phy_set_source_termination(ppm, (UcsiPpmPhyCc)ppm->tc_orientation, false) == UcsiPpmStatusOk;
     // MEAS_CC moved with it.
     ucsi_ppm_cmp_moved(ppm);

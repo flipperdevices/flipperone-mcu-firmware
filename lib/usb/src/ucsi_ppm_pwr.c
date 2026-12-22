@@ -21,6 +21,10 @@
 // How often an off the product refused, of the supply or of the discharge
 // path, is asked again.
 #define UCSI_PPM_PWR_OFF_RETRY_MS 10u
+// The longest a vSafe0V reading stands for the switch-on while CC is read
+// again after it: a VBUS-OK edge meanwhile restarts it anyway, and this
+// bounds the rest for a late worker.
+#define UCSI_PPM_PWR_VSAFE0V_AGE_MS   20u
 // How often VBUS is measured against a new voltage's window once the supply
 // has been reported ready and has settled.
 #define UCSI_PPM_PWR_CONFIRM_POLL_MS  10u
@@ -73,7 +77,7 @@ UcsiPpmCmpResult ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
 static void pwr_source_on_cancel(UcsiPpm* ppm) {
     ppm->pwr_on_active = false;
     ppm->pwr_on_disturbed = false;
-    ppm->pwr_on_cc_doubt = false;
+    ppm->pwr_on_confirming = false;
     ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerSourceOn);
 }
 
@@ -83,11 +87,8 @@ void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm) {
     }
 }
 
-void ucsi_ppm_pwr_on_cc_doubt(UcsiPpm* ppm) {
-    if(ppm->pwr_on_active && ppm->pwr_on_check_cc) {
-        ppm->pwr_on_cc_doubt = true;
-    }
-}
+static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare);
+static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare);
 
 UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
     // An event since the checks began: they are made again, from CC.
@@ -96,6 +97,9 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
     }
     ppm->pwr_on_active = true;
     ppm->pwr_on_check_cc = check_cc;
+    if(ppm->pwr_on_confirming) {
+        return pwr_source_on_confirm(ppm, prepare);
+    }
     // VBUS looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
     const UcsiPpmCmpRequest req = {
@@ -115,15 +119,10 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
         UCSI_LOG_W(ppm, "supply on: vbus not readable");
         return UcsiPpmPwrFailed;
     }
-    const bool doubt = ppm->pwr_on_cc_doubt;
-    pwr_source_on_cancel(ppm);
-    if(check_cc && doubt && !out.above[0]) {
-        // The supply would go on: CC is read again first.
-        return UcsiPpmPwrPending;
-    }
     if(check_cc) {
         const char* reason = ucsi_ppm_tc_src_attach_cc_verdict(ppm, out.cc_bc_lvl, out.cc_comp_above);
         if(reason != NULL) {
+            pwr_source_on_cancel(ppm);
             if(cc_reason != NULL) {
                 *cc_reason = reason;
             }
@@ -131,8 +130,37 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
         }
     }
     if(out.above[0]) {
+        pwr_source_on_cancel(ppm);
         return UcsiPpmPwrVbusPresent;
     }
+    if(check_cc) {
+        // The comparator left CC for VBUS, and a partner gone meanwhile may
+        // raise no edge (at Rp 3 A BC_LVL reads an open pin as Rd): CC is
+        // read on the watch again before the supply goes on.
+        ppm->pwr_on_confirming = true;
+        ppm->pwr_on_vbus_ok_at_ms = pwr_now_ms(ppm);
+        return UcsiPpmPwrPending;
+    }
+    pwr_source_on_cancel(ppm);
+    return pwr_supply_on(ppm, prepare);
+}
+
+// The switch-on's last step: CC read on the watch since VBUS was, while
+// that reading still stands, then the supply.
+static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare) {
+    if((uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms) > UCSI_PPM_PWR_VSAFE0V_AGE_MS) {
+        // VBUS read too long ago to stand for now: from the start.
+        pwr_source_on_cancel(ppm);
+        return UcsiPpmPwrPending;
+    }
+    if(!ucsi_ppm_cmp_cc_read_since(ppm, ppm->pwr_on_vbus_ok_at_ms)) {
+        return UcsiPpmPwrPending;
+    }
+    pwr_source_on_cancel(ppm);
+    return pwr_supply_on(ppm, prepare);
+}
+
+static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, UcsiPpmPwrPrepareFn prepare) {
     if(prepare != NULL && !prepare(ppm)) {
         return UcsiPpmPwrAborted;
     }

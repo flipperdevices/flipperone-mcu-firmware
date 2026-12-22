@@ -15755,6 +15755,31 @@ static bool test_pe_pr_swap_to_source_without_rp_gets_no_supply(void) {
     return true;
 }
 
+// VBUS read at vSafe0V, then the worker away for 25 ms before CC is read
+// again: that reading no longer stands, and VBUS is measured anew before our
+// supply goes on.
+static bool test_pwr_switch_on_vsafe0v_reading_ages(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    mock_step(ppm, 150u);
+    for(unsigned i = 0u; i < 20u && !ppm->pwr_on_confirming; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->pwr_on_confirming);
+    mock_step(ppm, 25u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(!ppm->pwr_on_confirming);
+    for(unsigned i = 0u; i < 30u && ppm->tc_state == (int)UcsiPpmTcStateAttachWait; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16522,6 +16547,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tc_src_attach_cc_open_without_an_edge_gets_none),
     TEST_ENTRY(test_tc_src_attach_with_cc_open_leaves_at_once),
     TEST_ENTRY(test_pe_pr_swap_to_source_without_rp_gets_no_supply),
+    TEST_ENTRY(test_pwr_switch_on_vsafe0v_reading_ages),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),

@@ -64,6 +64,9 @@ typedef struct {
 // How long a requester waits past its own deadline for an outcome, counted
 // from its first Pending: the gap after the last measurement, a settle and
 // two thresholds. Past it the deadline holds.
+// Reads further apart than this are no one voltage: three settles.
+#define UCSI_PPM_CMP_SPAN_MS 6u
+
 #define UCSI_PPM_CMP_GRACE_MS 20u
 
 // Asks for a measurement, or takes its outcome. The first call queues it;
@@ -115,6 +118,11 @@ bool ucsi_ppm_cmp_on_comp_edge(UcsiPpm* ppm, bool above);
 
 // The watch is on CC and settled: COMP and BC_LVL speak for the CC pin now.
 bool ucsi_ppm_cmp_watching(const UcsiPpm* ppm);
+
+// The watch is on and was read, settled, at or after `since_ms` with no
+// move since: a CC open in between would have been reported
+// (UCSI_PPM_CMP_EVENT_CC_OPEN).
+bool ucsi_ppm_cmp_cc_read_since(const UcsiPpm* ppm, uint32_t since_ms);
 
 // Steps the measurement under way, starts a waiting one, puts the watch
 // back and reads it at its settle. Returns UCSI_PPM_CMP_EVENT_* bits.

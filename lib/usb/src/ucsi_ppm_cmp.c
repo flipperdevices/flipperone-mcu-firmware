@@ -16,7 +16,7 @@
 #define UCSI_PPM_CMP_GAP_MS       8u
 // The window's two reads at most this far apart, a late worker in between:
 // past it they are no one voltage, and the measurement fails.
-#define UCSI_PPM_CMP_PAIR_SPAN_MS (3u * UCSI_PPM_CMP_SETTLE_MS)
+#define UCSI_PPM_CMP_PAIR_SPAN_MS UCSI_PPM_CMP_SPAN_MS
 // Failed writes or reads of the watch in a row, a settle apart, before the
 // manager reports a fault.
 #define UCSI_PPM_CMP_WATCH_TRIES  5u
@@ -83,19 +83,25 @@ bool ucsi_ppm_cmp_watching(const UcsiPpm* ppm) {
     return cmp_on_watch(ppm) && !ppm->cmp_running && cmp_settled(ppm);
 }
 
+bool ucsi_ppm_cmp_cc_read_since(const UcsiPpm* ppm, uint32_t since_ms) {
+    return ucsi_ppm_cmp_watching(ppm) && !ppm->cmp_watch_read_owed && (int32_t)(ppm->cmp_watch_read_at_ms - since_ms) >= 0;
+}
+
 // Puts the watch's Rp on the pin, where it is not, and its threshold on the
 // comparator: one setting (docs/protocol.md §2). A failed write leaves the
 // setting unknown and is tried again a settle later, by cmp_keep_watch
 // alone.
 static void cmp_write_watch(UcsiPpm* ppm) {
     const UcsiPpmRpCurrent rp = (UcsiPpmRpCurrent)ppm->cmp_watch_rp;
-    // HOST_CUR moves the CC voltage, and a failed write may have taken.
-    cmp_mark_moved(ppm);
+    // Every write moves COMP, a failed one too, as it may have taken; the
+    // settle counts from when the last of them is done, however long the bus
+    // took.
     ppm->cmp_watch_read_owed = true;
     if(!cmp_host_cur_is(ppm, rp)) {
         const bool was_ng = cmp_host_cur_is(ppm, UcsiPpmRpCurrent1A5);
         ppm->cmp_host_cur_valid = false;
         if(ucsi_ppm_phy_set_host_cur(ppm, rp) != UcsiPpmStatusOk) {
+            cmp_mark_moved(ppm);
             ppm->cmp_setting = (uint8_t)UcsiPpmCmpSettingUnknown;
             cmp_watch_failed(ppm, "rp write");
             return;
@@ -106,7 +112,9 @@ static void cmp_write_watch(UcsiPpm* ppm) {
             ppm->cmp_rp_ng_at_ms = cmp_now(ppm);
         }
     }
-    if(ucsi_ppm_phy_set_cc_threshold(ppm, rp) != UcsiPpmStatusOk) {
+    const UcsiPpmStatus s = ucsi_ppm_phy_set_cc_threshold(ppm, rp);
+    cmp_mark_moved(ppm);
+    if(s != UcsiPpmStatusOk) {
         ppm->cmp_setting = (uint8_t)UcsiPpmCmpSettingUnknown;
         cmp_watch_failed(ppm, "threshold write");
         return;
@@ -382,6 +390,7 @@ static unsigned cmp_keep_watch(UcsiPpm* ppm) {
     }
     ppm->cmp_watch_read_owed = false;
     ppm->cmp_watch_failures = 0u;
+    ppm->cmp_watch_read_at_ms = cmp_now(ppm);
     return above ? UCSI_PPM_CMP_EVENT_CC_OPEN : 0u;
 }
 

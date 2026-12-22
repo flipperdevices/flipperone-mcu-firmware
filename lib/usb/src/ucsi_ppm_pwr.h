@@ -44,11 +44,6 @@ UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, bool check_cc, UcsiPpmPwrP
 // CC moved under a switch-on that checks it: it starts over.
 void ucsi_ppm_pwr_on_cc_event(UcsiPpm* ppm);
 
-// A COMP edge under a switch-on that checks CC, with the comparator off CC:
-// the edge may be VBUS's. A VBUS found present stands; one found at
-// vSafe0V gets CC read again before the supply goes on.
-void ucsi_ppm_pwr_on_cc_doubt(UcsiPpm* ppm);
-
 // Our supply off. False when the product refused: the off stays owed
 // (ucsi_ppm_pwr_off_pending) and the caller goes to Error Recovery.
 bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm);
