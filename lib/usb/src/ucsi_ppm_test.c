@@ -16855,6 +16855,113 @@ static bool test_pe_pr_swap_to_source_vbus_up_within_tnewsrc(void) {
     return true;
 }
 
+// An I2C read of STATUS0 on its own that first fails once or takes 2 ms
+// with our VBUS rising meanwhile; set per case.
+static bool g_t48_fail_status0, g_t48_slow_status0;
+static UcsiPpmStatus t48_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
+    const bool status0 = len == 1u && g_mock_txn_count != 0u &&
+                         g_mock_txns[g_mock_txn_count - 1u].data[0] == Fusb302RegStatus0;
+    if(status0 && g_t48_fail_status0) {
+        g_t48_fail_status0 = false;
+        return UcsiPpmStatusHalError;
+    }
+    if(status0 && g_t48_slow_status0) {
+        g_t48_slow_status0 = false;
+        g_mock_time_ms += 2u;
+        g_mock_vbus_mv = 5000u;
+    }
+    return mock_i2c_read_fn(ctx, addr, data, len);
+}
+
+// PR_Swap to source, our supply on at 186 ms after the partner's PS_RDY:
+// what tNewSRC (275 ms) bounds is when our VBUS is first seen up, by a
+// read or an interrupt alike, and once seen, losing it is the supply lost.
+// First seen at 275 ms, our PS_RDY follows; at 276 or 300 ms after a late
+// wake, or at 277 ms by a read begun at 275 ms, Error Recovery. Seen by an
+// interrupt at 275 ms with the next read refused, our PS_RDY follows the
+// read after. Up at 210 ms, down at 220 ms and back at 300 ms, with or
+// without an interrupt for the fall, Error Recovery without our PS_RDY.
+static bool test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc(void) {
+    enum { AtLimit, Late1, Late25, SlowRead, IrqThenNack, Lost, LostIrq, Cases };
+    for(unsigned c = 0u; c < (unsigned)Cases; c++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        ppm->config.i2c_read = t48_read;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        mock_adc_lag(ppm, 40u, 2000u);
+        g_mock_vbus_mv = 2000u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_mock_vbus_source_dead = true;
+        g_mock_vbus_source_ons = 0u;
+        const uint32_t start = g_mock_time_ms;
+        mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        for(unsigned i = 1u; i <= 274u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+            if(i == 140u) {
+                g_mock_vbus_mv = 600u;
+            }
+            if((c == Lost || c == LostIrq) && i == 210u) {
+                g_mock_vbus_mv = 5000u;
+            }
+            if((c == Lost || c == LostIrq) && i == 220u) {
+                g_mock_vbus_mv = 600u;
+                if(c == LostIrq) {
+                    simulate_vbus_ok_irq_only(ppm);
+                }
+            }
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        mock_txns_reset();
+        switch(c) {
+        case AtLimit:
+        case Late1:
+        case Late25:
+            g_mock_time_ms += c == AtLimit ? 1u : c == Late1 ? 2u : 26u;
+            g_mock_vbus_mv = 5000u;
+            mock_step(ppm, 0u);
+            break;
+        case SlowRead:
+            g_t48_slow_status0 = true;
+            mock_step(ppm, 1u);
+            break;
+        case IrqThenNack:
+            g_mock_time_ms += 1u;
+            g_mock_vbus_mv = 5000u;
+            g_t48_fail_status0 = true;
+            simulate_vbus_ok_irq_only(ppm);
+            break;
+        default:
+            for(unsigned at = 275u; at <= 300u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; at++) {
+                if(at == 300u) {
+                    g_mock_vbus_mv = 5000u;
+                }
+                mock_step(ppm, 1u);
+            }
+            break;
+        }
+        for(unsigned i = 0u; i < 100u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery &&
+                             find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0;
+            i++) {
+            mock_step(ppm, 1u);
+        }
+        g_t48_fail_status0 = g_t48_slow_status0 = false;
+        if(c == AtLimit || c == IrqThenNack) {
+            TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+        } else {
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+            TEST_ASSERT(!g_mock_vbus_source_last);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+        }
+        (void)start;
+        g_mock_vbus_source_dead = false;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -17759,6 +17866,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_recover_leak_survives_a_refused_discharge_off),
     TEST_ENTRY(test_pe_pr_swap_to_source_bounded_by_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_within_tnewsrc),
+    TEST_ENTRY(test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
