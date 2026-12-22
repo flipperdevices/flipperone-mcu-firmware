@@ -25,8 +25,9 @@
 ; driver sets it only on the last byte of a read, where the master itself sends
 ; the NAK; a written byte never has it.
 ;
-; One bit takes 32 state machine cycles. SCL is released, not driven high, and
-; waited for, so a device may stretch the clock.
+; One bit takes 32 state machine cycles. Within a byte SCL is released, not
+; driven high, and waited for, so a device may stretch the clock there; START
+; and STOP do not wait for it.
 ;
 ; i2c_program_init sets all of this up:
 ; - autopull at 16 bits; autopush at 8 bits, which the driver enables for reads
