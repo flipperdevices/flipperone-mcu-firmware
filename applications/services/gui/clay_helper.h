@@ -15,21 +15,34 @@ static const Clay_Color COLOR_WHITE = {.r = 255, .g = 255, .b = 255, .a = 255};
 
 static const Clay_Color COLOR_BLACK = {.r = 0, .g = 0, .b = 0, .a = 255};
 
+/** Starts a new frame: drops the text copied by the string helpers for the
+ * previous frame. Called by the GUI before layout. */
+void clay_helper_frame_begin(void);
+
 /**
- * @brief Constructs a Clay_String from a FuriString.
- * @warning The underlying character data from the FuriString must remain valid for the lifetime of the Clay_String.
+ * @brief Constructs a Clay_String from a FuriString, copied for the frame.
+ * The copy stays valid until clay_helper_frame_begin().
  * @param furi_string The FuriString to convert.
- * @return Clay_String 
+ * @return Clay_String
  */
 Clay_String clay_helper_string_from(FuriString* furi_string);
 
 /**
- * @brief Constructs a Clay_String from a null-terminated C string.
- * @warning The underlying character data from the C string must remain valid for the lifetime of the Clay_String.
+ * @brief Constructs a Clay_String from a null-terminated C string, copied for the frame.
+ * The copy stays valid until clay_helper_frame_begin().
  * @param chars The null-terminated C string to convert.
  * @return Clay_String
  */
 Clay_String clay_helper_string_from_chars(const char* chars);
+
+/**
+ * @brief Constructs a Clay_String from a character slice, copied for the frame.
+ * The copy stays valid until clay_helper_frame_begin().
+ * @param chars The character data to copy.
+ * @param length The number of characters to copy.
+ * @return Clay_String
+ */
+Clay_String clay_helper_string_from_slice(const char* chars, size_t length);
 
 /** The dots after a "Starting" text, elapsed_ms into their animation: none to
  * three, one more every quarter of period_ms (at least 4 ms). The string is static. */
