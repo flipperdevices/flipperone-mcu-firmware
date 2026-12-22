@@ -54,6 +54,7 @@ typedef enum {
     HostMessageTypePowerOn,
     HostMessageTypePowerOff,
     HostMessageTypePowerRestart,
+    HostMessageTypePowerRecovery,
     HostMessageTypePowerMaskrom,
     HostMessageTypeEnterBootloader,
     HostMessageTypeSystemReboot,
@@ -194,6 +195,12 @@ static void host_power_restart_internal(Host* instance) {
     host_power_cut(instance);
     furi_bsp_linux_start();
     host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
+}
+
+static void host_power_recovery_internal(Host* instance) {
+    host_power_cut(instance);
+    furi_bsp_linux_recovery();
+    host_set_state(instance, HostStateRecovery);
 }
 
 static void host_power_maskrom_internal(Host* instance) {
@@ -358,6 +365,9 @@ static void host_message_queue_callback(FuriEventLoopObject* object, void* conte
         break;
     case HostMessageTypePowerRestart:
         host_power_restart_internal(instance);
+        break;
+    case HostMessageTypePowerRecovery:
+        host_power_recovery_internal(instance);
         break;
     case HostMessageTypePowerMaskrom:
         host_power_maskrom_internal(instance);
@@ -583,6 +593,11 @@ void host_power_off(Host* instance) {
 
 void host_power_restart(Host* instance) {
     HostMessage msg = {.type = HostMessageTypePowerRestart};
+    host_send_message(instance, &msg);
+}
+
+void host_power_recovery(Host* instance) {
+    HostMessage msg = {.type = HostMessageTypePowerRecovery};
     host_send_message(instance, &msg);
 }
 

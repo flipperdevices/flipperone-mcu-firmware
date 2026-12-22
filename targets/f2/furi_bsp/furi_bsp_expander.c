@@ -194,7 +194,7 @@ static bool furi_bsp_expander_main_apply_up_ports_power(void) {
     return pcal6416_write_output(expander_main->handle, output);
 }
 
-void furi_bsp_main_reset(void) {
+void furi_bsp_expander_main_reset(void) {
     furi_check(expander_main != NULL);
     bool cpu_released = false;
     furi_check(furi_mutex_acquire(expander_main->handle_mutex, FuriWaitForever) == FuriStatusOk);

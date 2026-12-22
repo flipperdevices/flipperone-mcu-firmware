@@ -18,6 +18,9 @@ void furi_bsp_linux_reset(void);
 /** Start Linux booting via the expander. */
 void furi_bsp_linux_start(void);
 
+/** Signal recovery mode using SARADC and start Linux */
+void furi_bsp_linux_recovery(void);
+
 /** Set the expander to mask ROM mode.
  * @param enable true to enable mask ROM mode, false to disable it.
  */

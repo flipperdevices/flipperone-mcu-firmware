@@ -175,6 +175,7 @@ class Window:
                 self.error = error
                 self.root.quit()
                 return
+            self.root.geometry(f"{width * self.scale}x{height * self.scale}")
             self.size = (width, height)
             self.count_frame()
         self.root.after(10, self.show_frames)
