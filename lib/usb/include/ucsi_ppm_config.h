@@ -122,6 +122,9 @@ typedef struct {
     UcsiPpmVbusDischargeFn gpio_write_vbus_discharge;
     /** Optional. */
     UcsiPpmVbusReadMvFn vbus_read_mv;
+    /** How old vbus_read_mv's answer may be, ms: an ADC that converts its
+     * channels in turn holds each one's last value for up to a round. */
+    uint16_t vbus_read_age_ms;
     /** Optional. */
     UcsiPpmLogFn log;
 
