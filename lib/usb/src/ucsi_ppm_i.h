@@ -294,8 +294,9 @@ struct UcsiPpm {
     // leaves it may-be-on and asked again.
     bool pwr_discharge_wanted;
     bool pwr_discharge_on;
-    // VBUS seen up since the supply went on at pwr_on_at_ms; until then
-    // the tick looks for it.
+    // VBUS seen up since the supply went on at pwr_on_at_ms, first at
+    // pwr_vbus_up_at_ms; until then the tick looks for it.
+    uint32_t pwr_vbus_up_at_ms;
     bool pwr_vbus_up;
     uint32_t pwr_on_at_ms;
     // A switch-on (ucsi_ppm_pwr_source_on): its UcsiPpmPwrOnPhase, whether
@@ -535,9 +536,8 @@ struct UcsiPpm {
     // watched down to vSafe0V before our supply goes on.
     bool pe_pr_swap_snk_source_off;
     // PR_Swap to source, our supply switched on: the partner's PS_RDY, from
-    // which our VBUS must be up within tNewSRC, and whether it was seen up.
+    // which our VBUS must be first seen up within tNewSRC.
     uint32_t pe_pr_swap_ps_rdy_at_ms;
-    bool pe_pr_swap_vbus_seen;
     // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none,
     // applied by pe_src_build_caps to every Source_Capabilities we send.
     // Cleared on detach, reset and SET_PDOS, kept across a Hard Reset.

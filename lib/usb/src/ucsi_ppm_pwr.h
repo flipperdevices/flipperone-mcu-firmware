@@ -139,7 +139,10 @@ bool ucsi_ppm_pwr_can_confirm(const UcsiPpm* ppm, uint16_t voltage_mv);
 // The voltage our supply was last set to, 0 while off.
 uint16_t ucsi_ppm_pwr_source_mv(const UcsiPpm* ppm);
 
-// A VBUS-OK edge. False for a fall of a VBUS our supply had up: the supply
+// Whether VBUS was seen up since our supply went on, and when first.
+bool ucsi_ppm_pwr_vbus_up_at(const UcsiPpm* ppm, uint32_t* at_ms);
+
+// A VBUS-OK edge or read. False for a fall of a VBUS our supply had up: the supply
 // failed or something shorts the bus, and the caller goes to Error Recovery.
 bool ucsi_ppm_pwr_on_vbus(UcsiPpm* ppm, bool vbus_ok);
 

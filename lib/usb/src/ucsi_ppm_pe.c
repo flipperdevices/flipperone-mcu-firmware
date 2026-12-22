@@ -1601,7 +1601,6 @@ static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
         ppm->pe_pr_swap_snk_source_off = false;
         // The wait's timer ran from the partner's PS_RDY.
         ppm->pe_pr_swap_ps_rdy_at_ms = ppm->pe_timer_start_ms;
-        ppm->pe_pr_swap_vbus_seen = false;
         pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSourceOn);
         pe_arm_timer(ppm);
         return;
@@ -3184,18 +3183,25 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         break;
     case(int)UcsiPpmPePrSwapSnkSourceOn: {
         bool vbus_ok = false;
+        const bool read = ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk;
+        // The read goes to Power Path as an edge does: one place keeps when
+        // our VBUS was first seen up, timed once the read is in, and seen up
+        // then down is the supply lost.
+        if(read && !ucsi_ppm_pwr_on_vbus(ppm, vbus_ok)) {
+            pe_error_recovery(ppm, "pr_swap: our vbus lost");
+            break;
+        }
         const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
         const uint32_t elapsed_ms = (uint32_t)(now - ppm->pe_timer_start_ms);
-        const bool read = ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk;
-        // Our VBUS must be up within tNewSRC of the partner's PS_RDY, as the
-        // bus has it; our PS_RDY may follow past it, after the settle.
-        if(!ppm->pe_pr_swap_vbus_seen) {
-            if(read && vbus_ok) {
-                ppm->pe_pr_swap_vbus_seen = true;
-            } else if((uint32_t)(now - ppm->pe_pr_swap_ps_rdy_at_ms) >= UCSI_PPM_PE_NEW_SRC_MS) {
-                pe_error_recovery(ppm, "pr_swap: our vbus not up within tNewSRC");
-                break;
-            }
+        // Our VBUS must be first seen up within tNewSRC of the partner's
+        // PS_RDY, as the bus has it; our PS_RDY may follow past it, after
+        // the settle and on a read that sees it up still.
+        uint32_t up_at_ms;
+        const bool up = ucsi_ppm_pwr_vbus_up_at(ppm, &up_at_ms);
+        const uint32_t since = (uint32_t)((up ? up_at_ms : now) - ppm->pe_pr_swap_ps_rdy_at_ms);
+        if(up ? since > UCSI_PPM_PE_NEW_SRC_MS : since >= UCSI_PPM_PE_NEW_SRC_MS) {
+            pe_error_recovery(ppm, "pr_swap: our vbus not up within tNewSRC");
+            break;
         }
         const bool ready = elapsed_ms >= UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS && read && vbus_ok;
         if(ready) {
@@ -3409,7 +3415,8 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
         const uint32_t settle = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS);
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_ON_MS);
         uint32_t next = settle ? settle : UCSI_PPM_PE_SOURCE_ON_POLL_MS;
-        if(!ppm->pe_pr_swap_vbus_seen) {
+        uint32_t up_at_ms;
+        if(!ucsi_ppm_pwr_vbus_up_at(ppm, &up_at_ms)) {
             // VBUS looked at by tNewSRC's end at the latest.
             const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_pr_swap_ps_rdy_at_ms);
             const uint32_t due = since >= UCSI_PPM_PE_NEW_SRC_MS ? 0u : UCSI_PPM_PE_NEW_SRC_MS - since;

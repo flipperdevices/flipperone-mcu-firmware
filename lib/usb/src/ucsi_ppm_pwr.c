@@ -441,6 +441,20 @@ uint16_t ucsi_ppm_pwr_source_mv(const UcsiPpm* ppm) {
     return ppm->pwr_source_mv;
 }
 
+// VBUS seen up, by a VBUS-OK read or edge or by the tick's look alike; the
+// first time since the supply went on is the one kept.
+static void pwr_vbus_seen_up(UcsiPpm* ppm) {
+    if(!ppm->pwr_vbus_up) {
+        ppm->pwr_vbus_up_at_ms = pwr_now_ms(ppm);
+        ppm->pwr_vbus_up = true;
+    }
+}
+
+bool ucsi_ppm_pwr_vbus_up_at(const UcsiPpm* ppm, uint32_t* at_ms) {
+    *at_ms = ppm->pwr_vbus_up_at_ms;
+    return ppm->pwr_vbus_up;
+}
+
 bool ucsi_ppm_pwr_on_vbus(UcsiPpm* ppm, bool vbus_ok) {
     // A switch-on under way looked at the bus before this edge.
     if(ppm->pwr_on_phase != (uint8_t)UcsiPpmPwrOnIdle) {
@@ -450,7 +464,7 @@ bool ucsi_ppm_pwr_on_vbus(UcsiPpm* ppm, bool vbus_ok) {
         return true;
     }
     if(vbus_ok) {
-        ppm->pwr_vbus_up = true;
+        pwr_vbus_seen_up(ppm);
         return true;
     }
     return !ppm->pwr_vbus_up;
@@ -476,7 +490,7 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
     }
     ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerVbusUp);
     if(look == UcsiPpmCmpDone && above) {
-        ppm->pwr_vbus_up = true;
+        pwr_vbus_seen_up(ppm);
         return;
     }
     UCSI_LOG_W(ppm, "supply on, vbus not up within %u ms", (unsigned)UCSI_PPM_PWR_VBUS_ON_MS);
