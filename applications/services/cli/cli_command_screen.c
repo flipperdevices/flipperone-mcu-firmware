@@ -110,11 +110,12 @@ static void cli_command_screen_click_callback(PipeSide* pipe, void* context) {
             return;
         }
 
-        CliAnsiParserResult ansi_res = cli_ansi_parser_feed(instance->ansi_parser, ch);
-        if(ansi_res.is_done) {
+        cli_ansi_parser_feed_character(instance->ansi_parser, ch);
+        CliKeyCombo key_combo;
+        while(cli_ansi_parser_query(instance->ansi_parser, &key_combo)) {
             InputKey emulated_key = InputKeyMask;
 
-            switch((int)ansi_res.result.key) {
+            switch((int)key_combo.key) {
             case CliKeyUp:
             case 'W':
             case 'w':

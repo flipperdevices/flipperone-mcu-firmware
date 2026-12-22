@@ -1,6 +1,5 @@
 #include "hmi_test_cli.h"
 
-#include <pico/stdio.h>
 
 #include <applications.h>
 #include <desktop/desktop.h>
@@ -8,7 +7,7 @@
 #include <haptic/haptic.h>
 
 #include <cli/args.h>
-#include <toolbox/strint.h>
+#include <strint/strint.h>
 #include <cli/cli_ansi.h>
 #include <cli/cli_command.h>
 #include <cli/cli_status.h>
@@ -115,7 +114,7 @@ static bool hmi_test_cli_start_touch(PipeSide* pipe, FuriString* args) {
                 printf("unknown event: %d\r\n", (int)event.tp_status);
                 break;
             }
-            stdio_flush();
+            fflush(stdout);
         }
     }
 

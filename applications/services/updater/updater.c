@@ -6,6 +6,7 @@
 #include <hardware/structs/watchdog.h>
 #include <hardware/structs/powman.h>
 #include <furi_hal_power.h>
+#include <furi_hal_images.h>
 #include <api_lock.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
@@ -650,7 +651,7 @@ void updater_activate(Updater* updater) {
 
     FURI_LOG_I(TAG, "Booting the staged image at 0x%08lX", (unsigned long)base);
     UPDATER_SWITCH_MARKER = UPDATER_SWITCH_MARKER_MAGIC;
-    furi_hal_power_reboot_to_partition((uint32_t)base);
+    furi_hal_images_reboot_to_partition((uint32_t)base);
 }
 
 UpdaterBootType updater_get_boot_type(Updater* updater) {

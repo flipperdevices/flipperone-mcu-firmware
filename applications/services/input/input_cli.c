@@ -1,12 +1,11 @@
 #include <furi/furi.h>
-#include <pico/stdio.h>
 
 #include <input/input.h>
 #include <input_touch/input_touch.h>
 #include <containers/pipe.h>
 #include <cli/args.h>
 #include <cli/cli_command.h>
-#include <toolbox/strint.h>
+#include <strint/strint.h>
 
 static void input_cli_print_usage(PipeSide* pipe, void* context) {
     UNUSED(pipe);
@@ -88,7 +87,7 @@ static void input_cli_dump(PipeSide* pipe) {
                     ev.event.touch.y,
                     ev.event.touch.pressure);
             }
-            stdio_flush();
+            fflush(stdout);
         }
     }
 
