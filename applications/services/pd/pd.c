@@ -219,8 +219,9 @@ static bool pd_vbus_discharge_set(void* context, bool enable) {
 
 // The charger's ADC converts its 11 channels in turn, 3 ms each at the 12-bit
 // rate the driver leaves it at (BQ25798 tADC_CONV): a VBUS value is up to a
-// round, 33 ms, old. Follows any change to the ADC's rate or channels.
-#define PD_VBUS_READ_AGE_MS 40u
+// round old, 33-36 ms measured on the bench. Follows any change to the ADC's
+// rate or channels.
+#define PD_VBUS_READ_AGE_MS 50u
 
 // Blocks on the power service; called only before our supply goes on and while
 // VBUS drains, when no frame is due (integration.md §6).

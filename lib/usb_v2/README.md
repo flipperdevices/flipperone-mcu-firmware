@@ -56,7 +56,7 @@ void example(void) {
     // Optional: vSafe0V by the ADC at 0.8 V, not the comparator's 0.42 V step;
     // the age is the ADC's round over its channels.
     config.vbus_read_mv = vbus_read_mv;
-    config.vbus_read_age_ms = 40;
+    config.vbus_read_age_ms = 50;
     config.power_supply_set = power_supply_set;
     config.ucsi_alert = ucsi_alert;
 
