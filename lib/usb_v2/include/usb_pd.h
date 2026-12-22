@@ -140,6 +140,11 @@ typedef struct {
     UsbPdVbusDischargeFn vbus_discharge_set;
     /** Optional. */
     UsbPdVbusReadMvFn vbus_read_mv;
+    /** How old vbus_read_mv's answer may be, ms: an ADC converting its
+     * channels in turn holds each one's value for up to a round. A reading
+     * counts only once VBUS has been under vSafe0V on the comparator that
+     * long, and a PR_Swap's limit to switch on grows by it. */
+    uint16_t vbus_read_age_ms;
     /** Required. */
     UsbPdPowerSupplySetFn power_supply_set;
     /** Optional. */

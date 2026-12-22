@@ -12016,22 +12016,23 @@ static UcsiPpm* mock_src_hard_reset_drained(unsigned off_refusals) {
     return ppm;
 }
 
-// A discharge off the product refuses is asked again, and our supply waits
-// for it.
+// The discharge stays on through tSrcRecover and goes off as our supply
+// goes on. An off the product refuses is asked again, and the supply waits
+// for it, inside tSrcRecover's maximum.
 static bool test_pwr_discharge_off_refused_is_asked_again(void) {
     UcsiPpm* ppm = mock_src_hard_reset_drained(3u);
     TEST_ASSERT(ppm->pe_src_recover_drained);
     TEST_ASSERT(g_mock_vbus_discharge_last);
-    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
-    for(unsigned i = 0; i < 2u; i++) {
-        g_mock_time_ms += 10;
+    g_mock_time_ms += 760; // tSrcRecover
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(g_mock_vbus_discharge_last);
+    for(unsigned i = 0; i < 100u && !g_mock_vbus_source_last; i++) {
+        TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+        g_mock_time_ms += 2;
         ucsi_ppm_tick(ppm);
     }
     TEST_ASSERT(g_mock_discharge_off_refusals == 0u);
     TEST_ASSERT(!g_mock_vbus_discharge_last);
-
-    g_mock_time_ms += 760; // tSrcRecover
-    ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
     TEST_ASSERT(g_mock_vbus_source_last);
 
@@ -12046,6 +12047,10 @@ static bool test_pwr_discharge_stuck_on_keeps_the_supply_off(void) {
     TEST_ASSERT(ppm->pe_src_recover_drained);
     g_mock_time_ms += 760; // tSrcRecover
     ucsi_ppm_tick(ppm);
+    for(unsigned i = 0; i < 200u && ucsi_ppm_get_connector_state(ppm) != UcsiPpmStateErrorRecovery; i++) {
+        g_mock_time_ms += 2;
+        ucsi_ppm_tick(ppm);
+    }
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
     TEST_ASSERT(!g_mock_vbus_source_last);
     TEST_ASSERT(g_mock_vbus_discharge_last);
@@ -16636,25 +16641,110 @@ static bool test_pe_src_recover_keeps_the_discharge_for_a_leak(void) {
     return true;
 }
 
-// PR_Swap to source: the reading still holds the partner's 5 V when its
-// PS_RDY comes, the bus at 0.6 V: our supply goes on once a new round says
-// so, inside the swap's limit.
+// PR_Swap to source: the partner's VBUS, 2 V after its PS_RDY, drops to
+// 0.6 V at once or 140 ms on, the reading holding 2 V for a round from
+// then. Woken only by the port's own deadlines, our supply goes on once a
+// new round says 0.6 V: the swap's limit makes room for the reading's age.
 static bool test_pe_pr_swap_to_source_waits_out_a_lagging_reading(void) {
-    UcsiPpm* ppm = mock_snk_ready();
+    static const uint32_t drops[] = {0u, 140u};
+    for(unsigned k = 0u; k < 2u; k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        mock_adc_lag(ppm, MOCK_ADC_ROUND_MS, 2000u);
+        g_mock_vbus_mv = 2000u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_mock_vbus_source_ons = 0u;
+        const uint32_t ps_rdy_at = g_mock_time_ms;
+        const uint32_t drop_at = ps_rdy_at + drops[k];
+        bool dropped = false;
+        simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        for(unsigned i = 0u; i < 400u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+            if(!dropped && g_mock_time_ms >= drop_at) {
+                dropped = true;
+                g_mock_vbus_mv = 600u;
+                mock_adc_lag(ppm, MOCK_ADC_ROUND_MS, 2000u);
+            }
+            uint32_t dt = ucsi_ppm_next_timeout_ms(ppm);
+            if(!dropped && dt > drop_at - g_mock_time_ms) {
+                dt = drop_at - g_mock_time_ms;
+            }
+            mock_step(ppm, dt > 1000u ? 1000u : dt);
+        }
+        TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery);
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        TEST_ASSERT(g_mock_vbus_source_at_ms - drop_at >= MOCK_ADC_ROUND_MS);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The bus under vSafe0V on the comparator (first seen at the anchor), a
+// round of the reading taken `conv_ms` on at 0.6 V, then the bus above the
+// comparator's step from just after it for `up_ms`, seen there, then back at
+// 0.81 V. The reading's age counts from the bus seen back under: that round
+// is from before and does not count, and a new one says 0.81 V.
+static void mock_bus_up_and_back(UcsiPpm* ppm, const bool* below, const uint32_t* since, uint32_t conv_ms, uint32_t up_ms) {
+    for(unsigned i = 0u; i < 100u && !*below; i++) {
+        mock_step(ppm, 1u);
+    }
+    const uint32_t anchor = *since;
+    while(g_mock_time_ms < anchor + conv_ms + 1u) {
+        mock_step(ppm, 1u);
+    }
+    g_mock_adc_mv = 600u;
+    g_mock_adc_at_ms = anchor + conv_ms;
+    g_mock_vbus_mv = 2000u;
+    for(uint32_t i = 0u; i < up_ms; i++) {
+        mock_step(ppm, 1u);
+    }
+    g_mock_vbus_mv = 810u;
+}
+
+static bool test_pwr_reading_age_counts_from_the_bus_back_under(void) {
+    // The drain after a Hard Reset.
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
     ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
-    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
-    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
-    mock_adc_lag(ppm, MOCK_ADC_ROUND_MS, 5000u);
-    g_mock_vbus_mv = 600u;
+    ppm->config.vbus_read_mv = mock_vbus_read_mv;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
     g_mock_regs[Fusb302RegStatus0] = 0x03u;
-    g_mock_vbus_source_ons = 0u;
-    const uint32_t ps_rdy_at = g_mock_time_ms;
-    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
-    for(unsigned i = 0u; i < 100u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+    mock_step(ppm, 150u);
+    for(unsigned i = 0u; i < 10u && g_mock_vbus_source_ons == 0u; i++) {
         mock_step(ppm, 2u);
     }
     TEST_ASSERT(g_mock_vbus_source_ons == 1u);
-    TEST_ASSERT(g_mock_vbus_source_at_ms - ps_rdy_at >= MOCK_ADC_ROUND_MS);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    g_mock_vbus_mv = 600u;
+    mock_adc_lag(ppm, MOCK_ADC_ROUND_MS, 600u);
+    simulate_vbus_changed(ppm, false);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_bus_up_and_back(ppm, &ppm->pwr_drain_below, &ppm->pwr_drain_below_since_ms, 10u, 20u);
+    for(unsigned i = 0u; i < 100u && !ppm->pe_src_recover_drained; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(!ppm->pe_src_recover_drained);
+    ucsi_ppm_free(ppm);
+
+    // The switch-on at attach.
+    ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 600u;
+    mock_adc_lag(ppm, MOCK_ADC_ROUND_MS, 600u);
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 140u);
+    // Up as the wait ends, seen by the measurement after it.
+    mock_bus_up_and_back(ppm, &ppm->pwr_on_below, &ppm->pwr_on_below_since_ms, 30u, 15u);
+    for(unsigned i = 0u; i < 100u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
     ucsi_ppm_free(ppm);
     return true;
 }
@@ -17474,6 +17564,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_recover_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pe_src_recover_keeps_the_discharge_for_a_leak),
     TEST_ENTRY(test_pe_pr_swap_to_source_waits_out_a_lagging_reading),
+    TEST_ENTRY(test_pwr_reading_age_counts_from_the_bus_back_under),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),

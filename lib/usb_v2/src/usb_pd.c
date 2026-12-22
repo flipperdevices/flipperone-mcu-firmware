@@ -347,6 +347,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->gpio_write_vbus_source = usb_pd_hal_vbus_source;
     out->gpio_write_vbus_discharge = instance->config.vbus_discharge_set ? usb_pd_hal_vbus_discharge : NULL;
     out->vbus_read_mv = instance->config.vbus_read_mv ? usb_pd_hal_vbus_read_mv : NULL;
+    out->vbus_read_age_ms = instance->config.vbus_read_age_ms;
     out->power_supply_set = usb_pd_hal_power_supply_set;
     out->has_alt_power = usb_pd_hal_has_alt_power;
     out->sink_limits = usb_pd_hal_sink_limits;

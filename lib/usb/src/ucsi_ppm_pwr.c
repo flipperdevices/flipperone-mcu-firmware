@@ -69,6 +69,18 @@ static uint16_t pwr_safe0v_threshold_mv(const UcsiPpm* ppm) {
     return ucsi_ppm_phy_vbus_threshold_mv(UCSI_PPM_PWR_VSAFE0V_MV, ppm->config.vbus_read_mv != NULL);
 }
 
+// How long the product's reading still waits from `since_ms`, when the
+// comparator first had VBUS under vSafe0V: a reading lags by up to its age,
+// and one taken before that is not of this bus.
+static uint32_t pwr_reading_wait_ms(const UcsiPpm* ppm, uint32_t since_ms) {
+    if(ppm->config.vbus_read_mv == NULL) {
+        return 0u;
+    }
+    const uint32_t age = ppm->config.vbus_read_age_ms;
+    const uint32_t since = (uint32_t)(pwr_now_ms(ppm) - since_ms);
+    return since >= age ? 0u : age - since;
+}
+
 // VBUS under the comparator's vSafe0V threshold is vSafe0V when the product's
 // reading, if it has one, says 0.8 V at most. A reading that fails is not.
 static bool pwr_safe0v_by_reading(UcsiPpm* ppm) {
@@ -87,13 +99,30 @@ UcsiPpmCmpResult ucsi_ppm_pwr_vbus_safe0v(UcsiPpm* ppm, bool* safe) {
     const UcsiPpmCmpRequest req = {.mv = {pwr_safe0v_threshold_mv(ppm)}, .count = 1u};
     UcsiPpmCmpOutcome out = {0};
     const UcsiPpmCmpResult r = ucsi_ppm_cmp_measure(ppm, UcsiPpmCmpOwnerPeSafe0v, &req, &out);
-    *safe = r == UcsiPpmCmpDone && !out.above[0] && pwr_safe0v_by_reading(ppm);
+    *safe = false;
+    if(r == UcsiPpmCmpPending) {
+        return r;
+    }
+    if(r != UcsiPpmCmpDone || out.above[0]) {
+        ppm->pwr_drain_below = false;
+        return r;
+    }
+    if(!ppm->pwr_drain_below) {
+        ppm->pwr_drain_below = true;
+        ppm->pwr_drain_below_since_ms = out.read_at_ms;
+    }
+    // Until the reading is of this bus the drain goes on: polled again.
+    if(pwr_reading_wait_ms(ppm, ppm->pwr_drain_below_since_ms) == 0u && pwr_safe0v_by_reading(ppm)) {
+        ppm->pwr_drain_below = false;
+        *safe = true;
+    }
     return r;
 }
 
 static void pwr_source_on_cancel(UcsiPpm* ppm) {
     ppm->pwr_on_phase = (uint8_t)UcsiPpmPwrOnIdle;
     ppm->pwr_on_disturbed = false;
+    ppm->pwr_on_below = false;
     ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerSourceOn);
 }
 
@@ -166,6 +195,11 @@ static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, 
     if(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming) {
         return pwr_source_on_confirm(ppm, cc_reason);
     }
+    // VBUS under vSafe0V on the comparator before: its reading is looked at
+    // with the next measurement, once it is of this bus.
+    if(ppm->pwr_on_below && pwr_reading_wait_ms(ppm, ppm->pwr_on_below_since_ms) != 0u) {
+        return UcsiPpmPwrPending;
+    }
     ppm->pwr_on_phase = (uint8_t)UcsiPpmPwrOnMeasuring;
     // VBUS looked at now, not at some earlier step: the bus may have been
     // driven since (Type-C R2.5 §4.5.2.2.8.2). An unread bus counts as live.
@@ -192,7 +226,19 @@ static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, 
             return cc;
         }
     }
-    if(out.above[0] || !pwr_safe0v_by_reading(ppm)) {
+    if(out.above[0]) {
+        pwr_source_on_cancel(ppm);
+        return UcsiPpmPwrVbusPresent;
+    }
+    if(!ppm->pwr_on_below) {
+        ppm->pwr_on_below = true;
+        ppm->pwr_on_below_since_ms = out.read_at_ms;
+    }
+    if(pwr_reading_wait_ms(ppm, ppm->pwr_on_below_since_ms) != 0u) {
+        // Measured again, with the reading, once it is of this bus.
+        return UcsiPpmPwrPending;
+    }
+    if(!pwr_safe0v_by_reading(ppm)) {
         pwr_source_on_cancel(ppm);
         return UcsiPpmPwrVbusPresent;
     }
@@ -242,8 +288,11 @@ uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
         return 0u;
     }
     if(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnMeasuring) {
-        // The comparator's deadlines wake us for the look, its grace's end
-        // at the latest.
+        // Waiting for the reading to be of this bus; else the comparator's
+        // deadlines wake us for the look, its grace's end at the latest.
+        if(ppm->pwr_on_below && !ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerSourceOn)) {
+            return pwr_reading_wait_ms(ppm, ppm->pwr_on_below_since_ms);
+        }
         return ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerSourceOn);
     }
     // Confirming: the comparator's deadline wakes us for the read, this one
@@ -255,8 +304,10 @@ uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
 
 static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm) {
     if(!ucsi_ppm_pwr_discharge(ppm, false)) {
+        // Asked again by the tick; the switch-on is made again from VBUS,
+        // inside its caller's bound.
         UCSI_LOG_W(ppm, "supply on: the discharge path did not go off");
-        return UcsiPpmPwrFailed;
+        return pwr_source_on_again(ppm);
     }
     if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
         UCSI_LOG_W(ppm, "supply on: refused");
@@ -328,6 +379,7 @@ static bool pwr_discharge_off_owed(const UcsiPpm* ppm) {
 
 void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
     pwr_source_on_cancel(ppm);
+    ppm->pwr_drain_below = false;
     ppm->pwr_on_prepared = false;
     if(ppm->pwr_source_on || ppm->pwr_off_pending) {
         (void)ucsi_ppm_pwr_source_off(ppm);

@@ -217,6 +217,11 @@ static bool pd_vbus_discharge_set(void* context, bool enable) {
     return power_bq2579x_vbus_pulldown_enable(instance->power, enable);
 }
 
+// The charger's ADC converts its 11 channels in turn, 3 ms each at the 12-bit
+// rate the driver leaves it at (BQ25798 tADC_CONV): a VBUS value is up to a
+// round, 33 ms, old. Follows any change to the ADC's rate or channels.
+#define PD_VBUS_READ_AGE_MS 40u
+
 // Blocks on the power service; called only before our supply goes on and while
 // VBUS drains, when no frame is due (integration.md §6).
 static bool pd_vbus_read_mv(void* context, uint16_t* mv) {
@@ -499,6 +504,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
     config->vbus_source_set = pd_vbus_source_set;
     config->vbus_discharge_set = pd_vbus_discharge_set;
     config->vbus_read_mv = pd_vbus_read_mv;
+    config->vbus_read_age_ms = PD_VBUS_READ_AGE_MS;
     config->power_supply_set = pd_power_supply_set;
     config->source_supply_settle_ms = PD_SUPPLY_SETTLE_MS;
     config->sink_limits_set = pd_sink_limits_set;

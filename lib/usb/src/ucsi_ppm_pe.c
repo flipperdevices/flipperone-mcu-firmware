@@ -76,7 +76,7 @@
 #define UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS       150u
 // The end of all the switch-on's checks after the partner's PS_RDY, start-
 // overs included: the VBUS wait and one measurement's grace, still inside
-// tNewSRC.
+// tNewSRC, and the product's VBUS reading's age (pe_pr_swap_on_limit_ms).
 #define UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS       (UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS + UCSI_PPM_CMP_GRACE_MS)
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
 #define UCSI_PPM_PE_SRC_RECOVER_MS 760u
@@ -1516,8 +1516,10 @@ static void pe_src_recover_vbus_off(UcsiPpm* ppm) {
     pe_arm_timer(ppm); // tSafe0V
 }
 
+// The discharge stays on through tSrcRecover: a sink leaking onto the open
+// bus would lift it off vSafe0V again. The switch-on takes it off just
+// before our supply goes on.
 static void pe_src_recover_drained(UcsiPpm* ppm) {
-    pe_pr_swap_src_discharge_done(ppm);
     ppm->pe_src_recover_drained = true;
     pe_arm_timer(ppm); // tSrcRecover
 }
@@ -1572,13 +1574,17 @@ static bool pe_pr_swap_snk_assert_rp(UcsiPpm* ppm) {
     return true;
 }
 
+static uint32_t pe_pr_swap_on_limit_ms(const UcsiPpm* ppm) {
+    return UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS + (ppm->config.vbus_read_mv != NULL ? ppm->config.vbus_read_age_ms : 0u);
+}
+
 // The partner's word that its VBUS is off is checked on the wire before our
 // supply goes on against it, as at a source attach (Type-C R2.5 §4.5.2.2.8.2):
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On in one switch-on, polled from the
 // tick until tPRSwapVbusOff.
 static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
     // Checked before a pass that could switch the supply on.
-    if(pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS)) {
+    if(pe_timer_expired(ppm, pe_pr_swap_on_limit_ms(ppm))) {
         pe_error_recovery(ppm, "pr_swap: supply checks timed out");
         return;
     }
@@ -3374,7 +3380,7 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
             // The switch-on's own next pass, a start-over at once; past the
             // poll period the limit is all that is left of the wait.
             const uint32_t poll = pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS) ?
-                                      pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS) :
+                                      pe_timer_remaining_ms(ppm, pe_pr_swap_on_limit_ms(ppm)) :
                                       pe_vbus_poll_timeout_ms(ppm, UcsiPpmCmpOwnerSourceOn, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS);
             const uint32_t on = ucsi_ppm_pwr_source_on_timeout_ms(ppm);
             return on < poll ? on : poll;

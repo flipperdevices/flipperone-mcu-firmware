@@ -309,6 +309,14 @@ struct UcsiPpm {
     // Confirming: VBUS read at vSafe0V then; the reading stands for
     // UCSI_PPM_PWR_VSAFE0V_AGE_MS.
     uint32_t pwr_on_vbus_ok_at_ms;
+    // With the product's VBUS reading, which lags by up to
+    // config.vbus_read_age_ms: since when the comparator has had VBUS under
+    // vSafe0V, for the switch-on and for a drain. A reading counts only once
+    // that is the reading's age ago, so it was taken since.
+    bool pwr_on_below;
+    uint32_t pwr_on_below_since_ms;
+    bool pwr_drain_below;
+    uint32_t pwr_drain_below_since_ms;
 
     // tc_state and pe_state are ints, not the enums of ucsi_ppm_tc.h and
     // ucsi_ppm_pe.h, to keep this header free of them.
