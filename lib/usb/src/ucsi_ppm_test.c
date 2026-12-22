@@ -16800,6 +16800,51 @@ static bool test_pe_src_recover_leak_survives_a_refused_discharge_off(void) {
     return true;
 }
 
+// PR_Swap to source, our supply switched on at 186 ms after the partner's
+// PS_RDY but slow to rise: up by 260 ms, inside tNewSRC (275 ms), our PS_RDY
+// follows; still down at 275 ms, the swap ends in Error Recovery with the
+// supply off and no PS_RDY, even when it rises at 300 ms.
+static bool test_pe_pr_swap_to_source_vbus_up_within_tnewsrc(void) {
+    static const uint32_t ups[] = {260u, 300u};
+    for(unsigned k = 0u; k < 2u; k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        mock_adc_lag(ppm, 40u, 2000u);
+        g_mock_vbus_mv = 2000u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_mock_vbus_source_dead = true;
+        g_mock_vbus_source_ons = 0u;
+        const uint32_t start = g_mock_time_ms;
+        mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        mock_txns_reset();
+        for(uint32_t i = 1u; i < 400u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && ppm->pe_state != (int)UcsiPpmPeSrcSendCapabilities; i++) {
+            if(i == 140u) {
+                g_mock_vbus_mv = 600u;
+            }
+            if(i == ups[k]) {
+                g_mock_vbus_mv = 5000u;
+                simulate_vbus_ok_irq_only(ppm);
+            }
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        TEST_ASSERT(g_mock_vbus_source_at_ms - start <= 225u);
+        if(k == 0u) {
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
+        } else {
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+            TEST_ASSERT(g_mock_time_ms - start <= 276u);
+            TEST_ASSERT(!g_mock_vbus_source_last);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -17703,6 +17748,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_second_hard_reset_switches_on_afresh),
     TEST_ENTRY(test_pe_src_recover_leak_survives_a_refused_discharge_off),
     TEST_ENTRY(test_pe_pr_swap_to_source_bounded_by_tnewsrc),
+    TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_within_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
