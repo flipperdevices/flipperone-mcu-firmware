@@ -42,7 +42,7 @@ bool pio_i2c_check_error(I2cMasterPio* instance) {
 void pio_i2c_resume_after_error(I2cMasterPio* instance) {
     furi_check(instance);
     pio_sm_drain_tx_fifo(instance->pio, instance->sm);
-    // The drain leaves the last FIFO word in the OSR (autopull): the restart marks the OSR empty
+    // The drain can leave a FIFO word in the OSR (autopull): the restart marks the OSR empty
     pio_sm_restart(instance->pio, instance->sm);
     pio_sm_exec(
         instance->pio, instance->sm, (instance->pio->sm[instance->sm].execctrl & PIO_SM0_EXECCTRL_WRAP_BOTTOM_BITS) >> PIO_SM0_EXECCTRL_WRAP_BOTTOM_LSB);

@@ -8,7 +8,8 @@
 .program i2c
 .side_set 1 opt pindirs
 
-; TX FIFO word, 16 bits, written as a halfword so it lands in the OSR at once:
+; TX FIFO word, 16 bits. Written as a halfword, it fills both halves of the FIFO
+; entry, and the OSR shifts out the upper one:
 ; | 15:10 | 9     | 8:1  | 0   |
 ; | Instr | Final | Data | NAK |
 ;
