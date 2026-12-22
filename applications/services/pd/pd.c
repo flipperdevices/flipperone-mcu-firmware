@@ -390,12 +390,27 @@ static void pd_no_stack_input_limit(Pd* instance) {
     }
 }
 
+static void pd_apply_input_limits(Pd* instance);
+
 static bool pd_handle_reset_config(Pd* instance) {
     if(!instance->usb_pd) {
         pd_no_stack_input_limit(instance);
         return false;
     }
     usb_pd_reset(instance->usb_pd);
+    // The charger was reset before us (the host's power cut) and is back at
+    // its defaults, while the stack publishes a limit only when it changes:
+    // with no partner the reset changes none. What it last gave is written
+    // again; a limit the reset does change follows as any other.
+    FURI_CRITICAL_ENTER();
+    const bool known = instance->input_limit_ma != 0u;
+    if(known) {
+        instance->input_limits_dirty |= PD_INPUT_LIMIT_CURRENT | PD_INPUT_LIMIT_VOLTAGE;
+    }
+    FURI_CRITICAL_EXIT();
+    if(known) {
+        pd_apply_input_limits(instance);
+    }
     return true;
 }
 
