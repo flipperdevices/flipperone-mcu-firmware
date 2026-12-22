@@ -16146,6 +16146,131 @@ static bool test_tc_src_attach_busy_first_read_waits(void) {
     return true;
 }
 
+// A Hard Reset's switch-on woken late, after tSrcRecover's maximum, with
+// everything in order by then: too late, the port goes to Error Recovery
+// with no supply.
+static bool test_pe_src_recover_late_wake_past_the_max_gets_none(void) {
+    UcsiPpm* ppm = mock_src_recover_checking(false);
+    const uint32_t drained_at = ppm->pe_timer_start_ms;
+    g_mock_regs[Fusb302RegStatus0] = 0x43u;
+    while((uint32_t)(g_mock_time_ms - drained_at) < 980u) {
+        mock_txns_reset();
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    while(ppm->pwr_on_phase != (uint8_t)UcsiPpmPwrOnConfirming && (uint32_t)(g_mock_time_ms - drained_at) < 999u) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    g_mock_time_ms = drained_at + 1001u;
+    mock_step(ppm, 0u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A Hard Reset's switch-on starts over after a busy last read; its first
+// CC read then shows no Rd, the next one Rd again: the first is enough to
+// keep the supply off.
+static bool test_pe_src_recover_requires_rd_at_first_sample(void) {
+    UcsiPpm* ppm = mock_src_recover_checking(false);
+    mock_step(ppm, 2u);
+    g_mock_regs[Fusb302RegStatus0] = 0x43u;
+    mock_step(ppm, 2u);
+    g_mock_regs[Fusb302RegStatus0] = 0u;
+    mock_step(ppm, 8u);
+    TEST_ASSERT(ppm->cmp_running);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 2u);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// Someone else's 5 V comes up while a PR_Swap puts our Rp on (the
+// SWITCHES0 write), after VBUS was read at vSafe0V.
+static UcsiPpm* g_rise_port;
+static bool g_rise_on_rp;
+static UcsiPpmStatus mock_rise_on_rp_write(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
+    if(g_rise_on_rp && len == 2u && data[0] == Fusb302RegSwitches0 && (data[1] & 0xC0u)) {
+        g_rise_on_rp = false;
+        g_mock_vbus_mv = 5000u;
+        g_mock_regs[Fusb302RegStatus0] |= 0x80u;
+        g_mock_regs[Fusb302RegInterrupt] = 0x80u;
+        ucsi_ppm_notify_fusb302_irq(g_rise_port);
+    }
+    return mock_i2c_write_fn(ctx, addr, data, len);
+}
+
+// PR_Swap to source: the bus is checked again once our Rp is on, and VBUS
+// up by then keeps our supply off; with the bus quiet it goes on.
+static bool test_pe_pr_swap_to_source_vbus_up_at_rp_gets_no_supply(void) {
+    for(int rise = 0; rise <= 1; rise++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        g_mock_vbus_mv = 0u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_rise_port = ppm;
+        g_rise_on_rp = rise != 0;
+        g_mock_vbus_source_ons = 0u;
+        ppm->config.i2c_write = mock_rise_on_rp_write;
+        simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(!g_rise_on_rp);
+        TEST_ASSERT(g_mock_vbus_source_ons == (rise ? 0u : 1u));
+        ppm->config.i2c_write = mock_i2c_write_fn;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// A source attach whose last CC read finds the line busy is asked again at
+// once: Type-C's 10 ms poll does not hold it.
+static bool test_tc_src_attach_again_is_due_at_once(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    mock_step(ppm, 2u);
+    g_mock_regs[Fusb302RegStatus0] = 0x43u;
+    mock_step(ppm, 2u);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnAgain);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A vSafe0V reading exactly 20 ms old still stands: the deadline for it is
+// the next millisecond, not now, however often asked.
+static bool test_pwr_vsafe0v_reading_at_its_last_millisecond_is_no_zero_timeout(void) {
+    UcsiPpm* ppm = mock_src_recover_checking(false);
+    mock_step(ppm, 2u);
+    TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
+    g_mock_read_fail_reg = Fusb302RegStatus0;
+    g_mock_read_fail_count = 1u;
+    g_mock_time_ms = ppm->pwr_on_vbus_ok_at_ms + 20u;
+    mock_step(ppm, 0u);
+    for(unsigned i = 0u; i < 10u; i++) {
+        TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) != 0u);
+        mock_step(ppm, 0u);
+    }
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -16926,6 +17051,11 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_recover_start_over_is_woken_by_the_timer),
     TEST_ENTRY(test_pe_src_recover_busy_line_gives_up_in_time),
     TEST_ENTRY(test_tc_src_attach_busy_first_read_waits),
+    TEST_ENTRY(test_pe_src_recover_late_wake_past_the_max_gets_none),
+    TEST_ENTRY(test_pe_src_recover_requires_rd_at_first_sample),
+    TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_at_rp_gets_no_supply),
+    TEST_ENTRY(test_tc_src_attach_again_is_due_at_once),
+    TEST_ENTRY(test_pwr_vsafe0v_reading_at_its_last_millisecond_is_no_zero_timeout),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
