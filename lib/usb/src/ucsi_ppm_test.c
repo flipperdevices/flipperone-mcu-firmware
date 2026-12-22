@@ -7270,8 +7270,10 @@ static bool test_contract_waits_for_ps_rdy_to_be_delivered(void) {
     g_mock_time_ms += 5;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
-    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == TEST_PE_TX_VERDICT_MS);
-    g_mock_time_ms += TEST_PE_TX_VERDICT_MS - 1u;
+    // Written on a window read for it, in a pass before this one.
+    const uint32_t left = TEST_PE_TX_VERDICT_MS - (g_mock_time_ms - ppm->prl_tx_inflight_at_ms);
+    TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) == left);
+    g_mock_time_ms += left - 1u;
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
     g_mock_time_ms += 1;
@@ -17013,6 +17015,95 @@ static bool test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc(void) {
     return true;
 }
 
+// A source's PS_RDY says VBUS is at the new voltage when it goes onto the
+// wire, and starts within tSrcTransReq (325 ms) of the Accept's GoodCRC. A
+// write the chip refuses is not repeated on the word of the window read
+// before it: with the bus back at the old voltage since, no PS_RDY goes
+// out, to 9 V and to 5 V alike, and the transition ends in a Hard Reset
+// by 325 ms with no PS_RDY after it. Refusals with the bus in the window
+// only delay the PS_RDY; a supply ready at 350 ms, or refusals until past
+// 325 ms, get the Hard Reset and none.
+static bool test_pe_src_ps_rdy_is_written_on_a_window_read_for_it(void) {
+    static const struct {
+        bool to_5v;
+        unsigned refusals;
+        bool bus_back;
+        unsigned rail_delay_ms;
+        bool sent;
+    } cases[] = {
+        {false, 0u, false, 0u, true},
+        {false, 10u, false, 0u, true},
+        {false, 15u, false, 0u, true},
+        {false, 1u, true, 0u, false},
+        {true, 1u, true, 0u, false},
+        {false, 10u, true, 0u, false},
+        {false, 0u, false, 350u, false},
+        {false, 49u, false, 0u, false},
+    };
+    for(unsigned c = 0u; c < COUNT_OF(cases); c++) {
+        UcsiPpm* ppm = cases[c].to_5v ? mock_src_ready_at_9v() : mock_src_ready_two_pdos();
+        ppm->config.source_supply_settle_ms = 50u;
+        const uint16_t from_mv = cases[c].to_5v ? 9000u : 5000u;
+        const uint16_t to_mv = cases[c].to_5v ? 5000u : 9000u;
+        const uint32_t rdo = make_request_rdo(cases[c].to_5v ? 1u : 2u, 2000u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+        simulate_tx_success(ppm); // the Accept
+        const uint32_t start = g_mock_time_ms;
+        const uint8_t resets = ppm->pe_hard_reset_counter;
+        g_mock_psu_rail_delay_ms = cases[c].rail_delay_ms;
+        g_mock_fifos_nack_count = cases[c].refusals;
+        int sent_at = -1;
+        bool back = false, reset = false;
+        for(unsigned i = 1u; i <= 400u; i++) {
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+            if(i == 27u) {
+                ucsi_ppm_notify_power_supply_ready(ppm);
+            }
+            if(cases[c].bus_back && ppm->prl_tx_refused && !back) {
+                back = true;
+                g_mock_vbus_mv = from_mv;
+            }
+            if(sent_at < 0 && find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0) {
+                sent_at = (int)(g_mock_time_ms - start);
+                TEST_ASSERT(g_mock_vbus_mv == to_mv);
+                simulate_tx_success(ppm);
+            }
+            if(ppm->pe_hard_reset_counter != resets && !reset) {
+                reset = true;
+                TEST_ASSERT(g_mock_time_ms - start <= 325u);
+            }
+        }
+        g_mock_psu_rail_delay_ms = 0u;
+        g_mock_fifos_nack_count = 0u;
+        if(cases[c].sent) {
+            TEST_ASSERT(sent_at >= 0 && sent_at < 325);
+            TEST_ASSERT(ppm->pe_contract.voltage_mv == to_mv);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == resets);
+        } else {
+            TEST_ASSERT(sent_at < 0);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == resets + 1u);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    // A supply that never reports ready, the port woken by its own deadlines
+    // only: the Hard Reset is at tSrcTransReq's end all the same.
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    simulate_tx_success(ppm); // the Accept
+    const uint32_t start = g_mock_time_ms;
+    const uint8_t resets = ppm->pe_hard_reset_counter;
+    for(unsigned i = 0u; i < 400u && ppm->pe_hard_reset_counter == resets; i++) {
+        const uint32_t dt = ucsi_ppm_next_timeout_ms(ppm);
+        mock_step(ppm, dt > 1000u ? 1000u : dt);
+    }
+    TEST_ASSERT(ppm->pe_hard_reset_counter == resets + 1u);
+    TEST_ASSERT(g_mock_time_ms - start <= 325u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -17920,6 +18011,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_to_source_bounded_by_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_within_tnewsrc),
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc),
+    TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
