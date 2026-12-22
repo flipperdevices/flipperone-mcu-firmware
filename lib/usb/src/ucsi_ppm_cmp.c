@@ -4,13 +4,6 @@
 
 #define TAG "UcsiCmp"
 
-// How long COMP takes to follow a write that moved it (MEASURE, HOST_CUR,
-// MEAS_CC): read earlier, it still answers for the setting before. On the f2
-// bench the read right after a MEASURE write was stale and the next, about
-// 100 us later, was not; Chromium EC waits 350 us before it reads VBUS
-// (docs/protocol.md §2). Two ticks of a millisecond clock are at least one
-// millisecond.
-#define UCSI_PPM_CMP_SETTLE_MS    2u
 // From one measurement's end to the next one's start: a requester asking
 // every pass measures this often, on a bus the chip shares.
 #define UCSI_PPM_CMP_GAP_MS       8u

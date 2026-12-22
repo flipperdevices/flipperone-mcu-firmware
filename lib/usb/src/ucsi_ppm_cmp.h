@@ -68,6 +68,16 @@ typedef struct {
 // Reads further apart than this are no one voltage: three settles.
 #define UCSI_PPM_CMP_SPAN_MS 6u
 
+// How long COMP takes to follow a write that moved it (MEASURE, HOST_CUR,
+// MEAS_CC): read earlier, it still answers for the setting before. On the f2
+// bench the read right after a MEASURE write was stale and the next, about
+// 100 us later, was not; Chromium EC waits 350 us before it reads VBUS
+// (docs/protocol.md §2). Two ticks of a millisecond clock are at least one
+// millisecond.
+#define UCSI_PPM_CMP_SETTLE_MS 2u
+// The least a window measurement takes: its two thresholds, a settle each.
+#define UCSI_PPM_CMP_WINDOW_MIN_MS (2u * UCSI_PPM_CMP_SETTLE_MS)
+
 #define UCSI_PPM_CMP_GRACE_MS 20u
 
 // Asks for a measurement, or takes its outcome. The first call queues it;

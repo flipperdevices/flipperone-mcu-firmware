@@ -121,6 +121,11 @@ bool ucsi_ppm_pwr_supply_confirmed(UcsiPpm* ppm, uint16_t voltage_mv, uint32_t* 
 // product has reported the supply ready.
 uint32_t ucsi_ppm_pwr_supply_confirm_timeout_ms(const UcsiPpm* ppm);
 
+// The least from ucsi_ppm_pwr_source_set to ucsi_ppm_pwr_supply_confirmed
+// answering true: the supply's settle, then the window measured, which is
+// asked for only once the settle is over.
+uint32_t ucsi_ppm_pwr_supply_confirm_min_ms(const UcsiPpm* ppm);
+
 // Whether VBUS is below vSafe0V, its threshold rounded down: `*safe` holds
 // only when the measurement is Done. A caller polling against a give-up
 // timer gives up on an answer, or past the grace (ucsi_ppm_cmp_grace_left_ms

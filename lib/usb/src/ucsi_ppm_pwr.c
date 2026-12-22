@@ -424,6 +424,10 @@ uint32_t ucsi_ppm_pwr_supply_confirm_timeout_ms(const UcsiPpm* ppm) {
     return settle != 0u ? settle : UCSI_PPM_PWR_CONFIRM_POLL_MS;
 }
 
+uint32_t ucsi_ppm_pwr_supply_confirm_min_ms(const UcsiPpm* ppm) {
+    return (uint32_t)ppm->config.source_supply_settle_ms + UCSI_PPM_CMP_WINDOW_MIN_MS;
+}
+
 bool ucsi_ppm_pwr_voltages_distinguishable(uint16_t from_mv, uint16_t to_mv) {
     uint32_t from_lo, from_hi;
     uint16_t lo, hi;

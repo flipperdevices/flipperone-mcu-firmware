@@ -1119,7 +1119,8 @@ static uint32_t pe_src_ps_rdy_write_remaining_ms(const UcsiPpm* ppm) {
 }
 
 // Milliseconds the supply may still be told to move in: what is left for
-// the PS_RDY's write less the settle that follows the move.
+// the PS_RDY's write less the least the move takes to be confirmed, its
+// settle and the VBUS window's measurement after it.
 // UCSI_PPM_NO_TIMEOUT while the Accept is unwritten, or taken back by a
 // collision: tSrcTransReq has not begun.
 static uint32_t pe_src_move_remaining_ms(const UcsiPpm* ppm) {
@@ -1128,8 +1129,8 @@ static uint32_t pe_src_move_remaining_ms(const UcsiPpm* ppm) {
         return UCSI_PPM_NO_TIMEOUT;
     }
     const uint32_t left = pe_src_ps_rdy_write_remaining_ms(ppm);
-    const uint32_t settle = ppm->config.source_supply_settle_ms;
-    return left > settle ? left - settle : 0u;
+    const uint32_t confirm = ucsi_ppm_pwr_supply_confirm_min_ms(ppm);
+    return left > confirm ? left - confirm : 0u;
 }
 
 static void pe_src_command_supply(UcsiPpm* ppm) {
