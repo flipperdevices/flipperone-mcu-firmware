@@ -17,6 +17,7 @@
 
 #define HOST_MAX_MESSAGES         (8)
 #define HOST_POWER_OFF_DELAY_MS   (300) // after powered-off, unless a switch is armed
+#define HOST_RECOVERY_RELEASE_MS  (3000)
 #define HOST_MASKROM_RELEASE_MS   (1000)
 #define HOST_CPU_APP_RETRY_MS     (1000) // wait for self_check to release the desktop
 // How long Linux gets to write its CPU state before the host counts as not
@@ -36,6 +37,7 @@ struct Host {
     FuriMessageQueue* message_queue;
     CpuState cpu_state;
     FuriEventLoopTimer* cpu_app_retry_timer;
+    FuriEventLoopTimer* recovery_timer;
     FuriEventLoopTimer* maskrom_timer;
     FuriEventLoopTimer* down_timer;
     FuriEventLoopTimer* response_timer;
@@ -158,6 +160,7 @@ static void host_power_cut(Host* instance) {
     furi_event_loop_timer_stop(instance->down_timer);
     furi_event_loop_timer_stop(instance->cpu_app_retry_timer);
     // A pending maskrom release would hand the unpowered host the expander
+    furi_event_loop_timer_stop(instance->recovery_timer);
     furi_event_loop_timer_stop(instance->maskrom_timer);
 }
 
@@ -199,7 +202,8 @@ static void host_power_restart_internal(Host* instance) {
 
 static void host_power_recovery_internal(Host* instance) {
     host_power_cut(instance);
-    furi_bsp_linux_recovery();
+    furi_bsp_linux_recovery(true);
+    furi_event_loop_timer_start(instance->recovery_timer, HOST_RECOVERY_RELEASE_MS);
     host_set_state(instance, HostStateRecovery);
 }
 
@@ -229,6 +233,11 @@ static bool host_system_reboot_internal(Host* instance) {
     }
     FURI_LOG_E(TAG, "System reboot: the charger did not take the power reset");
     return false;
+}
+
+static void host_recovery_timer_callback(void* context) {
+    UNUSED(context);
+    furi_bsp_linux_recovery(false);
 }
 
 static void host_maskrom_timer_callback(void* context) {
@@ -548,6 +557,7 @@ static Host* host_alloc(void) {
     instance->event_loop = furi_event_loop_alloc();
     instance->message_queue = furi_message_queue_alloc(HOST_MAX_MESSAGES, sizeof(HostMessage));
     instance->cpu_app_retry_timer = furi_event_loop_timer_alloc(instance->event_loop, host_cpu_app_retry_timer_callback, FuriEventLoopTimerTypeOnce, instance);
+    instance->recovery_timer = furi_event_loop_timer_alloc(instance->event_loop, host_recovery_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->maskrom_timer = furi_event_loop_timer_alloc(instance->event_loop, host_maskrom_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->down_timer = furi_event_loop_timer_alloc(instance->event_loop, host_down_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->response_timer = furi_event_loop_timer_alloc(instance->event_loop, host_response_timer_callback, FuriEventLoopTimerTypeOnce, instance);

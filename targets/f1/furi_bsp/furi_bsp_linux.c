@@ -29,9 +29,13 @@ void furi_bsp_linux_start(void) {
     furi_bsp_linux_modify_pin_state(POWER_PINS, 0);
 }
 
-void furi_bsp_linux_recovery(void) {
-    furi_bsp_saradc_set_id(FuriBspSaradcId11);
-    furi_bsp_linux_modify_pin_state(POWER_PINS, 0);
+void furi_bsp_linux_recovery(bool enable) {
+    if(enable) {
+        furi_bsp_saradc_set_id(FuriBspSaradcId11);
+        furi_bsp_linux_modify_pin_state(POWER_PINS, 0);
+    } else {
+        furi_bsp_saradc_set_id(FuriBspSaradcId1);
+    }
 }
 
 void furi_bsp_linux_maskrom(bool enable) {
