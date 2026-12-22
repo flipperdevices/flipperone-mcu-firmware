@@ -60,6 +60,12 @@ typedef bool (*UcsiPpmPdosAcceptFn)(void* ctx, bool source, const UcsiPpmPdoList
  * The core switches it back on at detach and PPM_RESET. */
 typedef bool (*UcsiPpmSinkPathSetFn)(void* ctx, bool enable);
 
+/** VBUS as the product measures it (its charger's ADC), mV: what tells
+ * vSafe0V (up to 0.8 V) where the port controller's comparator, in 0.42 V
+ * steps, cannot. False when it could not be read. Called from the worker while
+ * no frame is due, before our supply goes on. */
+typedef bool (*UcsiPpmVbusReadMvFn)(void* ctx, uint16_t* mv);
+
 typedef enum {
     UcsiPpmCcModeRpOnly,
     UcsiPpmCcModeRdOnly,
@@ -114,6 +120,8 @@ typedef struct {
     UcsiPpmGpioReadFn gpio_read_fusb302_int;
     /** Optional. */
     UcsiPpmVbusDischargeFn gpio_write_vbus_discharge;
+    /** Optional. */
+    UcsiPpmVbusReadMvFn vbus_read_mv;
     /** Optional. */
     UcsiPpmLogFn log;
 

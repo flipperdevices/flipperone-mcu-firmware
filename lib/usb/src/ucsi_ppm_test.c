@@ -429,7 +429,24 @@ static void mock_txns_reset(void) {
     g_mock_txn_count = 0;
 }
 
+// The product's VBUS reading (config.vbus_read_mv): the rail, unless a test
+// has it fail or answer an older value.
+static unsigned g_mock_adc_fails;
+static bool g_mock_adc_stale;
+static uint16_t g_mock_adc_stale_mv;
+static bool mock_vbus_read_mv(void* ctx, uint16_t* mv) {
+    (void)ctx;
+    if(g_mock_adc_fails > 0u) {
+        g_mock_adc_fails--;
+        return false;
+    }
+    *mv = g_mock_adc_stale ? g_mock_adc_stale_mv : g_mock_vbus_mv;
+    return true;
+}
+
 static void mock_i2c_reset(void) {
+    g_mock_adc_fails = 0u;
+    g_mock_adc_stale = false;
     mock_txns_reset();
     memset(g_mock_regs, 0, sizeof(g_mock_regs));
     g_mock_fifo_len = 0;
@@ -16428,6 +16445,122 @@ static bool test_pwr_vsafe0v_reading_at_its_last_millisecond_is_no_zero_timeout(
     return true;
 }
 
+// A source attach, Rp 3 A, the product reading VBUS, with `vbus_mv` on the
+// bus our discharge cannot take lower (a light sink fed from somewhere at
+// that level): up to 40 ticks of 10 ms.
+static UcsiPpm* mock_src_attach_at(uint16_t vbus_mv, bool adc) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    if(adc) {
+        ppm->config.vbus_read_mv = mock_vbus_read_mv;
+    }
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = vbus_mv;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    for(unsigned i = 0u; i < 40u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_txns_reset();
+        mock_step(ppm, 10u);
+    }
+    return ppm;
+}
+
+// vSafe0V is up to 0.8 V (PD R3.2 Table 7.24). With the product's VBUS
+// reading, 0.6 V is that and our supply goes on; the comparator alone, its
+// step under 0.8 V at 0.42 V, cannot tell.
+static bool test_pwr_vsafe0v_by_the_reading_takes_0v6(void) {
+    UcsiPpm* ppm = mock_src_attach_at(600u, true);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+    ucsi_ppm_free(ppm);
+    ppm = mock_src_attach_at(600u, false);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// 0.81 V or 1.7 V read is not vSafe0V: no supply.
+static bool test_pwr_vsafe0v_by_the_reading_refuses_above_0v8(void) {
+    static const uint16_t levels[] = {810u, 1700u};
+    for(unsigned i = 0u; i < 2u; i++) {
+        UcsiPpm* ppm = mock_src_attach_at(levels[i], true);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The reading lags: one that says 0 V while the comparator sees VBUS above
+// its 0.84 V step gives no supply, nor does a reading that fails.
+static bool test_pwr_vsafe0v_reading_stale_or_failed_gets_none(void) {
+    g_mock_adc_stale = true;
+    g_mock_adc_stale_mv = 0u;
+    UcsiPpm* ppm = mock_src_attach_at(1000u, true);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ucsi_ppm_free(ppm);
+    g_mock_adc_fails = 1000u;
+    ppm = mock_src_attach_at(0u, true);
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// After a Hard Reset the drain and the switch-on take the same vSafe0V: a
+// bus held at 0.6 V gets the supply back.
+static bool test_pe_src_recover_takes_0v6_by_the_reading(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    ppm->config.vbus_read_mv = mock_vbus_read_mv;
+    g_mock_time_ms = 0;
+    g_mock_vbus_mv = 0u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    mock_step(ppm, 150u);
+    for(unsigned i = 0u; i < 10u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    simulate_vbus_changed(ppm, true);
+    simulate_hard_reset_rx(ppm);
+    mock_step(ppm, 30u);
+    TEST_ASSERT(!g_mock_vbus_source_last);
+    g_mock_vbus_mv = 600u;
+    simulate_vbus_changed(ppm, false);
+    g_mock_vbus_mv = 600u;
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    for(unsigned i = 0u; i < 20u && !ppm->pe_src_recover_drained; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(ppm->pe_src_recover_drained);
+    mock_step(ppm, 760u);
+    g_mock_vbus_source_ons = 0u;
+    for(unsigned i = 0u; i < 20u && g_mock_vbus_source_ons == 0u; i++) {
+        mock_step(ppm, 2u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PR_Swap to source: the partner's VBUS read at 0.6 V after its PS_RDY is
+// off, and our supply goes on.
+static bool test_pe_pr_swap_to_source_takes_0v6_by_the_reading(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    ppm->config.vbus_read_mv = mock_vbus_read_mv;
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 600u;
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    g_mock_vbus_source_ons = 0u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
+    TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 #define TEST_ENTRY(f) {#f, f}
 
 // PD R3.2 Table 7.1: a message with no place in the AMS under way, once our
@@ -17219,6 +17352,11 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_to_source_vbus_up_at_rp_gets_no_supply),
     TEST_ENTRY(test_tc_src_attach_again_is_due_at_once),
     TEST_ENTRY(test_pwr_vsafe0v_reading_at_its_last_millisecond_is_no_zero_timeout),
+    TEST_ENTRY(test_pwr_vsafe0v_by_the_reading_takes_0v6),
+    TEST_ENTRY(test_pwr_vsafe0v_by_the_reading_refuses_above_0v8),
+    TEST_ENTRY(test_pwr_vsafe0v_reading_stale_or_failed_gets_none),
+    TEST_ENTRY(test_pe_src_recover_takes_0v6_by_the_reading),
+    TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time),
     TEST_ENTRY(test_pe_src_ps_rdy_waits_the_settle_time_across_the_clock_wrap),
