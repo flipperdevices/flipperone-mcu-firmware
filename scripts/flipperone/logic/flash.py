@@ -62,8 +62,12 @@ def preflight(slot, path):
 
 def slot_image(plan):
     """The picobin image definition now in the slot, read over SWD."""
+    def read_block(offset, size):
+        words = swd.read_words([(constants.RAW_FLASH_BASE + plan["offset"] + offset, (size + 3) // 4)])[0]
+        return b"".join(word.to_bytes(4, "little") for word in words)
+
     words = swd.read_words([(constants.RAW_FLASH_BASE + plan["offset"], HEADER_WORDS)])[0]
-    return picobin.parse_image_def(b"".join(word.to_bytes(4, "little") for word in words))
+    return picobin.parse_slot_header(words, read_block)
 
 
 def wait_for_buy(plan, timeout=STAGE_TIMEOUT):
