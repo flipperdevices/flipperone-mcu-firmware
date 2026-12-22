@@ -78,9 +78,10 @@
 // overs included: the VBUS wait and one measurement's grace, still inside
 // tNewSRC, and the product's VBUS reading's age (pe_pr_swap_on_limit_ms).
 #define UCSI_PPM_PE_PR_SWAP_ON_LIMIT_MS       (UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS + UCSI_PPM_CMP_GRACE_MS)
-// tNewSRC (275 ms) less 50 ms taken for our supply to rise to vSafe5V: the
-// latest our supply may go on after the partner's PS_RDY.
-#define UCSI_PPM_PE_PR_SWAP_ON_BUDGET_MS      225u
+// tNewSRC: from the partner's PS_RDY to our VBUS at vSafe5V.
+#define UCSI_PPM_PE_NEW_SRC_MS                275u
+// tNewSRC less 50 ms taken for our supply to rise: the latest it may go on.
+#define UCSI_PPM_PE_PR_SWAP_ON_BUDGET_MS      (UCSI_PPM_PE_NEW_SRC_MS - 50u)
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
 #define UCSI_PPM_PE_SRC_RECOVER_MS 760u
 // tSrcRecover's maximum: the switch-on's checks after it, start-overs and
@@ -1598,6 +1599,9 @@ static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
     switch(r) {
     case UcsiPpmPwrOk:
         ppm->pe_pr_swap_snk_source_off = false;
+        // The wait's timer ran from the partner's PS_RDY.
+        ppm->pe_pr_swap_ps_rdy_at_ms = ppm->pe_timer_start_ms;
+        ppm->pe_pr_swap_vbus_seen = false;
         pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSourceOn);
         pe_arm_timer(ppm);
         return;
@@ -3180,11 +3184,20 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         break;
     case(int)UcsiPpmPePrSwapSnkSourceOn: {
         bool vbus_ok = false;
-        const uint32_t elapsed_ms =
-            (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_timer_start_ms);
-        const bool ready = elapsed_ms >= UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS &&
-                           ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk &&
-                           vbus_ok;
+        const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
+        const uint32_t elapsed_ms = (uint32_t)(now - ppm->pe_timer_start_ms);
+        const bool read = ucsi_ppm_phy_read_vbusok(ppm, &vbus_ok) == UcsiPpmStatusOk;
+        // Our VBUS must be up within tNewSRC of the partner's PS_RDY, as the
+        // bus has it; our PS_RDY may follow past it, after the settle.
+        if(!ppm->pe_pr_swap_vbus_seen) {
+            if(read && vbus_ok) {
+                ppm->pe_pr_swap_vbus_seen = true;
+            } else if((uint32_t)(now - ppm->pe_pr_swap_ps_rdy_at_ms) >= UCSI_PPM_PE_NEW_SRC_MS) {
+                pe_error_recovery(ppm, "pr_swap: our vbus not up within tNewSRC");
+                break;
+            }
+        }
+        const bool ready = elapsed_ms >= UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS && read && vbus_ok;
         if(ready) {
             // Only the power role in SWITCHES1; the termination flipped at the
             // partner's PS_RDY. No SW_RESET here: after one the chip NACKs the
@@ -3395,7 +3408,15 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPePrSwapSnkSourceOn: {
         const uint32_t settle = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS);
         const uint32_t give_up = pe_timer_remaining_ms(ppm, UCSI_PPM_PE_PS_SOURCE_ON_MS);
-        const uint32_t next = settle ? settle : UCSI_PPM_PE_SOURCE_ON_POLL_MS;
+        uint32_t next = settle ? settle : UCSI_PPM_PE_SOURCE_ON_POLL_MS;
+        if(!ppm->pe_pr_swap_vbus_seen) {
+            // VBUS looked at by tNewSRC's end at the latest.
+            const uint32_t since = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_pr_swap_ps_rdy_at_ms);
+            const uint32_t due = since >= UCSI_PPM_PE_NEW_SRC_MS ? 0u : UCSI_PPM_PE_NEW_SRC_MS - since;
+            if(next > due) {
+                next = due;
+            }
+        }
         return next < give_up ? next : give_up;
     }
     case(int)UcsiPpmPePrSwapSrcSendSwap:

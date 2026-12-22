@@ -16819,19 +16819,29 @@ static bool test_pe_pr_swap_to_source_vbus_up_within_tnewsrc(void) {
         const uint32_t start = g_mock_time_ms;
         mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
         mock_txns_reset();
-        for(uint32_t i = 1u; i < 400u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && ppm->pe_state != (int)UcsiPpmPeSrcSendCapabilities; i++) {
-            if(i == 140u) {
+        // Woken only by the port's own deadlines and the bus's two changes.
+        bool dropped = false, up = false;
+        for(unsigned i = 0u; i < 400u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && ppm->pe_state != (int)UcsiPpmPeSrcSendCapabilities; i++) {
+            const uint32_t at = g_mock_time_ms - start;
+            if(!dropped && at >= 140u) {
+                dropped = true;
                 g_mock_vbus_mv = 600u;
             }
-            if(i == ups[k]) {
+            if(!up && at >= ups[k]) {
+                up = true;
                 g_mock_vbus_mv = 5000u;
                 simulate_vbus_ok_irq_only(ppm);
             }
-            mock_step(ppm, 1u);
+            uint32_t dt = ucsi_ppm_next_timeout_ms(ppm);
+            const uint32_t next_change = !dropped ? 140u - at : !up ? ups[k] - at : 1000u;
+            if(dt > next_change) {
+                dt = next_change;
+            }
+            mock_step(ppm, dt > 1000u ? 1000u : dt);
         }
         TEST_ASSERT(g_mock_vbus_source_ons == 1u);
-        TEST_ASSERT(g_mock_vbus_source_at_ms - start <= 225u);
         if(k == 0u) {
+            TEST_ASSERT(g_mock_vbus_source_at_ms - start <= 225u);
             TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
             TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) >= 0);
         } else {

@@ -534,6 +534,10 @@ struct UcsiPpm {
     // PrSwapSnkWaitForSourceOff: the partner's PS_RDY is in, and VBUS is
     // watched down to vSafe0V before our supply goes on.
     bool pe_pr_swap_snk_source_off;
+    // PR_Swap to source, our supply switched on: the partner's PS_RDY, from
+    // which our VBUS must be up within tNewSRC, and whether it was seen up.
+    uint32_t pe_pr_swap_ps_rdy_at_ms;
+    bool pe_pr_swap_vbus_seen;
     // Source-side SET_POWER_LEVEL caps on config.source_caps, 0 = none,
     // applied by pe_src_build_caps to every Source_Capabilities we send.
     // Cleared on detach, reset and SET_PDOS, kept across a Hard Reset.
