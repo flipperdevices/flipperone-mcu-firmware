@@ -85,7 +85,7 @@ FuriHalNvmStorage furi_hal_nvm_set_uint32(const char* key, uint32_t value);
  *
  * @param      key    The key
  * @param      value  The value
- * @return     Storage status
+ * @return     Storage status: an error, with the value untouched, if the stored size differs
  */
 FuriHalNvmStorage furi_hal_nvm_get_uint32(const char* key, uint32_t* value);
 
@@ -101,7 +101,7 @@ FuriHalNvmStorage furi_hal_nvm_set_int32(const char* key, int32_t value);
  *
  * @param      key    The key
  * @param      value  The value
- * @return     Storage status
+ * @return     Storage status: an error, with the value untouched, if the stored size differs
  */
 FuriHalNvmStorage furi_hal_nvm_get_int32(const char* key, int32_t* value);
 
@@ -117,7 +117,7 @@ FuriHalNvmStorage furi_hal_nvm_set_bool(const char* key, bool value);
  *
  * @param      key    The key
  * @param      value  The value
- * @return     Storage status
+ * @return     Storage status: an error, with the value untouched, if the stored size differs
  */
 FuriHalNvmStorage furi_hal_nvm_get_bool(const char* key, bool* value);
 
@@ -135,9 +135,15 @@ FuriHalNvmStorage furi_hal_nvm_set_struct(const char* key, const void* ptr, size
  * @param      key    The key
  * @param      ptr    Pointer to the struct
  * @param      size   Size of the struct
- * @return     Storage status
+ * @return     Storage status: an error, with the value untouched, if the stored size differs
  */
 FuriHalNvmStorage furi_hal_nvm_get_struct(const char* key, void* ptr, size_t size);
+
+/** Get the end of the store's log, where the next record goes. For tests.
+ *
+ * @return     Offset of the log end in its bank
+ */
+uint32_t furi_hal_nvm_get_log_end(void);
 
 #ifdef __cplusplus
 }
