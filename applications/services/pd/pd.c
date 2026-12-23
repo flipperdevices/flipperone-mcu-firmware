@@ -47,6 +47,9 @@
 // operating point; the hardware picks the same at vSafe5V.
 #define PD_SINK_VINDPM_MIN_MV  (4400u)
 
+// What the stack reports for a USB default Rp.
+#define PD_SINK_USB_DEFAULT_MA (500u)
+
 struct Pd {
     FuriEventLoop* event_loop;
     FuriMessageQueue* message_queue;
@@ -75,6 +78,7 @@ struct Pd {
     uint16_t input_limit_ma;
     bool input_limit_probe_allowed;
     uint16_t input_voltage_limit_mv;
+    UcsiPpmSinkLimitSource input_limits_source;
     uint32_t input_limits_seq; // the stack's set they come from
     uint8_t input_limits_dirty; // PD_INPUT_LIMIT_* bits
     bool input_limits_queued;
@@ -263,9 +267,12 @@ static void pd_queue_apply_input_limits(Pd* instance) {
     }
 }
 
-// Input Current Optimization draws past the limit until the source sags: a
-// partner that is still negotiating sees corrupted BMC on CC and Hard Resets.
-// So ICO only for a Type-C-only partner.
+// Input Current Optimization raises the draw, up to the limit, until the
+// source sags: a partner that is still negotiating sees corrupted BMC on CC
+// and Hard Resets. So ICO only for a Type-C-only partner.
+// Such a partner at USB default Rp may be a charger good for amperes, and
+// D+/D- are not wired to the BQ25798 to tell by: it gets the whole limit, and
+// ICO and VINDPM find what it can give.
 // VINDPM follows the voltage the limit is for: left at vSafe5V's under a
 // higher contract the charger would not back off a collapsing source; left at
 // a high contract's after a drop to 5 V it would cut the input to nothing.
@@ -275,6 +282,9 @@ static void pd_sink_limits_set(void* context, const UcsiPpmSinkLimits* limits) {
 
     const bool probe_allowed = limits->source == UcsiPpmSinkLimitTypeCOnly;
     uint16_t current_ma = limits->current_ma;
+    if(probe_allowed && current_ma == PD_SINK_USB_DEFAULT_MA) {
+        current_ma = FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT;
+    }
     // The charger driver asserts on more than its register holds.
     if(current_ma > FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT) {
         current_ma = FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT;
@@ -300,11 +310,14 @@ static void pd_sink_limits_set(void* context, const UcsiPpmSinkLimits* limits) {
     FURI_CRITICAL_ENTER();
     instance->input_limit_ma = current_ma > 0u ? current_ma : PD_SINK_MIN_INPUT_MA;
     instance->input_limit_probe_allowed = probe_allowed;
-    // A VINDPM write only when it moves: the bus is the FUSB302's too.
-    if(instance->input_voltage_limit_mv != vindpm_mv) {
+    // A VINDPM write only when it moves, as the bus is the FUSB302's too, or
+    // when the limit changes its ground: the charger sets VINDPM itself at
+    // every plug-in, an attach or the partner's VBUS in a PR_Swap.
+    if(instance->input_voltage_limit_mv != vindpm_mv || instance->input_limits_source != limits->source) {
         instance->input_voltage_limit_mv = (uint16_t)vindpm_mv;
         instance->input_limits_dirty |= PD_INPUT_LIMIT_VOLTAGE;
     }
+    instance->input_limits_source = limits->source;
     instance->input_limits_seq = limits->seq;
     instance->input_limits_dirty |= PD_INPUT_LIMIT_CURRENT;
     FURI_CRITICAL_EXIT();
@@ -394,8 +407,6 @@ static void pd_no_stack_input_limit(Pd* instance) {
     }
 }
 
-static void pd_apply_input_limits(Pd* instance);
-
 static bool pd_handle_reset_config(Pd* instance) {
     if(!instance->usb_pd) {
         pd_no_stack_input_limit(instance);
@@ -405,16 +416,13 @@ static bool pd_handle_reset_config(Pd* instance) {
     // The charger was reset before us (the host's power cut) and is back at
     // its defaults, while the stack publishes a limit only when it changes:
     // with no partner the reset changes none. What it last gave is written
-    // again; a limit the reset does change follows as any other.
+    // again, by the apply that follows every message; a limit the reset does
+    // change follows as any other.
     FURI_CRITICAL_ENTER();
-    const bool known = instance->input_limit_ma != 0u;
-    if(known) {
+    if(instance->input_limit_ma != 0u) {
         instance->input_limits_dirty |= PD_INPUT_LIMIT_CURRENT | PD_INPUT_LIMIT_VOLTAGE;
     }
     FURI_CRITICAL_EXIT();
-    if(known) {
-        pd_apply_input_limits(instance);
-    }
     return true;
 }
 
@@ -497,16 +505,17 @@ static void pd_message_queue_callback(FuriEventLoopObject* object, void* context
         break;
     }
 
+    // After every message, not only the one that asked: the slots hold the
+    // latest values whichever message got here first. Before the caller of a
+    // reset goes on.
+    pd_apply_input_limits(instance);
+
     if(msg.result) {
         *msg.result = result;
     }
     if(msg.lock) {
         api_lock_unlock(msg.lock);
     }
-
-    // After every message, not only the one that asked: the slots hold the
-    // latest values whichever message got here first.
-    pd_apply_input_limits(instance);
 }
 
 static void pd_send_message(Pd* instance, const PdMessage* message) {
