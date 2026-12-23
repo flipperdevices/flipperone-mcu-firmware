@@ -20,11 +20,15 @@ typedef struct {
     uint8_t index;
     uint16_t value; // A value entry
     const char* string; // Or a string entry, stored after the table
-    uint8_t max_len; // The bootrom's limit for the string
 } FuriHalOtpWhiteLabelEntry;
 
+// clang-format off
+// 0, or a build error when the string is longer than the bootrom takes
+#define WL_LEN_CHECK(flag, str, max) (0 * sizeof(struct { static_assert(sizeof(str) - 1 <= (max), #flag " is too long"); char unused; }))
+
 #define WL_VALUE(flag, val)       {.index = OTP_DATA_USB_BOOT_FLAGS_WL_##flag##_VALID_LSB, .value = (val)}
-#define WL_STRING(flag, str, max) {.index = OTP_DATA_USB_BOOT_FLAGS_WL_##flag##_VALID_LSB, .string = (str), .max_len = (max)}
+#define WL_STRING(flag, str, max) {.index = OTP_DATA_USB_BOOT_FLAGS_WL_##flag##_VALID_LSB, .string = (str) + WL_LEN_CHECK(flag, str, max)}
+// clang-format on
 
 // The board id string goes last: it comes from block 1. The serial number string is
 // left out, so the bootrom keeps its own.
@@ -68,10 +72,10 @@ static uint32_t furi_hal_otp_white_label_flags(void) {
 }
 
 // Stores the string after those already there; its entry holds the row offset and the length
-static void furi_hal_otp_white_label_add_string(FuriHalOtpWhiteLabel* wl, uint8_t index, const char* string, size_t max_len) {
+static void furi_hal_otp_white_label_add_string(FuriHalOtpWhiteLabel* wl, uint8_t index, const char* string) {
     const size_t len = strlen(string);
     const uint16_t offset = wl->rows.count;
-    furi_check(len <= max_len && offset + (len + 1) / 2 <= WL_ROWS);
+    furi_check(offset + (len + 1) / 2 <= WL_ROWS);
     memcpy(&wl->values[offset], string, len);
     wl->values[index] = (offset << 8) | len;
     wl->rows.count += (len + 1) / 2;
@@ -83,12 +87,12 @@ static void furi_hal_otp_white_label_build(FuriHalOtpWhiteLabel* wl, const char*
     for(size_t i = 0; i < COUNT_OF(furi_hal_otp_white_label_entries); i++) {
         const FuriHalOtpWhiteLabelEntry* entry = &furi_hal_otp_white_label_entries[i];
         if(entry->string) {
-            furi_hal_otp_white_label_add_string(wl, entry->index, entry->string, entry->max_len);
+            furi_hal_otp_white_label_add_string(wl, entry->index, entry->string);
         } else {
             wl->values[entry->index] = entry->value;
         }
     }
-    furi_hal_otp_white_label_add_string(wl, OTP_DATA_USB_BOOT_FLAGS_WL_INFO_UF2_TXT_BOARD_ID_STRDEF_VALID_LSB, board_id, FURI_HAL_OTP_BOARD_ID_SIZE - 1);
+    furi_hal_otp_white_label_add_string(wl, OTP_DATA_USB_BOOT_FLAGS_WL_INFO_UF2_TXT_BOARD_ID_STRDEF_VALID_LSB, board_id);
     wl->address = WL_BASE_ROW;
     wl->address_row = (FuriHalOtpRows){.row = OTP_DATA_USB_WHITE_LABEL_ADDR_ROW, .count = 1, .values = &wl->address};
 }
@@ -116,19 +120,32 @@ bool furi_hal_otp_white_label_written(const char* board_id) {
 FuriHalOtpScan furi_hal_otp_white_label_scan(const char* board_id) {
     FuriHalOtpWhiteLabel wl;
     furi_hal_otp_white_label_build(&wl, board_id);
-    const FuriHalOtpScan table = furi_hal_otp_rows_scan(wl.rows);
-    if(table == FuriHalOtpScanReadFailed) {
-        return table;
+    const FuriHalOtpScan rows = furi_hal_otp_rows_scan(wl.rows);
+    if(rows == FuriHalOtpScanReadFailed) {
+        return rows;
     }
     const FuriHalOtpScan address = furi_hal_otp_rows_scan(wl.address_row);
     if(address == FuriHalOtpScanReadFailed) {
         return address;
     }
-    if(table == FuriHalOtpScanOther || address == FuriHalOtpScanOther ||
-       (furi_hal_otp_usb_white_label_enabled() && !furi_hal_otp_white_label_written(board_id))) {
+    if(rows == FuriHalOtpScanOther || address == FuriHalOtpScanOther) {
         return FuriHalOtpScanOther;
     }
-    return FuriHalOtpScanFits;
+
+    // A white label the bootrom already uses must be this board id's
+    uint32_t flags = 0;
+    if(!furi_hal_otp_read_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, &flags)) {
+        return FuriHalOtpScanReadFailed;
+    }
+    if((flags & furi_hal_otp_white_label_flags()) != furi_hal_otp_white_label_flags()) {
+        return FuriHalOtpScanFits;
+    }
+    const FuriHalOtpMatch rows_match = furi_hal_otp_rows_compare(wl.rows);
+    const FuriHalOtpMatch address_match = furi_hal_otp_rows_compare(wl.address_row);
+    if(rows_match == FuriHalOtpMatchReadFailed || address_match == FuriHalOtpMatchReadFailed) {
+        return FuriHalOtpScanReadFailed;
+    }
+    return rows_match == FuriHalOtpMatchYes && address_match == FuriHalOtpMatchYes ? FuriHalOtpScanFits : FuriHalOtpScanOther;
 }
 
 bool furi_hal_otp_white_label_write(const char* board_id) {
@@ -187,7 +204,14 @@ FuriHalOtpScan furi_hal_otp_bootsel_led_scan(void) {
 #ifdef FURI_HAL_RESOURCES_BOOTSEL_LED
     uint16_t value;
     const FuriHalOtpRows config = furi_hal_otp_bootsel_led_config(&value);
-    return furi_hal_otp_rows_match(config) ? FuriHalOtpScanFits : furi_hal_otp_rows_scan(config);
+    switch(furi_hal_otp_rows_compare(config)) {
+    case FuriHalOtpMatchYes:
+        return FuriHalOtpScanFits;
+    case FuriHalOtpMatchReadFailed:
+        return FuriHalOtpScanReadFailed;
+    default:
+        return furi_hal_otp_rows_scan(config);
+    }
 #else
     return FuriHalOtpScanFits;
 #endif

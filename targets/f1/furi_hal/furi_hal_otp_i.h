@@ -31,6 +31,15 @@ typedef enum {
 
 FuriHalOtpScan furi_hal_otp_rows_scan(FuriHalOtpRows rows);
 
+typedef enum {
+    FuriHalOtpMatchYes, // Every row reads as its value through ECC
+    FuriHalOtpMatchNo,
+    FuriHalOtpMatchReadFailed,
+} FuriHalOtpMatch;
+
+// For the checks before a write, where a read failure must not pass for a mismatch
+FuriHalOtpMatch furi_hal_otp_rows_compare(FuriHalOtpRows rows);
+
 // Whether every row reads as its value through ECC. False if OTP cannot be read.
 bool furi_hal_otp_rows_match(FuriHalOtpRows rows);
 

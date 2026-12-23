@@ -154,14 +154,21 @@ FuriHalOtpScan furi_hal_otp_rows_scan(FuriHalOtpRows rows) {
     return other ? FuriHalOtpScanOther : FuriHalOtpScanFits;
 }
 
-bool furi_hal_otp_rows_match(FuriHalOtpRows rows) {
+FuriHalOtpMatch furi_hal_otp_rows_compare(FuriHalOtpRows rows) {
     for(uint16_t i = 0; i < rows.count; i++) {
         uint16_t value = 0;
-        if(!furi_hal_otp_read_ecc(rows.row + i, &value, sizeof(value)) || value != rows.values[i]) {
-            return false;
+        if(!furi_hal_otp_read_ecc(rows.row + i, &value, sizeof(value))) {
+            return FuriHalOtpMatchReadFailed;
+        }
+        if(value != rows.values[i]) {
+            return FuriHalOtpMatchNo;
         }
     }
-    return true;
+    return FuriHalOtpMatchYes;
+}
+
+bool furi_hal_otp_rows_match(FuriHalOtpRows rows) {
+    return furi_hal_otp_rows_compare(rows) == FuriHalOtpMatchYes;
 }
 
 bool furi_hal_otp_rows_write(FuriHalOtpRows rows) {

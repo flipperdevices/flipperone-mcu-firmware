@@ -234,9 +234,17 @@ static FuriHalOtpError furi_hal_otp_block_writable(FuriHalOtpRows rows) {
     if(scan == FuriHalOtpScanReadFailed) {
         return FuriHalOtpErrorReadFailed;
     }
-    if(!furi_hal_otp_rows_match(rows)) {
+    const FuriHalOtpMatch block = furi_hal_otp_rows_compare(rows);
+    if(block == FuriHalOtpMatchReadFailed) {
+        return FuriHalOtpErrorReadFailed;
+    }
+    if(block == FuriHalOtpMatchNo) {
         // The magic goes on last: with it, a whole block is there
-        if(furi_hal_otp_rows_match(furi_hal_otp_rows_slice(rows, 0, 2))) {
+        const FuriHalOtpMatch magic = furi_hal_otp_rows_compare(furi_hal_otp_rows_slice(rows, 0, 2));
+        if(magic == FuriHalOtpMatchReadFailed) {
+            return FuriHalOtpErrorReadFailed;
+        }
+        if(magic == FuriHalOtpMatchYes) {
             return FuriHalOtpErrorAlreadyWritten;
         }
         if(scan == FuriHalOtpScanOther) {
