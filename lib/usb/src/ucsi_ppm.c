@@ -87,6 +87,12 @@ static bool config_is_valid(const UcsiPpmConfig* c) {
         return false;
     }
 
+    // Features GET_CAPABILITY would offer and nothing here does.
+    if(c->supports_alt_mode_details || c->supports_alt_mode_override || c->supports_external_supply_notif || c->supports_get_pd_message ||
+       c->supports_get_attention_vdo || c->supports_fw_update_request || c->supports_security_request || c->supports_set_retimer_mode || c->supports_chunking) {
+        return false;
+    }
+
     // GET_CAPABILITY's bmPowerSource needs at least one bit.
     if(!c->power_source_ac && !c->power_source_other && !c->power_source_vbus) {
         return false;
@@ -170,8 +176,9 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
 
     // Type-C tears the session down as a detach would and re-inits the chip
     // on the way (docs/integration.md §5).
+    // What the chip did not take the tick writes again; the rest is reset
+    // all the same.
     const UcsiPpmStatus s = ucsi_ppm_tc_reset(ppm);
-    if(s != UcsiPpmStatusOk) return UcsiPpmStatusHalError;
 
     (void)ucsi_ppm_prl_reset(ppm);
     ucsi_ppm_prl_reset_spec_rev(ppm);
@@ -180,7 +187,7 @@ UcsiPpmStatus ucsi_ppm_reset(UcsiPpm* ppm) {
     regfile_reset(ppm);
     ppm->pending_flags = 0u;
     ppm->phy_irq_undrained_ticks = 0u;
-    return UcsiPpmStatusOk;
+    return s == UcsiPpmStatusOk ? UcsiPpmStatusOk : UcsiPpmStatusHalError;
 }
 
 UcsiPpmStatus ucsi_ppm_register_read(UcsiPpm* ppm, uint16_t offset, uint16_t length, uint8_t* buf) {
@@ -250,8 +257,11 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
     }
     if(flags & UCSI_PPM_PENDING_PHY_IRQ) {
         bool drained = false;
-        for(uint32_t i = 0u; i < UCSI_PPM_PHY_IRQ_DRAIN_LIMIT && !drained; i++) {
-            (void)ucsi_ppm_phy_pump(ppm, phy_event_sink_to_l3, ppm);
+        // A pump that failed is not repeated here: on a hung bus each one
+        // waits for the bus's timeout.
+        bool fault = false;
+        for(uint32_t i = 0u; i < UCSI_PPM_PHY_IRQ_DRAIN_LIMIT && !drained && !fault; i++) {
+            fault = ucsi_ppm_phy_pump(ppm, phy_event_sink_to_l3, ppm) != UcsiPpmStatusOk;
             ucsi_ppm_prl_flush_tx(ppm);
             // Without an INT_N pin this reads false: one pump per tick.
             drained = !ucsi_ppm_phy_int_asserted(ppm);
@@ -261,7 +271,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
         } else {
             if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
                 ppm->phy_irq_undrained_ticks++;
-                UCSI_LOG_W(ppm, "int still asserted after %u pumps", (unsigned)UCSI_PPM_PHY_IRQ_DRAIN_LIMIT);
+                UCSI_LOG_W(ppm, "int still asserted, %s", fault ? "the pump failed" : "all pumps used");
                 if(ppm->phy_irq_undrained_ticks == UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
                     UCSI_LOG_W(ppm, "int stuck low, pumping every %u ms", (unsigned)UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
                 }

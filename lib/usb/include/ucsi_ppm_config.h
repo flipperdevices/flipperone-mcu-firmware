@@ -134,6 +134,9 @@ typedef struct {
     uint16_t vbus_read_age_ms;
     /** Optional. */
     UcsiPpmLogFn log;
+    /** Optional: spares the bus reads made only to be logged. Without it
+     * every line is taken as printed. */
+    UcsiPpmLogEnabledFn log_enabled;
 
     uint8_t fusb302_i2c_addr;
 

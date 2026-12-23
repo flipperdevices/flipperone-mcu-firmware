@@ -316,6 +316,11 @@ static void usb_pd_hal_log(void* context, UcsiPpmLogLevel level, const char* mod
     usb_pd_log_push(context, usb_pd_furi_log_level(level), module, fmt, args);
 }
 
+static bool usb_pd_hal_log_enabled(void* context, UcsiPpmLogLevel level) {
+    UNUSED(context);
+    return usb_pd_furi_log_level(level) <= furi_log_get_level();
+}
+
 void usb_pd_log(UsbPd* instance, FuriLogLevel level, const char* tag, const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -377,6 +382,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     // Without it an event raised mid-pump waits for the poll (see the ISR).
     if(cfg->irq_gpio) out->gpio_read_fusb302_int = usb_pd_hal_read_irq_pin;
     out->log = usb_pd_hal_log;
+    out->log_enabled = usb_pd_hal_log_enabled;
     out->fusb302_i2c_addr = cfg->fusb302_i2c_addr;
 
     out->initial_cc_operation_mode = cfg->cc_operation_mode;
@@ -602,6 +608,8 @@ static int32_t usb_pd_worker(void* context) {
 
     const UcsiPpmStatus status = ucsi_ppm_init(instance->ppm, &ppm_config);
     if(status != UcsiPpmStatusOk) {
+        // The lines that say why, which nobody prints after this.
+        usb_pd_log_flush(instance);
         FURI_LOG_E(TAG, "PPM init failed: %d", (int)status);
         ucsi_ppm_free(instance->ppm);
         instance->ppm = NULL;
@@ -691,6 +699,8 @@ UsbPd* usb_pd_alloc(const UsbPdConfig* config) {
     furi_check(config->vbus_source_set);
     furi_check(config->power_supply_set);
     furi_check(config->irq_gpio || config->phy_poll_period_ms);
+    // Both or neither.
+    furi_check(!config->ucsi_lock == !config->ucsi_unlock);
 
     UsbPd* instance = malloc(sizeof(UsbPd));
 

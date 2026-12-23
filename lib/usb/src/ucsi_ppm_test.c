@@ -18203,6 +18203,41 @@ static bool test_tick_stops_pumping_on_a_bus_fault(void) {
     return true;
 }
 
+// The register dump behind an Info line is not read when Info is filtered.
+static bool mock_log_enabled_warn(void* ctx, UcsiPpmLogLevel level) {
+    (void)ctx;
+    return level >= UcsiPpmLogLevelWarn;
+}
+
+static void mock_log_nothing(void* ctx, UcsiPpmLogLevel level, const char* module, const char* fmt, va_list args) {
+    (void)ctx;
+    (void)level;
+    (void)module;
+    (void)fmt;
+    (void)args;
+}
+
+static bool test_phy_config_dump_reads_only_to_be_printed(void) {
+    UcsiPpm* ppm = mock_make_ppm();
+    ppm->config.log = mock_log_nothing;
+    mock_txns_reset();
+    ucsi_ppm_phy_log_config(ppm, "test");
+    TEST_ASSERT(g_mock_txn_count > 0u);
+
+    ppm->config.log_enabled = mock_log_enabled_warn;
+    mock_txns_reset();
+    ucsi_ppm_phy_log_config(ppm, "test");
+    TEST_ASSERT(g_mock_txn_count == 0u);
+
+    ppm->config.log_enabled = NULL;
+    ppm->config.log = NULL;
+    ucsi_ppm_phy_log_config(ppm, "test");
+    TEST_ASSERT(g_mock_txn_count == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PPM_RESET with the chip refusing its configuration: the error is reported,
 // and the rest is reset all the same.
 static bool test_reset_finishes_on_a_chip_error(void) {
@@ -19155,6 +19190,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
+    TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
     TEST_ENTRY(test_init_refuses_features_without_a_handler),
     TEST_ENTRY(test_pwr_no_supply_onto_what_came_up_under_the_discharge_off),

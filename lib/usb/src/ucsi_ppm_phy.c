@@ -342,6 +342,9 @@ UcsiPpmStatus ucsi_ppm_phy_set_retries(UcsiPpm* ppm, uint8_t n_retries) {
 }
 
 void ucsi_ppm_phy_log_config(UcsiPpm* ppm, const char* when) {
+    if(ppm->config.log == NULL || (ppm->config.log_enabled != NULL && !ppm->config.log_enabled(ppm->config.hal_ctx, UcsiPpmLogLevelInfo))) {
+        return;
+    }
     // Not contiguous, so read one by one.
     static const uint8_t regs[] = {
         Fusb302RegSwitches0,

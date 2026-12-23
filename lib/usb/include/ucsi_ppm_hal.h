@@ -125,6 +125,9 @@ typedef enum {
     UcsiPpmLogLevelError,
 } UcsiPpmLogLevel;
 
+/** Whether a line at `level` would be printed. */
+typedef bool (*UcsiPpmLogEnabledFn)(void* ctx, UcsiPpmLogLevel level);
+
 typedef void (*UcsiPpmLogFn)(
     void* ctx,
     UcsiPpmLogLevel level,
