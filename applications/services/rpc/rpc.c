@@ -27,7 +27,9 @@ struct RpcSession {
     FuriStreamBuffer* stream;
     Flipper_One_Rpc_RpcMessage* decoded_message;
     bool terminate;
+    bool worker_done;
     FuriMutex* callbacks_mutex;
+    FuriSemaphore* stopped_semaphore;
     RpcSendBytesCallback send_bytes_callback;
     RpcSessionCloseCallback close_callback;
     RpcSessionTerminatedCallback terminated_callback;
@@ -38,6 +40,14 @@ struct RpcSession {
 struct Rpc {
     FuriMutex* busy_mutex;
 };
+
+static bool rpc_session_should_terminate(const RpcSession* session) {
+    return __atomic_load_n(&session->terminate, __ATOMIC_ACQUIRE);
+}
+
+static void rpc_session_set_terminate(RpcSession* session) {
+    __atomic_store_n(&session->terminate, true, __ATOMIC_RELEASE);
+}
 
 void rpc_session_set_context(RpcSession* session, void* context) {
     furi_check(session);
@@ -78,13 +88,20 @@ void rpc_session_trigger_close_callback(RpcSession* session) {
     if(cb) cb(ctx);
 }
 
+bool rpc_session_is_terminated(RpcSession* session) {
+    furi_check(session);
+    return rpc_session_should_terminate(session);
+}
+
 size_t rpc_session_feed(RpcSession* session, const uint8_t* encoded_bytes, size_t size, uint32_t timeout) {
     furi_check(session);
     furi_check(encoded_bytes);
     if(!size) return 0;
 
-    /* Worker may have already exited — do not touch a dead task. */
-    if(session->terminate) return 0;
+    // Worker may have already exited — do not touch a dead task.
+    if(rpc_session_should_terminate(session)) {
+        return 0;
+    }
 
     FURI_LOG_D(TAG, "feed(%zu) timeout=%lu", size, timeout);
     size_t bytes_sent = furi_stream_buffer_send(session->stream, encoded_bytes, size, timeout);
@@ -101,7 +118,9 @@ static bool rpc_pb_stream_read(pb_istream_t* istream, pb_byte_t* buf, size_t cou
     RpcSession* session = (RpcSession*)istream->state;
     furi_assert(session);
 
-    if(session->terminate) return false;
+    if(rpc_session_should_terminate(session)) {
+        return false;
+    }
 
     size_t bytes_received = 0;
     uint32_t flags = 0;
@@ -115,7 +134,7 @@ static bool rpc_pb_stream_read(pb_istream_t* istream, pb_byte_t* buf, size_t cou
         flags = furi_thread_flags_wait(RPC_ALL_EVENTS, FuriFlagWaitAny, FuriWaitForever);
         if(flags & RpcEvtDisconnect) {
             if(furi_stream_buffer_is_empty(session->stream) || --disconnect_retries <= 0) {
-                session->terminate = true;
+                rpc_session_set_terminate(session);
                 istream->bytes_left = 0;
                 bytes_received = 0;
                 break;
@@ -165,31 +184,39 @@ static int32_t rpc_session_worker(void* context) {
                 furi_check(furi_mutex_release(rpc->busy_mutex) == FuriStatusOk);
             } else if(tag == 0) {
                 FURI_LOG_E(TAG, "Received empty message (tag=0)");
-                session->terminate = true;
+                rpc_session_set_terminate(session);
             } else if(!handler) {
                 FURI_LOG_E(TAG, "No handler for message tag %d", tag);
             }
         } else {
             /* Skip error log when session is already terminating —
              * decode failure is expected on clean disconnect. */
-            if(!session->terminate) {
+            if(!rpc_session_should_terminate(session)) {
                 FURI_LOG_E(TAG, "Decode failed: %.128s", PB_GET_ERROR(&istream));
             }
             furi_stream_buffer_reset(session->stream);
-            session->terminate = true;
+            rpc_session_set_terminate(session);
         }
 
         pb_release(&Flipper_One_Rpc_RpcMessage_msg, session->decoded_message);
 
-        if(session->terminate) {
+        if(rpc_session_should_terminate(session)) {
             FURI_LOG_D(TAG, "Session terminated");
             /* Reset stream so pending rpc_session_feed calls return
              * immediately instead of blocking with timeout (which would
              * stall the CLI pipe-drain loop and deadlock pipe_send). */
             furi_stream_buffer_reset(session->stream);
+            // Stop a screen stream while the session it sends on still exists.
+            // Handlers only run on this thread, so none can start another one after this.
+            rpc_stop_virtual_display_handler(NULL, NULL);
             break;
         }
     }
+
+    furi_mutex_acquire(session->callbacks_mutex, FuriWaitForever);
+    session->worker_done = true;
+    furi_mutex_release(session->callbacks_mutex);
+
     return 0;
 }
 
@@ -199,20 +226,13 @@ static void rpc_session_thread_pending_callback(void* context, uint32_t arg) {
 
     FURI_LOG_D(TAG, "Pending callback");
 
-    free(session->decoded_message);
-    RpcHandlerDict_clear(session->handlers);
-    furi_stream_buffer_free(session->stream);
-
     furi_mutex_acquire(session->callbacks_mutex, FuriWaitForever);
     if(session->terminated_callback) {
         session->terminated_callback(session->context);
     }
     furi_mutex_release(session->callbacks_mutex);
 
-    furi_mutex_free(session->callbacks_mutex);
-    furi_thread_join(session->thread);
-    furi_thread_free(session->thread);
-    free(session);
+    furi_semaphore_release(session->stopped_semaphore);
 }
 
 static void rpc_session_thread_state_callback(FuriThread* thread, FuriThreadState state, void* context) {
@@ -227,9 +247,11 @@ RpcSession* rpc_session_open(Rpc* rpc, RpcOwner owner) {
 
     RpcSession* session = malloc(sizeof(RpcSession));
     session->callbacks_mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+    session->stopped_semaphore = furi_semaphore_alloc(1, 0);
     session->stream = furi_stream_buffer_alloc(RPC_BUFFER_SIZE, 1);
     session->rpc = rpc;
     session->terminate = false;
+    session->worker_done = false;
     session->owner = owner;
     RpcHandlerDict_init(session->handlers);
     session->decoded_message = malloc(sizeof(Flipper_One_Rpc_RpcMessage));
@@ -245,8 +267,24 @@ RpcSession* rpc_session_open(Rpc* rpc, RpcOwner owner) {
 
 void rpc_session_close(RpcSession* session) {
     furi_check(session);
-    furi_check(session->rpc);
-    furi_thread_flags_set(furi_thread_get_id(session->thread), RpcEvtDisconnect);
+
+    furi_mutex_acquire(session->callbacks_mutex, FuriWaitForever);
+    const bool worker_running = !session->worker_done;
+    furi_mutex_release(session->callbacks_mutex);
+    if(worker_running) {
+        furi_thread_flags_set(furi_thread_get_id(session->thread), RpcEvtDisconnect);
+    }
+
+    furi_check(furi_semaphore_acquire(session->stopped_semaphore, FuriWaitForever) == FuriStatusOk);
+
+    free(session->decoded_message);
+    RpcHandlerDict_clear(session->handlers);
+    furi_stream_buffer_free(session->stream);
+    furi_thread_join(session->thread);
+    furi_thread_free(session->thread);
+    furi_mutex_free(session->callbacks_mutex);
+    furi_semaphore_free(session->stopped_semaphore);
+    free(session);
 }
 
 void rpc_on_system_start(void* p) {
