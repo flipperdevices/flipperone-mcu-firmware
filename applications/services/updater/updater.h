@@ -96,7 +96,7 @@ bool updater_has_staged_image(Updater* updater);
  */
 void updater_activate(Updater* updater);
 
-/** Whether the other slot holds a bought image no update rewrote in this boot */
+/** Whether the other slot holds a bought image with a matching hash that no update rewrote in this boot */
 bool updater_can_rollback(Updater* updater);
 
 /** Invalidates the running image and resets the MCU into the other one,
