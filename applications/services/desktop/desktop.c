@@ -407,6 +407,7 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
         }
         return !message->data || scene_is_active(message->data);
     case DesktopSceneEventTypeStartSelfCheckApp:
+    case DesktopSceneEventTypeStartRecoveryApp:
     case DesktopSceneEventTypeStartMaskromApp:
     case DesktopSceneEventTypeStartKeypadApp:
     case DesktopSceneEventTypeStartTouchpadApp:
@@ -567,6 +568,10 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         break;
     case DesktopSceneEventTypeStartSelfCheckApp:
         desktop_start_app_by_id(desktop, "self_check");
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeStartRecoveryApp:
+        desktop_start_app_by_id(desktop, "cpu_app_recovery");
         consumed = true;
         break;
     case DesktopSceneEventTypeStartMaskromApp:

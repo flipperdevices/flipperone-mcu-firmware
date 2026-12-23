@@ -21,8 +21,9 @@
 // kernel may draw black on purpose
 #define CPU_APP_OWN_SCREEN_TIMEOUT_MS (30000)
 
-#define CPU_ARG_START   "start"
-#define CPU_ARG_MASKROM "maskrom"
+#define CPU_ARG_START    "start"
+#define CPU_ARG_RECOVERY "recovery"
+#define CPU_ARG_MASKROM  "maskrom"
 
 typedef enum {
     CpuMenuItemStop = 0,
@@ -33,6 +34,7 @@ typedef enum {
     CpuAppScreenFrame, // a placeholder or the host's frame
     CpuAppScreenSelfCheck,
     CpuAppScreenStartingLinux,
+    CpuAppScreenRecovery,
     CpuAppScreenMaskrom,
     CpuAppScreenCount,
 } CpuAppScreen;
@@ -183,7 +185,9 @@ static bool cpu_app_model_init(CpuAppModel* model, void* context) {
 
 static bool cpu_app_model_own_screen(CpuAppModel* model, void* context) {
     const CpuAppScreen screen = (CpuAppScreen)(uintptr_t)context;
-    if(model->screen == screen) return false;
+    if(model->screen == screen) {
+        return false;
+    }
     model->screen_ticks[screen] = furi_get_tick();
     // After the tick: the layout reads the screen first
     __atomic_store_n(&model->screen, screen, __ATOMIC_RELEASE);
@@ -285,6 +289,7 @@ static void cpu_app_show_host_state(CpuApp* instance) {
     const Image* image = NULL;
     switch(host_get_state(instance->host)) {
     case HostStateStarting:
+    case HostStateRecovery:
         cpu_app_show_own_screen(instance, CpuAppScreenSelfCheck);
         return;
     case HostStateHandover:
@@ -347,7 +352,9 @@ static void cpu_app_host_state_logic(FuriEventLoopObject* object, void* context)
 // Only while one of our screens is up, so it is cheap enough
 static bool cpu_app_frame_is_black(const uint8_t* data, size_t size) {
     for(size_t i = 0; i < size; i++) {
-        if(data[i]) return false;
+        if(data[i]) {
+            return false;
+        }
     }
     return true;
 }
@@ -400,7 +407,9 @@ static void cpu_app_message_logic(FuriEventLoopObject* object, void* context) {
                 // Not drawn yet: keep our screen, and the frame for the timeout
                 instance->black_frame = message.as.new_frame.data;
             } else {
-                if(instance->own_screen) cpu_app_own_screen_done(instance);
+                if(instance->own_screen) {
+                    cpu_app_own_screen_done(instance);
+                }
                 cpu_app_show_frame(instance, message.as.new_frame.data);
             }
             break;
@@ -507,6 +516,8 @@ int32_t cpu_app(void* p) {
         FURI_LOG_I(TAG, "CPU app started with arg: %s", arg);
         if(strcmp(arg, CPU_ARG_START) == 0) {
             host_power_on(instance->host);
+        } else if(strcmp(arg, CPU_ARG_RECOVERY) == 0) {
+            host_power_recovery(instance->host);
         } else if(strcmp(arg, CPU_ARG_MASKROM) == 0) {
             host_power_maskrom(instance->host);
         } else {

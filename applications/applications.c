@@ -201,7 +201,7 @@ const FlipperInternalApplication FLIPPER_APPS[] = {
         .stack_size = 2048,
         .flags = FlipperInternalApplicationFlagDefault,
     },
-        {
+    {
         .app = touchpad_test_v2_app,
         .name = "Touchpad Test V2",
         .appid = "touchpad_test_v2",
@@ -229,6 +229,14 @@ const FlipperInternalApplication FLIPPER_APPS[] = {
         .stack_size = 1024 * 4,
         .flags = FlipperInternalApplicationFlagDefault,
         .args = "start",
+    },
+    {
+        .app = cpu_app,
+        .name = "CPU App Recovery",
+        .appid = "cpu_app_recovery",
+        .stack_size = 1024 * 4,
+        .flags = FlipperInternalApplicationFlagDefault,
+        .args = "recovery",
     },
     {
         .app = cpu_app,

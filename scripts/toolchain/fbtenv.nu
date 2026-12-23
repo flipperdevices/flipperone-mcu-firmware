@@ -34,7 +34,19 @@ export-env {
 
     let old_prompt_closure = $env.PROMPT_COMMAND_RIGHT;
     $env.PROMPT_COMMAND_RIGHT = {
+        let addition = " \(fbtenv\)";
         let old_prompt = do $old_prompt_closure;
-        $" \(fbtenv\)($old_prompt)";
+        if ($old_prompt | str contains $addition) {
+            $old_prompt;
+        } else {
+            $"($addition)($old_prompt)";
+        };
     }
+}
+
+export def format-changed [] {
+    let permitted_extensions = ["c", "h", "cpp", "hpp", "cxx", "hxx"];
+    let changed_files = git diff --name-only dev | lines;
+    let changed_c = $changed_files | where { |x| ($x | path parse | get extension) in $permitted_extensions };
+    clang-format -i ...$changed_c;
 }
