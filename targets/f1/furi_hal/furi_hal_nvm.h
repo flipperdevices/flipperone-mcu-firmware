@@ -1,3 +1,7 @@
+/**
+ * @file furi_hal_nvm.h
+ * NVM HAL API: settings in a key-value store on the flash Data partition
+ */
 #pragma once
 
 #include <furi.h>

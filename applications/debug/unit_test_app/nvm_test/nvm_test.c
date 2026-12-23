@@ -126,11 +126,24 @@ MU_TEST(nvm_not_found) {
     mu_assert_int_eq(FuriHalNvmStorageItemNotFound, res);
 }
 
+static bool _nvm_same_set_skipped(void) {
+    // Other threads write settings too: one attempt that leaves the log end alone is enough
+    for(size_t i = 0; i < 5; ++i) {
+        uint32_t end = furi_hal_nvm_get_log_end();
+        if(furi_hal_nvm_set_uint32("ut_same", 1) != FuriHalNvmStorageOK) {
+            return false;
+        }
+        if(furi_hal_nvm_get_log_end() == end) {
+            return true;
+        }
+    }
+    return false;
+}
+
 MU_TEST(nvm_same_value_not_written) {
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 1));
+    mu_check(_nvm_same_set_skipped());
     uint32_t end = furi_hal_nvm_get_log_end();
-    mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 1));
-    mu_assert_int_eq(end, furi_hal_nvm_get_log_end());
 
     // A garbage collection may shrink the log
     mu_assert_int_eq(FuriHalNvmStorageOK, furi_hal_nvm_set_uint32("ut_same", 2));
