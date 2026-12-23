@@ -23,6 +23,7 @@ extern int32_t cli_uart_srv(void* p);
 extern int32_t cli_vcp_srv(void* p);
 extern int32_t updater_srv(void* p);
 extern int32_t host_srv(void* p);
+extern int32_t cpu_log_srv(void* p);
 
 // applications
 extern int32_t keypad_test_app(void* p);
@@ -48,6 +49,7 @@ extern void saradc_command_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void desktop_command_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void load_image_test_command_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void hmi_test_command_cli(PipeSide* pipe, FuriString* args, void* context);
+extern void cpu_log_cli(PipeSide* pipe, FuriString* args, void* context);
 
 const FlipperInternalApplication FLIPPER_SERVICES[] = {
     {
@@ -174,6 +176,13 @@ const FlipperInternalApplication FLIPPER_SERVICES[] = {
         .name = "HostSrv",
         .appid = "host_srv",
         .stack_size = 1024 * 2,
+        .flags = FlipperInternalApplicationFlagDefault,
+    },
+    {
+        .app = cpu_log_srv,
+        .name = "CpuLogSrv",
+        .appid = "cpu_log_srv",
+        .stack_size = 1024 * 4,
         .flags = FlipperInternalApplicationFlagDefault,
     },
 };
@@ -339,6 +348,12 @@ const FlipperInternalCommandApplication FLIPPER_CLI_COMMANDS[] = {
         .callback = hmi_test_command_cli,
         .name = "hmi_test",
         .stack_size = 1024 * 2,
+        .flags = CliCommandFlagParallelSafe,
+    },
+    {
+        .callback = cpu_log_cli,
+        .name = "cpu_log",
+        .stack_size = 1024,
         .flags = CliCommandFlagParallelSafe,
     },
 };
