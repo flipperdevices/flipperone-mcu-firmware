@@ -18040,9 +18040,11 @@ static bool test_pwr_no_supply_onto_what_came_up_under_the_discharge_off(void) {
 static unsigned g_mock_prepare_calls;
 static bool g_mock_prepare_ok;
 static bool g_mock_prepare_vbus_up;
+static uint32_t g_mock_prepare_ms;
 static bool mock_vbus_source_prepare(void* ctx) {
     (void)ctx;
     g_mock_prepare_calls++;
+    g_mock_time_ms += g_mock_prepare_ms;
     if(g_mock_prepare_vbus_up) {
         g_mock_vbus_leak_mv = 0u;
         g_mock_vbus_mv = 5000u;
@@ -18535,6 +18537,76 @@ static bool test_pe_last_collision_with_a_message_is_no_give_up(void) {
     TEST_ASSERT(seen.answers == 1u && seen.ours == 1u);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
     ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The product's preparation and a late worker eat into the time PE allows a
+// PR_Swap's switch-on: the supply goes on by 225 ms from the PS_RDY, or not at
+// all and the port recovers. The clock wraps on the way.
+static bool test_pe_pr_swap_supply_prepared_too_long_gets_none(void) {
+    unsigned on = 0u, none = 0u;
+    for(uint32_t late_ms = 0u; late_ms <= 16u; late_ms += 4u) {
+        for(uint32_t prepare_ms = 0u; prepare_ms <= 19u; prepare_ms++) {
+            UcsiPpm* ppm = mock_snk_ready();
+            ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+            ppm->config.vbus_source_prepare = mock_vbus_source_prepare;
+            g_mock_prepare_ok = true;
+            g_mock_prepare_vbus_up = false;
+            g_mock_prepare_ms = prepare_ms;
+            g_mock_time_ms = 0u - 212u;
+            TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+            simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+            mock_adc_lag(ppm, 50u, 2000u);
+            g_mock_vbus_mv = 2000u;
+            g_mock_regs[Fusb302RegStatus0] = 0x03u;
+            g_mock_vbus_source_ons = 0u;
+            const uint32_t start = g_mock_time_ms;
+            mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+            for(unsigned i = 1u; i < 400u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+                if(i == 145u) g_mock_vbus_mv = 600u;
+                if(i == 198u) g_mock_time_ms += late_ms;
+                mock_txns_reset();
+                mock_step(ppm, 1u);
+            }
+            if(g_mock_vbus_source_ons != 0u) {
+                on++;
+                TEST_ASSERT(g_mock_vbus_source_at_ms - start < 225u);
+            } else {
+                none++;
+                TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+            }
+            g_mock_prepare_ms = 0u;
+            ucsi_ppm_free(ppm);
+        }
+    }
+    TEST_ASSERT(on != 0u && none != 0u);
+    return true;
+}
+
+// The same at the end of tSrcRecover's maximum.
+static bool test_pe_src_recover_supply_prepared_too_long_gets_none(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        const uint32_t prepare_ms = k == 0u ? 2u : 15u;
+        UcsiPpm* ppm = mock_src_recover_checking(false);
+        ppm->config.vbus_source_prepare = mock_vbus_source_prepare;
+        g_mock_prepare_ok = true;
+        g_mock_prepare_vbus_up = false;
+        g_mock_prepare_ms = prepare_ms;
+        const uint32_t drained_at = ppm->pe_timer_start_ms;
+        g_mock_regs[Fusb302RegStatus0] = 0x43u;
+        while((uint32_t)(g_mock_time_ms - drained_at) < 980u) {
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+        }
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        for(unsigned i = 0u; i < 60u && g_mock_vbus_source_ons == 0u && ppm->pe_state == (int)UcsiPpmPeSrcRecover; i++) {
+            mock_step(ppm, 1u);
+        }
+        g_mock_prepare_ms = 0u;
+        TEST_ASSERT(g_mock_vbus_source_ons == (k == 0u ? 1u : 0u));
+        TEST_ASSERT(k == 0u || ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+        ucsi_ppm_free(ppm);
+    }
     return true;
 }
 
@@ -19453,6 +19525,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_request_taken_back_is_asked_again_after_a_later_one),
     TEST_ENTRY(test_pe_source_caps_taken_back_are_not_the_partners),
     TEST_ENTRY(test_pe_last_collision_with_a_message_is_no_give_up),
+    TEST_ENTRY(test_pe_pr_swap_supply_prepared_too_long_gets_none),
+    TEST_ENTRY(test_pe_src_recover_supply_prepared_too_long_gets_none),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
