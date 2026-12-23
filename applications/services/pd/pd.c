@@ -76,7 +76,7 @@ struct Pd {
     // section. One apply message is queued at a time, so a value that
     // changes twice before it runs is applied once, at its latest.
     uint16_t input_limit_ma;
-    bool input_limit_probe_allowed;
+    uint16_t input_limit_ico_ma; // what ICO may look up to, 0 with ICO off
     uint16_t input_voltage_limit_mv;
     UcsiPpmSinkLimitSource input_limits_source;
     uint32_t input_limits_seq; // the stack's set they come from
@@ -271,8 +271,9 @@ static void pd_queue_apply_input_limits(Pd* instance) {
 // source sags: a partner that is still negotiating sees corrupted BMC on CC
 // and Hard Resets. So ICO only for a Type-C-only partner.
 // Such a partner at USB default Rp may be a charger good for amperes, and
-// D+/D- are not wired to the BQ25798 to tell by: it gets the whole limit, and
-// ICO and VINDPM find what it can give.
+// D+/D- are not wired to the BQ25798 to tell by: ICO looks up to the whole
+// limit, and it and VINDPM find what the source can give. Without ICO nothing
+// says the source gives more than its Rp does (pd_apply_input_limits).
 // VINDPM follows the voltage the limit is for: left at vSafe5V's under a
 // higher contract the charger would not back off a collapsing source; left at
 // a high contract's after a drop to 5 V it would cut the input to nothing.
@@ -280,14 +281,14 @@ static void pd_queue_apply_input_limits(Pd* instance) {
 static void pd_sink_limits_set(void* context, const UcsiPpmSinkLimits* limits) {
     Pd* instance = context;
 
-    const bool probe_allowed = limits->source == UcsiPpmSinkLimitTypeCOnly;
-    uint16_t current_ma = limits->current_ma;
-    if(probe_allowed && current_ma == PD_SINK_USB_DEFAULT_MA) {
-        current_ma = FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT;
-    }
+    uint16_t current_ma = limits->current_ma > 0u ? limits->current_ma : PD_SINK_MIN_INPUT_MA;
     // The charger driver asserts on more than its register holds.
     if(current_ma > FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT) {
         current_ma = FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT;
+    }
+    uint16_t ico_ma = 0u;
+    if(limits->source == UcsiPpmSinkLimitTypeCOnly) {
+        ico_ma = current_ma == PD_SINK_USB_DEFAULT_MA ? FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT : current_ma;
     }
     uint32_t vindpm_mv = ((uint32_t)limits->voltage_mv * PD_SINK_VINDPM_PERCENT) / 100u;
     if(vindpm_mv < PD_SINK_VINDPM_MIN_MV) {
@@ -299,17 +300,17 @@ static void pd_sink_limits_set(void* context, const UcsiPpmSinkLimits* limits) {
         instance->usb_pd,
         FuriLogLevelInfo,
         TAG,
-        "input limit: %u mA, vindpm %lu mV (%s, ico %s)",
+        "input limit: %u mA, vindpm %lu mV (%s, ico up to %u mA)",
         current_ma,
         (unsigned long)vindpm_mv,
         source_names[limits->source],
-        probe_allowed ? "on" : "off");
+        ico_ma);
 
     // The charger is set on the service thread: the power service call
     // blocks and uses the FUSB302's I2C bus while frames may need servicing.
     FURI_CRITICAL_ENTER();
-    instance->input_limit_ma = current_ma > 0u ? current_ma : PD_SINK_MIN_INPUT_MA;
-    instance->input_limit_probe_allowed = probe_allowed;
+    instance->input_limit_ma = current_ma;
+    instance->input_limit_ico_ma = ico_ma;
     // A VINDPM write only when it moves, as the bus is the FUSB302's too, or
     // when the limit changes its ground: the charger sets VINDPM itself at
     // every plug-in, an attach or the partner's VBUS in a PR_Swap.
@@ -401,8 +402,9 @@ static void pd_usb_pd_event(const void* message, void* context) {
 // a negotiation: charge as a board without PD would. Again after every
 // charger reset, which puts the boot-time limit back.
 static void pd_no_stack_input_limit(Pd* instance) {
-    if(!power_bq2579x_set_input_current_limit_ma(instance->power, FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT) ||
-       !power_bq2579x_ico_enable(instance->power, true)) {
+    // ICO first: the raised limit is only for it to look up to.
+    if(!power_bq2579x_ico_enable(instance->power, true) ||
+       !power_bq2579x_set_input_current_limit_ma(instance->power, FURI_POWER_CONFIG_BQ2579X_BAT_MAX_INPUT_CURRENT)) {
         FURI_LOG_W(TAG, "charger input limit fallback failed");
     }
 }
@@ -426,11 +428,14 @@ static bool pd_handle_reset_config(Pd* instance) {
     return true;
 }
 
+// The source's own limit first, and more than that only once ICO is on to look
+// for it, VINDPM set: refused either, the charger stays at the limit. The
+// raise starts ICO's search, as any change of the limit does.
 static void pd_apply_input_limits(Pd* instance) {
     FURI_CRITICAL_ENTER();
     const uint8_t dirty = instance->input_limits_dirty;
     const uint16_t limit_ma = instance->input_limit_ma;
-    const bool probe_allowed = instance->input_limit_probe_allowed;
+    const uint16_t ico_ma = instance->input_limit_ico_ma;
     const uint16_t vindpm_mv = instance->input_voltage_limit_mv;
     const uint32_t seq = instance->input_limits_seq;
     instance->input_limits_dirty = 0u;
@@ -441,16 +446,12 @@ static void pd_apply_input_limits(Pd* instance) {
     if(dirty & PD_INPUT_LIMIT_CURRENT) {
         // ICO off before the limit changes, so it cannot be mid-probe with
         // the new number.
-        if(!probe_allowed && !power_bq2579x_ico_enable(instance->power, false)) {
+        if(ico_ma == 0u && !power_bq2579x_ico_enable(instance->power, false)) {
             FURI_LOG_W(TAG, "ico disable failed");
             failed |= PD_INPUT_LIMIT_CURRENT;
         }
         if(!power_bq2579x_set_input_current_limit_ma(instance->power, limit_ma)) {
             FURI_LOG_W(TAG, "input limit %u mA failed", limit_ma);
-            failed |= PD_INPUT_LIMIT_CURRENT;
-        }
-        if(probe_allowed && !power_bq2579x_ico_enable(instance->power, true)) {
-            FURI_LOG_W(TAG, "ico enable failed");
             failed |= PD_INPUT_LIMIT_CURRENT;
         }
         // No read-back: two more transactions on the FUSB302's bus on every
@@ -461,6 +462,17 @@ static void pd_apply_input_limits(Pd* instance) {
         if(!power_bq2579x_set_input_voltage_limit_mv(instance->power, vindpm_mv)) {
             FURI_LOG_W(TAG, "vindpm %u mV failed", vindpm_mv);
             failed |= PD_INPUT_LIMIT_VOLTAGE;
+        }
+    }
+    if((dirty & PD_INPUT_LIMIT_CURRENT) && ico_ma != 0u) {
+        if(failed) {
+            failed |= PD_INPUT_LIMIT_CURRENT;
+        } else if(!power_bq2579x_ico_enable(instance->power, true)) {
+            FURI_LOG_W(TAG, "ico enable failed, input limit stays at %u mA", limit_ma);
+            failed |= PD_INPUT_LIMIT_CURRENT;
+        } else if(ico_ma != limit_ma && !power_bq2579x_set_input_current_limit_ma(instance->power, ico_ma)) {
+            FURI_LOG_W(TAG, "input limit %u mA for ico failed", ico_ma);
+            failed |= PD_INPUT_LIMIT_CURRENT;
         }
     }
 

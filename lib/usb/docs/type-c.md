@@ -54,7 +54,7 @@ VBUS going away under a contract or a Request with no Hard Reset of ours on the 
 
 "Given up on PD" is the policy engine's conclusion that the partner does not speak it: a sink that spent its Hard Reset budget waiting for Source_Capabilities, a source whose Source_Capabilities were never answered. It is withdrawn if the partner speaks PD after all.
 
-The tag matters to the product: the BQ2579x can raise its draw, up to the input limit, until the source sags, and a PD partner still negotiating sees that as a fault and Hard Resets. The product therefore allows the probe only with the TypeCOnly tag, and there it raises the limit of a USB default source to its own 3 A: such a source may be a charger good for amperes, and the device cannot ask it, as D+/D- do not reach the charger. USB default Rp is reported as 500 mA, the USB 2.0 figure, because the chip cannot tell a USB 3 port's 900 mA from it.
+The tag matters to the product: the BQ2579x can raise its draw, up to the input limit, until the source sags, and a PD partner still negotiating sees that as a fault and Hard Resets. The product therefore allows the probe only with the TypeCOnly tag, and there, once the probe is on, it raises the limit of a USB default source to its own 3 A: such a source may be a charger good for amperes, and the device cannot ask it, as D+/D- do not reach the charger. USB default Rp is reported as 500 mA, the USB 2.0 figure, because the chip cannot tell a USB 3 port's 900 mA from it.
 
 The Rp reading used here is the one Type-C trusts (§4). Until the first one the limit is 0: at attach, and after a PR_Swap to sink, the line may be carrying a frame.
 
