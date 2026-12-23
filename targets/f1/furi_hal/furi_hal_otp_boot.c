@@ -10,80 +10,40 @@
 
 #define TAG "FuriHalOtp"
 
-// clang-format off
-
-#define OTP_USB_VID          0x37C1
-#define OTP_USB_PID          0xF102
-#define OTP_USB_BCD          0x0100
-#define OTP_USB_LANG_ID      0x0409
-#define OTP_USB_MAX_POWER    0xFA
-#define OTP_USB_ATTRIBUTES   0x80
-#define OTP_USB_MANUFACTURER "Flipper FZCO"
-#define OTP_USB_PRODUCT      "Flipper One MCU Bootloader"
-#define OTP_USB_VOLUME_LABEL FURI_HAL_OTP_USB_VOLUME_LABEL
-#define OTP_SCSI_VENDOR      "Flipper"
-#define OTP_SCSI_PRODUCT     "One"
-#define OTP_SCSI_VERSION     "1.00"
-#define OTP_REDIRECT_URL     "https://r.flipper.net/flipper_one_mcu_update"
-#define OTP_REDIRECT_NAME    "How to Update Firmware"
-#define OTP_MODEL            "Flipper One"
-
-// The white label: a 16 row table, then its strings, 2 chars a row, one after another
-#define WL_BASE_ROW 0x0400
+// The white label: a table of 16 entries, then its strings, 2 chars a row, one after another
+#define WL_BASE_ROW   0x0400
 #define WL_TABLE_ROWS 16
+#define WL_ROWS       (2 * NUM_OTP_PAGE_ROWS) // Pages 16..17
 
-// "" makes sure the argument is a string literal
-#define STR_LEN(str)  (sizeof("" str) - 1)
-#define STR_ROWS(str) (sizeof("" str) / 2)
+// A table entry. Its index is also the bit of its valid flag in USB_BOOT_FLAGS.
+typedef struct {
+    uint8_t index;
+    uint16_t value; // A value entry
+    const char* string; // Or a string entry, stored after the table
+    uint8_t max_len; // The bootrom's limit for the string
+} FuriHalOtpWhiteLabelEntry;
 
-#define WL_OFF_MANUFACTURER  WL_TABLE_ROWS
-#define WL_OFF_PRODUCT       (WL_OFF_MANUFACTURER  + STR_ROWS(OTP_USB_MANUFACTURER))
-#define WL_OFF_VOLUME_LABEL  (WL_OFF_PRODUCT       + STR_ROWS(OTP_USB_PRODUCT))
-#define WL_OFF_SCSI_VENDOR   (WL_OFF_VOLUME_LABEL  + STR_ROWS(OTP_USB_VOLUME_LABEL))
-#define WL_OFF_SCSI_PRODUCT  (WL_OFF_SCSI_VENDOR   + STR_ROWS(OTP_SCSI_VENDOR))
-#define WL_OFF_SCSI_VERSION  (WL_OFF_SCSI_PRODUCT  + STR_ROWS(OTP_SCSI_PRODUCT))
-#define WL_OFF_REDIRECT_URL  (WL_OFF_SCSI_VERSION  + STR_ROWS(OTP_SCSI_VERSION))
-#define WL_OFF_REDIRECT_NAME (WL_OFF_REDIRECT_URL  + STR_ROWS(OTP_REDIRECT_URL))
-#define WL_OFF_MODEL         (WL_OFF_REDIRECT_NAME + STR_ROWS(OTP_REDIRECT_NAME))
-#define WL_OFF_BOARD_ID      (WL_OFF_MODEL         + STR_ROWS(OTP_MODEL))
-#define WL_ROWS              (WL_OFF_BOARD_ID      + FURI_HAL_OTP_BOARD_ID_SIZE / 2)
+#define WL_VALUE(flag, val)       {.index = OTP_DATA_USB_BOOT_FLAGS_WL_##flag##_VALID_LSB, .value = (val)}
+#define WL_STRING(flag, str, max) {.index = OTP_DATA_USB_BOOT_FLAGS_WL_##flag##_VALID_LSB, .string = (str), .max_len = (max)}
 
-// A string entry of the table: its row offset and char count
-#define WL_STRDEF(offset, len) (((offset) << 8) | (len))
-
-// The bootrom's limits
-static_assert(STR_LEN(OTP_USB_MANUFACTURER) <= 30,  "OTP_USB_MANUFACTURER too long");
-static_assert(STR_LEN(OTP_USB_PRODUCT)      <= 30,  "OTP_USB_PRODUCT too long");
-static_assert(STR_LEN(OTP_USB_VOLUME_LABEL) <= 11,  "OTP_USB_VOLUME_LABEL too long");
-static_assert(STR_LEN(OTP_SCSI_VENDOR)      <= 8,   "OTP_SCSI_VENDOR too long");
-static_assert(STR_LEN(OTP_SCSI_PRODUCT)     <= 16,  "OTP_SCSI_PRODUCT too long");
-static_assert(STR_LEN(OTP_SCSI_VERSION)     <= 4,   "OTP_SCSI_VERSION too long");
-static_assert(STR_LEN(OTP_REDIRECT_URL)     <= 127, "OTP_REDIRECT_URL too long");
-static_assert(STR_LEN(OTP_REDIRECT_NAME)    <= 127, "OTP_REDIRECT_NAME too long");
-static_assert(STR_LEN(OTP_MODEL)            <= 127, "OTP_MODEL too long");
-static_assert(WL_BASE_ROW % NUM_OTP_PAGE_ROWS + WL_ROWS <= 2 * NUM_OTP_PAGE_ROWS, "USB white label outgrows pages 16..17");
-
-// Every entry written is valid. Entry 6, the serial number string, is not written:
-// the bootrom then takes the chip id.
-#define WL_USB_BOOT_FLAGS ( \
-    OTP_DATA_USB_BOOT_FLAGS_WHITE_LABEL_ADDR_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_DEVICE_VID_VALUE_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_DEVICE_PID_VALUE_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_DEVICE_SERIAL_NUMBER_VALUE_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_DEVICE_LANG_ID_VALUE_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_DEVICE_MANUFACTURER_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_DEVICE_PRODUCT_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_USB_CONFIG_ATTRIBUTES_MAX_POWER_VALUES_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_VOLUME_LABEL_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_SCSI_INQUIRY_VENDOR_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_SCSI_INQUIRY_PRODUCT_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_SCSI_INQUIRY_VERSION_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_INDEX_HTM_REDIRECT_URL_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_INDEX_HTM_REDIRECT_NAME_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_INFO_UF2_TXT_MODEL_STRDEF_VALID_BITS | \
-    OTP_DATA_USB_BOOT_FLAGS_WL_INFO_UF2_TXT_BOARD_ID_STRDEF_VALID_BITS)
-
-// clang-format on
+// The board id string goes last: it comes from block 1. The serial number string is
+// left out, so the bootrom keeps its own.
+static const FuriHalOtpWhiteLabelEntry furi_hal_otp_white_label_entries[] = {
+    WL_VALUE(USB_DEVICE_VID_VALUE, 0x37C1),
+    WL_VALUE(USB_DEVICE_PID_VALUE, 0xF102),
+    WL_VALUE(USB_DEVICE_SERIAL_NUMBER_VALUE, 0x0100), // bcdDevice, whatever the flag's name says
+    WL_VALUE(USB_DEVICE_LANG_ID_VALUE, 0x0409),
+    WL_STRING(USB_DEVICE_MANUFACTURER_STRDEF, "Flipper FZCO", 30),
+    WL_STRING(USB_DEVICE_PRODUCT_STRDEF, "Flipper One MCU Bootloader", 30),
+    WL_VALUE(USB_CONFIG_ATTRIBUTES_MAX_POWER_VALUES, 0xFA80), // 500 mA, bus powered
+    WL_STRING(VOLUME_LABEL_STRDEF, FURI_HAL_OTP_USB_VOLUME_LABEL, 11),
+    WL_STRING(SCSI_INQUIRY_VENDOR_STRDEF, "Flipper", 8),
+    WL_STRING(SCSI_INQUIRY_PRODUCT_STRDEF, "One", 16),
+    WL_STRING(SCSI_INQUIRY_VERSION_STRDEF, "1.00", 4),
+    WL_STRING(INDEX_HTM_REDIRECT_URL_STRDEF, "https://r.flipper.net/flipper_one_mcu_update", 127),
+    WL_STRING(INDEX_HTM_REDIRECT_NAME_STRDEF, "How to Update Firmware", 127),
+    WL_STRING(INFO_UF2_TXT_MODEL_STRDEF, "Flipper One", 127),
+};
 
 void furi_hal_otp_board_id(const FuriHalOtpBlock1Data* block1, char board_id[FURI_HAL_OTP_BOARD_ID_SIZE]) {
     snprintf(board_id, FURI_HAL_OTP_BOARD_ID_SIZE, "F%uB%uC%u", (unsigned)block1->target, (unsigned)block1->body, (unsigned)block1->connect);
@@ -98,42 +58,44 @@ typedef struct {
     FuriHalOtpRows address_row; // USB_WHITE_LABEL_ADDR
 } FuriHalOtpWhiteLabel;
 
-static uint16_t furi_hal_otp_white_label_string(uint16_t* values, uint16_t offset, const char* str) {
-    const size_t len = strlen(str);
-    memcpy(&values[offset], str, len);
-    return WL_STRDEF(offset, len);
+// USB_BOOT_FLAGS: the entries written and the table's address are valid
+static uint32_t furi_hal_otp_white_label_flags(void) {
+    uint32_t flags = OTP_DATA_USB_BOOT_FLAGS_WHITE_LABEL_ADDR_VALID_BITS | OTP_DATA_USB_BOOT_FLAGS_WL_INFO_UF2_TXT_BOARD_ID_STRDEF_VALID_BITS;
+    for(size_t i = 0; i < COUNT_OF(furi_hal_otp_white_label_entries); i++) {
+        flags |= 1u << furi_hal_otp_white_label_entries[i].index;
+    }
+    return flags;
+}
+
+// Stores the string after those already there; its entry holds the row offset and the length
+static void furi_hal_otp_white_label_add_string(FuriHalOtpWhiteLabel* wl, uint8_t index, const char* string, size_t max_len) {
+    const size_t len = strlen(string);
+    const uint16_t offset = wl->table.count;
+    furi_check(len <= max_len && offset + (len + 1) / 2 <= WL_ROWS);
+    memcpy(&wl->values[offset], string, len);
+    wl->values[index] = (offset << 8) | len;
+    wl->table.count += (len + 1) / 2;
 }
 
 static void furi_hal_otp_white_label_build(FuriHalOtpWhiteLabel* wl, const char* board_id) {
-    furi_check(strlen(board_id) < FURI_HAL_OTP_BOARD_ID_SIZE);
     memset(wl, 0, sizeof(*wl));
-    uint16_t* v = wl->values;
-    // clang-format off
-    v[0]  = OTP_USB_VID;
-    v[1]  = OTP_USB_PID;
-    v[2]  = OTP_USB_BCD;
-    v[3]  = OTP_USB_LANG_ID;
-    v[4]  = furi_hal_otp_white_label_string(v, WL_OFF_MANUFACTURER,  OTP_USB_MANUFACTURER);
-    v[5]  = furi_hal_otp_white_label_string(v, WL_OFF_PRODUCT,       OTP_USB_PRODUCT);
-    v[6]  = 0x0000; // Serial number string: not written
-    v[7]  = (OTP_USB_MAX_POWER << 8) | OTP_USB_ATTRIBUTES;
-    v[8]  = furi_hal_otp_white_label_string(v, WL_OFF_VOLUME_LABEL,  OTP_USB_VOLUME_LABEL);
-    v[9]  = furi_hal_otp_white_label_string(v, WL_OFF_SCSI_VENDOR,   OTP_SCSI_VENDOR);
-    v[10] = furi_hal_otp_white_label_string(v, WL_OFF_SCSI_PRODUCT,  OTP_SCSI_PRODUCT);
-    v[11] = furi_hal_otp_white_label_string(v, WL_OFF_SCSI_VERSION,  OTP_SCSI_VERSION);
-    v[12] = furi_hal_otp_white_label_string(v, WL_OFF_REDIRECT_URL,  OTP_REDIRECT_URL);
-    v[13] = furi_hal_otp_white_label_string(v, WL_OFF_REDIRECT_NAME, OTP_REDIRECT_NAME);
-    v[14] = furi_hal_otp_white_label_string(v, WL_OFF_MODEL,         OTP_MODEL);
-    v[15] = furi_hal_otp_white_label_string(v, WL_OFF_BOARD_ID,      board_id);
-    // clang-format on
-    wl->table = (FuriHalOtpRows){.row = WL_BASE_ROW, .count = WL_OFF_BOARD_ID + (strlen(board_id) + 1) / 2, .values = wl->values};
+    wl->table = (FuriHalOtpRows){.row = WL_BASE_ROW, .count = WL_TABLE_ROWS, .values = wl->values};
+    for(size_t i = 0; i < COUNT_OF(furi_hal_otp_white_label_entries); i++) {
+        const FuriHalOtpWhiteLabelEntry* entry = &furi_hal_otp_white_label_entries[i];
+        if(entry->string) {
+            furi_hal_otp_white_label_add_string(wl, entry->index, entry->string, entry->max_len);
+        } else {
+            wl->values[entry->index] = entry->value;
+        }
+    }
+    furi_hal_otp_white_label_add_string(wl, OTP_DATA_USB_BOOT_FLAGS_WL_INFO_UF2_TXT_BOARD_ID_STRDEF_VALID_LSB, board_id, FURI_HAL_OTP_BOARD_ID_SIZE - 1);
     wl->address = WL_BASE_ROW;
     wl->address_row = (FuriHalOtpRows){.row = OTP_DATA_USB_WHITE_LABEL_ADDR_ROW, .count = 1, .values = &wl->address};
 }
 
 bool furi_hal_otp_usb_white_label_enabled(void) {
     uint32_t flags = 0;
-    return furi_hal_otp_read_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, &flags) && (flags & WL_USB_BOOT_FLAGS) == WL_USB_BOOT_FLAGS;
+    return furi_hal_otp_read_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, &flags) && (flags & furi_hal_otp_white_label_flags()) == furi_hal_otp_white_label_flags();
 }
 
 bool furi_hal_otp_usb_white_label_locked(void) {
@@ -173,7 +135,7 @@ bool furi_hal_otp_white_label_write(const char* board_id) {
     FuriHalOtpWhiteLabel wl;
     furi_hal_otp_white_label_build(&wl, board_id);
     if(!furi_hal_otp_white_label_match(board_id) && !(furi_hal_otp_rows_write(wl.table) && furi_hal_otp_rows_write(wl.address_row) &&
-                                                      furi_hal_otp_write_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, WL_USB_BOOT_FLAGS))) {
+                                                      furi_hal_otp_write_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, furi_hal_otp_white_label_flags()))) {
         return false;
     }
     // Locked even with a row missing a bit: that bit will not program, and an open page is worse
