@@ -246,6 +246,7 @@ def test_hex_prints_only_the_block(args, capsys):
         ("--name", "x" * 32),
         ("--name", "Тест"),
         ("--cpu-id", "00" * 15),
+        ("--cpu-id", "zz" * 16),
         ("--color", "white"),
         ("--region", "EUR"),
     ],
@@ -287,8 +288,18 @@ def test_block_decoding_says_what_is_wrong(cls, data, error):
 
 def test_hex_text_forms():
     assert otp.parse_hex_text("0x01, 0x02:0A ff") == bytes([1, 2, 10, 255])
-    for bad in ("", "123", "0g"):
-        assert otp.parse_hex_text(bad) is None
+    for bad, error in (("", "not hex"), ("0g", "not hex"), ("10x5", "not hex"), ("123", "odd number")):
+        with pytest.raises(ValueError, match=error):
+            otp.parse_hex_text(bad)
+
+
+def test_odd_block_hex_says_so(capsys):
+    with pytest.raises(SystemExit, match="odd number of hex digits"):
+        otp.main(["load", make_otp1().to_bytes().hex()[:-1]])
+
+
+def test_public_key_is_for_otp3_only(tmp_path):
+    assert run("load", make_otp1().to_bytes().hex(), "--public-key", tmp_path / "missing.pub") == 1
 
 
 def test_public_key_files_that_are_not_keys(signed):

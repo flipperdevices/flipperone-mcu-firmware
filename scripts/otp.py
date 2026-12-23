@@ -36,7 +36,6 @@ DISPLAYS = {"default": 1}
 COLORS = {"black": 1}
 CODE_TABLES = {"display": DISPLAYS, "color": COLORS}
 KEYS_HEADER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "targets", "f1", "furi_hal", "furi_hal_otp_keys.h")
-HEX_ARGUMENT = re.compile(r"[0-9a-fA-F\s]+")
 
 
 def crc16(data: bytes) -> int:
@@ -215,19 +214,25 @@ def read_block(argument: str, cls=Block) -> tuple:
     """(block, its bytes) from the file of that name, or else from hex text as
     `otp dump` prints it. The bytes are what is signed: the fields do not keep
     every one (those after a string's NUL), so the block rebuilt may differ."""
-    if not os.path.isfile(argument) and HEX_ARGUMENT.fullmatch(argument):
-        data = bytes.fromhex("".join(argument.split()))
-    else:
+    if os.path.isfile(argument):
         with open(argument, "rb") as f:
             data = f.read()
+    else:
+        try:
+            data = parse_hex_text(argument)
+        except ValueError as error:
+            shown = argument if len(argument) <= 32 else argument[:29] + "..."
+            raise ValueError(f"{shown}: not a file, and {error}")
     return cls.from_bytes(data), data
 
 
-def parse_hex_text(text: str):
-    """Bytes of hex text, any case, with whitespace, 0x, commas or colons between; None if not hex"""
-    digits = re.sub(r"0[xX]|[\s,:]", "", text)
-    if not digits or len(digits) % 2 or not re.fullmatch(r"[0-9a-fA-F]+", digits):
-        return None
+def parse_hex_text(text: str) -> bytes:
+    """Bytes of hex text in any case, with whitespace, 0x prefixes, commas or colons between them"""
+    digits = re.sub(r"(?<![0-9a-fA-F])0[xX]|[\s,:]", "", text)
+    if not re.fullmatch(r"[0-9a-fA-F]+", digits):
+        raise ValueError("not hex")
+    if len(digits) % 2:
+        raise ValueError("an odd number of hex digits")
     return bytes.fromhex(digits)
 
 
@@ -286,7 +291,7 @@ def load_public_keys(path: str) -> list:
         return [(None, data)]
     try:
         key = parse_hex_text(data.decode("ascii"))
-    except UnicodeDecodeError:
+    except ValueError:  # UnicodeDecodeError too
         key = None
     if key is None or len(key) != KEY_SIZE:
         raise ValueError(f"{path}: not a public key: PEM, {KEY_SIZE} raw bytes, hex of them, or furi_hal_otp_keys.h")
@@ -400,8 +405,10 @@ def cmd_verify(args):
 
 def cmd_load(args):
     block, data = read_block(args.block)
+    if args.public_key and not isinstance(block, Otp3):
+        raise ValueError(f"--public-key names the key of an OTP3; this is OTP{block.INDEX}")
     show(block, hex_only=args.hex, data=data)
-    if args.public_key and isinstance(block, Otp3) and not args.hex:
+    if args.public_key and not args.hex:
         keys, source = expected_keys(args)
         found, name = key_found(keys, block.public_key)
         print(f"  key            {(name or 'the key') if found else 'unknown'} ({source})")
@@ -456,7 +463,10 @@ def parse_uint(bits: int):
 
 def parse_hex(size: int):
     def parse(text: str) -> bytes:
-        raw = bytes.fromhex(text)
+        try:
+            raw = parse_hex_text(text)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error))
         if len(raw) != size:
             raise argparse.ArgumentTypeError(f"{size} bytes of hex expected")
         return raw

@@ -25,7 +25,6 @@ static_assert(FURI_HAL_OTP_BLOCK2_ROW + sizeof(FuriHalOtpBlock2Data) / 2 <= 6 * 
 static_assert(FURI_HAL_OTP_BLOCK3_ROW + sizeof(FuriHalOtpBlock3Data) / 2 <= 8 * NUM_OTP_PAGE_ROWS, "OTP block 3 outgrows pages 6..7");
 static_assert(sizeof(FuriHalOtpBlock1Data) <= FURI_HAL_OTP_BLOCK_MAX_SIZE && sizeof(FuriHalOtpBlock2Data) <= FURI_HAL_OTP_BLOCK_MAX_SIZE, "OTP block max size");
 static_assert(PICO_UNIQUE_BOARD_ID_SIZE_BYTES == FURI_HAL_OTP_CHIP_ID_SIZE, "chip id size");
-static_assert(FURI_HAL_OTP_KEY_SIZE == FURI_HAL_OTP_PUBLIC_SIZE, "public key size");
 
 typedef struct {
     uint16_t row;
@@ -63,7 +62,7 @@ static const FuriHalOtpBlockLayout* furi_hal_otp_block_layout(FuriHalOtpBlock bl
 }
 
 size_t furi_hal_otp_block_size(FuriHalOtpBlock block) {
-    return block >= FuriHalOtpBlock1 && block <= FuriHalOtpBlockLast ? furi_hal_otp_blocks[block].size : 0;
+    return furi_hal_otp_block_layout(block)->size;
 }
 
 // CRC-16/CCITT-FALSE of all but the magic and the CRC itself.
@@ -147,7 +146,7 @@ bool furi_hal_otp_usb_white_label_matches(void) {
     }
     char board_id[FURI_HAL_OTP_BOARD_ID_SIZE];
     furi_hal_otp_board_id(block1, board_id);
-    return furi_hal_otp_white_label_match(board_id);
+    return furi_hal_otp_white_label_written(board_id);
 }
 
 // Signatures
@@ -180,7 +179,7 @@ static bool furi_hal_otp_signature_verify(
     return uECC_verify(key, hash.bytes, sizeof(hash.bytes), signature, uECC_secp256r1());
 }
 
-// With the key block 3 carries; whose key it is, is furi_hal_otp_key_name()'s question
+// Checks the signatures with the key block 3 carries; furi_hal_otp_key_name() says whose key it is
 static bool furi_hal_otp_signatures_verify(const FuriHalOtpBlock1Data* block1, const FuriHalOtpBlock2Data* block2, const FuriHalOtpBlock3Data* block3) {
     // The chip id in the signed data ties the signatures to this chip: another device's OTP copied here does not verify
     uint8_t chip_id[FURI_HAL_OTP_CHIP_ID_SIZE];
@@ -257,9 +256,16 @@ static FuriHalOtpError furi_hal_otp_block_write(FuriHalOtpRows rows) {
         }
         furi_hal_otp_rows_finish(body);
         // The bootrom does not check what it wrote: a block that reads back wrong gets no magic, so it can be written again
-        if(!furi_hal_otp_rows_match(body) || !furi_hal_otp_rows_write(furi_hal_otp_rows_slice(rows, 1, 1)) ||
-           !furi_hal_otp_rows_write(furi_hal_otp_rows_slice(rows, 0, 1)) || !furi_hal_otp_rows_match(furi_hal_otp_rows_slice(rows, 0, 2))) {
+        if(!furi_hal_otp_rows_match(body)) {
             FURI_LOG_E(TAG, "Block at row 0x%04x reads back wrong", rows.row);
+            return FuriHalOtpErrorWriteFailed;
+        }
+        const FuriHalOtpRows magic = furi_hal_otp_rows_slice(rows, 0, 2);
+        if(!furi_hal_otp_rows_write(furi_hal_otp_rows_slice(magic, 1, 1)) || !furi_hal_otp_rows_write(furi_hal_otp_rows_slice(magic, 0, 1))) {
+            return FuriHalOtpErrorWriteFailed;
+        }
+        if(!furi_hal_otp_rows_match(magic)) {
+            FURI_LOG_E(TAG, "Block at row 0x%04x: magic reads back wrong", rows.row);
             return FuriHalOtpErrorWriteFailed;
         }
     }
@@ -327,9 +333,7 @@ static FuriHalOtpError furi_hal_otp_block_check_and_write(FuriHalOtpBlock block,
 }
 
 FuriHalOtpError furi_hal_otp_block_program(FuriHalOtpBlock block, const void* data, size_t size) {
-    if(block < FuriHalOtpBlock1 || block > FuriHalOtpBlockLast) {
-        return FuriHalOtpErrorInvalidBlock;
-    }
+    furi_check(block >= FuriHalOtpBlock1 && block <= FuriHalOtpBlockLast);
     // Held across the checks and the writes: two writers cannot both find the rows blank
     furi_hal_otp_acquire();
     const FuriHalOtpError error = furi_hal_otp_block_check_and_write(block, data, size);

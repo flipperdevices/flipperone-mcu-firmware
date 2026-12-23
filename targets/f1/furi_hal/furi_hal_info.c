@@ -37,10 +37,15 @@ static void property_out_long(PropertyValueContext* ctx, const char* k1, const c
     property_value_out(ctx, "%llu", 3, FURI_HAL_MCU_INFO_NAME, k1, k2, (unsigned long long)val);
 }
 
+static const char* const furi_hal_info_otp_names[FuriHalOtpBlockLast + 1] = {
+    [FuriHalOtpBlock1] = "otp1",
+    [FuriHalOtpBlock2] = "otp2",
+    [FuriHalOtpBlock3] = "otp3",
+};
+
 // A value of an OTP block: unknown while the block is not written
 static void property_out_otp_uint(PropertyValueContext* ctx, FuriHalOtpBlock block, const char* k2, uint32_t val) {
-    char k1[] = "otpN";
-    k1[3] = '0' + block;
+    const char* k1 = furi_hal_info_otp_names[block];
     if(furi_hal_version_is_otp_valid(block)) {
         property_out_uint(ctx, k1, k2, val);
     } else {
@@ -49,8 +54,7 @@ static void property_out_otp_uint(PropertyValueContext* ctx, FuriHalOtpBlock blo
 }
 
 static void property_out_otp_timestamp(PropertyValueContext* ctx, FuriHalOtpBlock block) {
-    char k1[] = "otpN";
-    k1[3] = '0' + block;
+    const char* k1 = furi_hal_info_otp_names[block];
     if(furi_hal_version_is_otp_valid(block)) {
         property_out_long(ctx, k1, "timestamp", furi_hal_version_get_otp_timestamp(block));
     } else {
@@ -61,8 +65,7 @@ static void property_out_otp_timestamp(PropertyValueContext* ctx, FuriHalOtpBloc
 // A code of docs/OTP.md's tables: its name, unknown when not written or 0, and
 // the number of a code this firmware does not know
 static void property_out_otp_code(PropertyValueContext* ctx, FuriString* temp, FuriHalOtpBlock block, const char* k2, uint32_t code, const char* name) {
-    char k1[] = "otpN";
-    k1[3] = '0' + block;
+    const char* k1 = furi_hal_info_otp_names[block];
     if(!furi_hal_version_is_otp_valid(block) || !code) {
         property_out_str(ctx, k1, k2, NULL);
     } else if(name) {
@@ -136,27 +139,9 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     // Signatures that verify with the key block 3 carries; a trusted device has
     // that key's name too
     property_out_bool(ctx, "otp", "sign_valid", furi_hal_otp_sign_valid());
+    // The last property of device_info
+    ctx->last = true;
     property_out_str(ctx, "otp", "key", furi_hal_otp_key_name());
-}
-
-// Holds each property back until the next one comes: only the end tells which is last
-typedef struct {
-    PropertyValueCallback out;
-    void* context;
-    FuriString* key;
-    FuriString* value;
-    bool held;
-} FuriHalInfoHold;
-
-static void furi_hal_info_hold(const char* key, const char* value, bool last, void* context) {
-    UNUSED(last);
-    FuriHalInfoHold* hold = context;
-    if(hold->held) {
-        hold->out(furi_string_get_cstr(hold->key), furi_string_get_cstr(hold->value), false, hold->context);
-    }
-    furi_string_set(hold->key, key);
-    furi_string_set(hold->value, value);
-    hold->held = true;
 }
 
 void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
@@ -164,8 +149,7 @@ void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
     FuriString* value = furi_string_alloc();
     FuriString* temp_str = furi_string_alloc();
 
-    FuriHalInfoHold hold = {.out = out, .context = context, .key = furi_string_alloc(), .value = furi_string_alloc()};
-    PropertyValueContext property_context = {.key = key, .value = value, .out = furi_hal_info_hold, .sep = sep, .last = false, .context = &hold};
+    PropertyValueContext property_context = {.key = key, .value = value, .out = out, .sep = sep, .last = false, .context = context};
 
     // Firmware version
     const Version* firmware_version = version_get();
@@ -199,12 +183,7 @@ void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
     }
 
     furi_hal_info_get_otp(&property_context, temp_str);
-    if(hold.held) {
-        out(furi_string_get_cstr(hold.key), furi_string_get_cstr(hold.value), true, context);
-    }
 
-    furi_string_free(hold.key);
-    furi_string_free(hold.value);
     furi_string_free(temp_str);
     furi_string_free(key);
     furi_string_free(value);

@@ -35,6 +35,9 @@ typedef enum {
     FURI_HAL_VERSION_COLORS(FURI_HAL_VERSION_COLOR_ENUM)
 } FuriHalVersionColor;
 
+#undef FURI_HAL_VERSION_DISPLAY_ENUM
+#undef FURI_HAL_VERSION_COLOR_ENUM
+
 /** Read the OTP blocks and log what they hold */
 void furi_hal_version_init(void);
 

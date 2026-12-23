@@ -5,14 +5,13 @@
  */
 #pragma once
 
+#include <furi_hal_otp.h>
 #include <stdint.h>
-
-#define FURI_HAL_OTP_KEY_SIZE 64 /**< X || Y */
 
 /** A trusted key. Block 3 is matched by the key itself, so the order of the table means nothing. */
 typedef struct {
     const char* name; /**< Shown by device_info: [a-z0-9-]+, never "unknown", never reused */
-    uint8_t key[FURI_HAL_OTP_KEY_SIZE];
+    uint8_t key[FURI_HAL_OTP_PUBLIC_SIZE]; /**< X || Y */
 } FuriHalOtpKey;
 
 static const FuriHalOtpKey furi_hal_otp_keys[] = {

@@ -108,12 +108,12 @@ typedef enum {
 
 const char* furi_hal_otp_error_to_string(FuriHalOtpError error);
 
-/** Size of a block in bytes, 0 for an unknown index */
+/** Size of a block in bytes. An index outside FuriHalOtpBlock is a crash, as in every function here. */
 size_t furi_hal_otp_block_size(FuriHalOtpBlock block);
 
 /** A block that is written and valid: magic, index, version and CRC
  *
- * @return     The block's data, kept for as long as the firmware runs; NULL if not valid
+ * @return     The block's FuriHalOtpBlock<n>Data, kept for as long as the firmware runs; NULL if not valid
  */
 const void* furi_hal_otp_block_get(FuriHalOtpBlock block);
 

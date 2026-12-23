@@ -54,7 +54,7 @@ void furi_hal_otp_board_id(const FuriHalOtpBlock1Data* block1, char board_id[FUR
 typedef struct {
     uint16_t values[WL_ROWS];
     uint16_t address;
-    FuriHalOtpRows table; // The table, its strings and the board id, from WL_BASE_ROW
+    FuriHalOtpRows rows; // The table, its strings and the board id, from WL_BASE_ROW
     FuriHalOtpRows address_row; // USB_WHITE_LABEL_ADDR
 } FuriHalOtpWhiteLabel;
 
@@ -70,16 +70,16 @@ static uint32_t furi_hal_otp_white_label_flags(void) {
 // Stores the string after those already there; its entry holds the row offset and the length
 static void furi_hal_otp_white_label_add_string(FuriHalOtpWhiteLabel* wl, uint8_t index, const char* string, size_t max_len) {
     const size_t len = strlen(string);
-    const uint16_t offset = wl->table.count;
+    const uint16_t offset = wl->rows.count;
     furi_check(len <= max_len && offset + (len + 1) / 2 <= WL_ROWS);
     memcpy(&wl->values[offset], string, len);
     wl->values[index] = (offset << 8) | len;
-    wl->table.count += (len + 1) / 2;
+    wl->rows.count += (len + 1) / 2;
 }
 
 static void furi_hal_otp_white_label_build(FuriHalOtpWhiteLabel* wl, const char* board_id) {
     memset(wl, 0, sizeof(*wl));
-    wl->table = (FuriHalOtpRows){.row = WL_BASE_ROW, .count = WL_TABLE_ROWS, .values = wl->values};
+    wl->rows = (FuriHalOtpRows){.row = WL_BASE_ROW, .count = WL_TABLE_ROWS, .values = wl->values};
     for(size_t i = 0; i < COUNT_OF(furi_hal_otp_white_label_entries); i++) {
         const FuriHalOtpWhiteLabelEntry* entry = &furi_hal_otp_white_label_entries[i];
         if(entry->string) {
@@ -102,21 +102,21 @@ bool furi_hal_otp_usb_white_label_locked(void) {
     return furi_hal_otp_pages_locked(WL_BASE_ROW, WL_ROWS);
 }
 
-static bool furi_hal_otp_white_label_rows_match(const FuriHalOtpWhiteLabel* wl) {
-    return furi_hal_otp_rows_match(wl->table) && furi_hal_otp_rows_match(wl->address_row);
+static bool furi_hal_otp_white_label_rows_hold(const FuriHalOtpWhiteLabel* wl) {
+    return furi_hal_otp_rows_match(wl->rows) && furi_hal_otp_rows_match(wl->address_row);
 }
 
-bool furi_hal_otp_white_label_match(const char* board_id) {
+bool furi_hal_otp_white_label_written(const char* board_id) {
     FuriHalOtpWhiteLabel wl;
     furi_hal_otp_white_label_build(&wl, board_id);
-    return furi_hal_otp_white_label_rows_match(&wl) && furi_hal_otp_usb_white_label_enabled();
+    return furi_hal_otp_white_label_rows_hold(&wl) && furi_hal_otp_usb_white_label_enabled();
 }
 
 // Other: rows of other data, or a white label in use that is not this board id's
 FuriHalOtpScan furi_hal_otp_white_label_scan(const char* board_id) {
     FuriHalOtpWhiteLabel wl;
     furi_hal_otp_white_label_build(&wl, board_id);
-    const FuriHalOtpScan table = furi_hal_otp_rows_scan(wl.table);
+    const FuriHalOtpScan table = furi_hal_otp_rows_scan(wl.rows);
     if(table == FuriHalOtpScanReadFailed) {
         return table;
     }
@@ -125,7 +125,7 @@ FuriHalOtpScan furi_hal_otp_white_label_scan(const char* board_id) {
         return address;
     }
     if(table == FuriHalOtpScanOther || address == FuriHalOtpScanOther ||
-       (furi_hal_otp_usb_white_label_enabled() && !furi_hal_otp_white_label_match(board_id))) {
+       (furi_hal_otp_usb_white_label_enabled() && !furi_hal_otp_white_label_written(board_id))) {
         return FuriHalOtpScanOther;
     }
     return FuriHalOtpScanFits;
@@ -134,18 +134,20 @@ FuriHalOtpScan furi_hal_otp_white_label_scan(const char* board_id) {
 bool furi_hal_otp_white_label_write(const char* board_id) {
     FuriHalOtpWhiteLabel wl;
     furi_hal_otp_white_label_build(&wl, board_id);
-    if(!furi_hal_otp_white_label_match(board_id) && !(furi_hal_otp_rows_write(wl.table) && furi_hal_otp_rows_write(wl.address_row) &&
-                                                      furi_hal_otp_write_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, furi_hal_otp_white_label_flags()))) {
-        return false;
+    if(!furi_hal_otp_white_label_written(board_id)) {
+        if(!furi_hal_otp_rows_write(wl.rows) || !furi_hal_otp_rows_write(wl.address_row) ||
+           !furi_hal_otp_write_copies(OTP_DATA_USB_BOOT_FLAGS_ROW, furi_hal_otp_white_label_flags())) {
+            return false;
+        }
     }
     // Locked even with a row missing a bit: that bit will not program, and an open page is worse
-    const bool table_finished = furi_hal_otp_rows_finish(wl.table);
+    const bool rows_finished = furi_hal_otp_rows_finish(wl.rows);
     const bool address_finished = furi_hal_otp_rows_finish(wl.address_row);
-    if(!table_finished || !address_finished) {
+    if(!rows_finished || !address_finished) {
         FURI_LOG_W(TAG, "USB white label: locked with a row missing a bit");
     }
     // The bootrom does not check what it wrote
-    if(!furi_hal_otp_white_label_match(board_id)) {
+    if(!furi_hal_otp_white_label_written(board_id)) {
         FURI_LOG_E(TAG, "USB white label reads back wrong");
         return false;
     }

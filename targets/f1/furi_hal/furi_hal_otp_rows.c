@@ -181,12 +181,18 @@ bool furi_hal_otp_rows_finish(FuriHalOtpRows rows) {
         FuriHalOtpRowState state;
         if(!furi_hal_otp_row_state(one.row, one.values[0], &state)) {
             finished = false;
-        } else if(state == FuriHalOtpRowToWrite) {
+            continue;
+        }
+        if(state == FuriHalOtpRowToWrite) {
             furi_hal_otp_rows_write(one);
-            if(!furi_hal_otp_row_state(one.row, one.values[0], &state) || state != FuriHalOtpRowDone) {
-                FURI_LOG_W(TAG, "Row 0x%04x still misses a bit", one.row);
+            if(!furi_hal_otp_row_state(one.row, one.values[0], &state)) {
                 finished = false;
+                continue;
             }
+        }
+        if(state != FuriHalOtpRowDone) {
+            FURI_LOG_W(TAG, "Row 0x%04x does not hold its value exactly", one.row);
+            finished = false;
         }
     }
     return finished;

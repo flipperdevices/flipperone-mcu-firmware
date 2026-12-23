@@ -37,7 +37,7 @@ bool furi_hal_otp_rows_match(FuriHalOtpRows rows);
 bool furi_hal_otp_rows_write(FuriHalOtpRows rows);
 
 // Writes again the rows that read right only through ECC correction.
-// False if a row is still not exact afterwards.
+// False unless every row holds its value exactly afterwards.
 bool furi_hal_otp_rows_finish(FuriHalOtpRows rows);
 
 bool furi_hal_otp_read_ecc(uint16_t row, void* data, size_t size);
@@ -59,8 +59,8 @@ void furi_hal_otp_board_id(const FuriHalOtpBlock1Data* block1, char board_id[FUR
 
 FuriHalOtpScan furi_hal_otp_white_label_scan(const char* board_id);
 
-// Whether the white label holds this board id's rows and the bootrom uses it
-bool furi_hal_otp_white_label_match(const char* board_id);
+// Whether the white label is written for this board id: its rows hold it and the bootrom uses it
+bool furi_hal_otp_white_label_written(const char* board_id);
 
 // Writes, finishes and locks the white label
 bool furi_hal_otp_white_label_write(const char* board_id);
