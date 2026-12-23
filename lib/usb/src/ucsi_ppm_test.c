@@ -17351,7 +17351,7 @@ static UcsiPpmStatus t64_write_by(void* ctx, uint8_t addr, const uint8_t* data, 
 //   it goes out.
 // - The Accept's GoodCRC served at 255 or 304 ms with a 50 ms settle to
 //   come: the supply is not told to move, and the Hard Reset is at once;
-//   served at 240 ms, the port asks to be woken at 255 ms, not after
+//   served at 240 ms, the port asks to be woken at 251 ms, not after
 //   tSrcTransition, and Hard Resets then.
 static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
     enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack240, Late250, Late251, Late254, Cases };
@@ -17376,7 +17376,7 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
         if(c == Ack240) {
             // Not tSrcTransition's 27 ms: the move would come too late.
             TEST_ASSERT(ppm->pe_hard_reset_counter == resets);
-            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 15u);
+            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 11u);
         }
         // The worker back this long after the Accept's write: the supply
         // settles for 50 ms and the window takes two thresholds' settles
