@@ -1,0 +1,4 @@
+# CMAKE_USER_MAKE_RULES_OVERRIDE: .o on every host, as object names reach the ELF
+set(CMAKE_C_OUTPUT_EXTENSION .o)
+set(CMAKE_CXX_OUTPUT_EXTENSION .o)
+set(CMAKE_ASM_OUTPUT_EXTENSION .o)

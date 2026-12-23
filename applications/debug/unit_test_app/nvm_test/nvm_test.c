@@ -3,7 +3,7 @@
  * @brief Tests for NVM (non-volatile memory) storage API.
  */
 
-#include "../unit_tests.h"
+#include <debug/unit_test_app/unit_tests.h>
 #include <furi_hal_nvm.h>
 #include <string.h>
 

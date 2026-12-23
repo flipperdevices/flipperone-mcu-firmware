@@ -3,7 +3,7 @@
  * @brief Tests the tests. These tests tests should pass the tests.
  */
 
-#include "../unit_tests.h"
+#include <debug/unit_test_app/unit_tests.h>
 
 MU_TEST(test_test_basic) {
     mu_assert_int_eq(1, 1);

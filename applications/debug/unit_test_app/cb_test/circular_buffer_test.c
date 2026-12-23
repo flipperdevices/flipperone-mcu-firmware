@@ -3,7 +3,7 @@
  * @brief Tests for CircularBuffer (toolbox/circular_buffer.h).
  */
 
-#include "../unit_tests.h"
+#include <debug/unit_test_app/unit_tests.h>
 #include <toolbox/circular_buffer.h>
 #include <string.h>
 

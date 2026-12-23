@@ -1,5 +1,5 @@
-#include "../desktop_i.h"
-#include "../scene.h"
+#include <desktop/desktop_i.h>
+#include <desktop/scene.h>
 #include <assets.h>
 #include <gui/clay_helper.h>
 #include <furi_hal_version.h>
