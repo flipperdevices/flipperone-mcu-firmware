@@ -23,6 +23,7 @@
 #define POWER_MAX_MESSAGES             (8)
 #define BQ2579X_OTG_WATCHDOG_TIME      Bq2579xWatchdogTime0_5s
 #define BQ2579X_OTG_WATCHDOG_PERIOD_MS 350 // pet watchdog faster than 500 ms timeout
+#define POWER_BATTERY_UPDATE_PERIOD_MS 1000
 
 typedef enum {
     PowerEventTypeIsr = (1 << 0),
@@ -49,8 +50,13 @@ struct Power {
     uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
     uint32_t auto_off_expiry; // The deadline without its mark, power thread only
 
+    // Written by the power thread, read from other threads
     bool battery_charge_known;
     uint8_t battery_charge;
+
+    bool charge_state_known;
+    PowerChargeState charge_state;
+    FuriEventLoopTimer* battery_update_timer;
 
     uint32_t outputs_enabled; // Bits of PowerOutput
     bool up_ports_power_held; // Power thread only
@@ -591,11 +597,14 @@ static void power_message_queue_callback(FuriEventLoopObject* object, void* cont
     }
 }
 
+static void power_state_update(Power* instance, bool read_gauge);
+
 static void power_custom_event_callback(uint32_t events, void* context) {
     furi_assert(context);
     Power* instance = (Power*)context;
 
     if(events & PowerEventTypeIsr) {
+        power_state_update(instance, false);
     }
     if(events & PowerEventTypeActivity) {
         power_auto_off_restart(instance);
@@ -650,6 +659,71 @@ static void power_send_message(Power* instance, const PowerMessage* message) {
     if(message->lock) {
         api_lock_wait_unlock_and_free(message->lock);
     }
+}
+
+static PowerChargeState power_charge_state_from_status(const Bq2579xChargerStatusReg* status) {
+    switch(status->stat1.chg_stat) {
+    case Bq2579xChargerStatus1ChargeNot:
+        return PowerChargeStateDischarging;
+    case Bq2579xChargerStatus1ChargeTermination:
+        return PowerChargeStateCharged;
+    default:
+        return PowerChargeStateCharging;
+    }
+}
+
+static bool power_charge_state_read(Power* instance, PowerChargeState* state) {
+    if(!instance->bq2579x_header) {
+        return false;
+    }
+    Bq2579xChargerStatusReg status = {0};
+    if(bq2579x_get_charger_status(instance->bq2579x_header, &status) != Bq2579xStatusOk) {
+        return false;
+    }
+    *state = power_charge_state_from_status(&status);
+    return true;
+}
+
+// Runs on the power thread, so the drivers are called directly
+static void power_state_update(Power* instance, bool read_gauge) {
+    bool changed = false;
+
+    // The gauge's transactions share the bus with the host
+    if(read_gauge && instance->bq28z620_header && furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainCpu) {
+        uint8_t charge = 0;
+        if(bq28z620_get_relative_state_of_charge(instance->bq28z620_header, &charge) == Bq28z620StatusOk) {
+            charge = MIN(charge, 100);
+            if(!__atomic_load_n(&instance->battery_charge_known, __ATOMIC_RELAXED) || __atomic_load_n(&instance->battery_charge, __ATOMIC_RELAXED) != charge) {
+                changed = true;
+            }
+            __atomic_store_n(&instance->battery_charge, charge, __ATOMIC_RELAXED);
+            __atomic_store_n(&instance->battery_charge_known, true, __ATOMIC_RELEASE);
+        }
+    }
+
+    PowerChargeState state = PowerChargeStateDischarging;
+    if(power_charge_state_read(instance, &state)) {
+        if(!instance->charge_state_known || instance->charge_state != state) {
+            changed = true;
+        }
+        instance->charge_state = state;
+        instance->charge_state_known = true;
+    }
+
+    if(changed) {
+        PowerEvent event = {
+            .battery_charge_known = __atomic_load_n(&instance->battery_charge_known, __ATOMIC_ACQUIRE),
+            .battery_charge = __atomic_load_n(&instance->battery_charge, __ATOMIC_RELAXED),
+            .charge_state_known = instance->charge_state_known,
+            .charge_state = instance->charge_state,
+        };
+        furi_pubsub_publish(instance->event_pubsub, &event);
+    }
+}
+
+static void power_battery_update_timer_callback(void* context) {
+    Power* instance = context;
+    power_state_update(instance, true);
 }
 
 // The gauge is read once, while the host is off: its own transactions share the bus
@@ -749,6 +823,9 @@ static Power* power_alloc(void) {
     power_auto_off_restart(instance);
 
     instance->event_pubsub = furi_pubsub_alloc();
+    instance->battery_update_timer =
+        furi_event_loop_timer_alloc(instance->event_loop, power_battery_update_timer_callback, FuriEventLoopTimerTypePeriodic, instance);
+    furi_event_loop_timer_start(instance->battery_update_timer, furi_ms_to_ticks(POWER_BATTERY_UPDATE_PERIOD_MS));
     furi_record_create(RECORD_POWER, instance);
 
     // After our record: the input services do not wait for it
@@ -1249,11 +1326,11 @@ bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s) {
 bool power_get_battery_charge(Power* instance, uint8_t* percent) {
     furi_check(instance);
     furi_check(percent);
-    // Both written before the record exists, never after
-    if(instance->battery_charge_known) {
-        *percent = instance->battery_charge;
+    const bool known = __atomic_load_n(&instance->battery_charge_known, __ATOMIC_ACQUIRE);
+    if(known) {
+        *percent = __atomic_load_n(&instance->battery_charge, __ATOMIC_RELAXED);
     }
-    return instance->battery_charge_known;
+    return known;
 }
 
 bool power_get_battery_info(Power* instance, PowerBatteryInfo* info) {
@@ -1314,16 +1391,6 @@ bool power_get_charge_state(Power* instance, PowerChargeState* state) {
     if(!power_bq2579x_get_charger_status(instance, &status)) {
         return false;
     }
-    switch(status.stat1.chg_stat) {
-    case Bq2579xChargerStatus1ChargeNot:
-        *state = PowerChargeStateDischarging;
-        break;
-    case Bq2579xChargerStatus1ChargeTermination:
-        *state = PowerChargeStateCharged;
-        break;
-    default:
-        *state = PowerChargeStateCharging;
-        break;
-    }
+    *state = power_charge_state_from_status(&status);
     return true;
 }
