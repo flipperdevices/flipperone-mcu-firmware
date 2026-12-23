@@ -241,14 +241,10 @@ UcsiPpmStatus ucsi_ppm_phy_arm_vbus_compare(UcsiPpm* ppm, uint16_t voltage_mv);
 // STATUS0.COMP: whether the input MEASURE selects is above its threshold.
 UcsiPpmStatus ucsi_ppm_phy_read_comp(UcsiPpm* ppm, bool* above);
 
-// STATUS0.BC_LVL of the CC pin MEAS_CC* selects. Datasheet: 00 below 200 mV,
-// 01 below 660 mV, 10 below 1.23 V, 11 above. Trust it only while the line
-// is idle (docs/type-c.md §2).
-UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl);
-
-// One STATUS0 read, as it bears on CC: BC_LVL as above, COMP (with MEASURE
-// on CC, whether the pin is above the MDAC threshold), VBUSOK, and ACTIVITY
-// (the line busy, BC_LVL meaningless).
+// One STATUS0 read, as it bears on CC. BC_LVL of the pin MEAS_CC* selects
+// (datasheet: 00 below 200 mV, 01 below 660 mV, 10 below 1.23 V, 11 above)
+// means nothing while `busy`, STATUS0.ACTIVITY (docs/type-c.md §2). COMP is,
+// with MEASURE on CC, whether the pin is above the MDAC threshold.
 typedef struct {
     uint8_t bc_lvl;
     bool comp_above;

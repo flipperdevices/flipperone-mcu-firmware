@@ -24,6 +24,10 @@
 // tPDDebounce (Type-C R2.5 Table 4-34, 10..20 ms).
 #define UCSI_PPM_TC_PD_DEBOUNCE_MS 15u
 
+// A CC level met under a frame is read again: the longest unchunked message
+// is about 1.5 ms on the wire. A read that failed waits as VBUS's do.
+#define UCSI_PPM_TC_CC_BUSY_REREAD_MS 2u
+
 // The longest a source may keep VBUS away in a Hard Reset (PD R3.2 §7.1.3):
 // the fall, tSafe0V, then tSrcRecover, then the rise, tSrcTurnOn, each at
 // its maximum (Tables 4.6, 4.8).
@@ -339,14 +343,8 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
             }
             ppm->tc_vbus_seen = true;
         }
-        // Seeds the Rp advertisement, raw: I_BC_LVL fires only on a change,
-        // and there is no earlier value to debounce against
-        // (docs/type-c.md §2).
-        uint8_t bc_lvl = 0u;
-        if(ucsi_ppm_phy_read_bc_lvl(ppm, &bc_lvl) == UcsiPpmStatusOk) {
-            ppm->tc_last_bc_lvl = bc_lvl;
-        }
-        ppm->tc_bc_lvl_pending_valid = false;
+        // I_BC_LVL fires only on a change (docs/type-c.md §2).
+        ucsi_ppm_tc_read_source_rp(ppm);
         ppm->tc_vbus_lost = false;
         ppm->tc_vbus_fall_unheeded = false;
     }
@@ -370,6 +368,13 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
     ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_CONNECT_CHANGE | UCSI_PPM_CSC_PARTNER_CHANGED | UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
 }
 
+static void tc_bc_lvl_forget(UcsiPpm* ppm) {
+    ppm->tc_last_bc_lvl = 0u;
+    ppm->tc_bc_lvl_known = false;
+    ppm->tc_bc_lvl_pending_valid = false;
+    ppm->tc_bc_lvl_reread = false;
+}
+
 // docs/type-c.md §4 Teardown. The caller starts detection.
 static void tc_teardown_session(UcsiPpm* ppm) {
     const bool was_attached = ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc || ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk;
@@ -385,8 +390,7 @@ static void tc_teardown_session(UcsiPpm* ppm) {
     ppm->tc_role_is_src = false;
     ppm->tc_header_roles_pending = false;
     ppm->tc_vbus_seen = false;
-    ppm->tc_last_bc_lvl = 0u;
-    ppm->tc_bc_lvl_pending_valid = false;
+    tc_bc_lvl_forget(ppm);
     ppm->tc_vbus_lost = false;
     ppm->tc_vbus_fall_unheeded = false;
 
@@ -500,10 +504,42 @@ static void handle_vbus_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
     }
 }
 
+// Outside a contract the trusted level is also the Power Operation Mode the
+// OPM sees (docs/ucsi-commands.md §7). An attach or a PR_Swap under way
+// announces its own.
+static void tc_bc_lvl_trust(UcsiPpm* ppm, uint8_t level) {
+    const UcsiPpmRpCurrent before = ucsi_ppm_tc_type_c_current(ppm);
+    ppm->tc_last_bc_lvl = level;
+    ppm->tc_bc_lvl_known = true;
+    ppm->tc_bc_lvl_pending_valid = false;
+    UCSI_LOG_D(ppm, "cc level settled at %u", (unsigned)level);
+    if(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk && !ppm->pe_contract.in_place && !ucsi_ppm_pe_pr_swap_in_progress(ppm) &&
+       ucsi_ppm_tc_type_c_current(ppm) != before) {
+        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+    }
+}
+
+static void tc_bc_lvl_reread_in(UcsiPpm* ppm, uint8_t in_ms) {
+    ppm->tc_bc_lvl_reread = true;
+    ppm->tc_bc_lvl_reread_in_ms = in_ms;
+    ppm->tc_bc_lvl_looked_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+}
+
 static void tc_bc_lvl_observe(UcsiPpm* ppm, UcsiPpmPhyBcLvl bc_lvl) {
+    // Asked for by ucsi_ppm_tc_read_source_rp once CC has settled, not by an
+    // edge before that.
+    if(!ppm->tc_bc_lvl_known && !ppm->tc_bc_lvl_reread) return;
     if(bc_lvl.cc_busy) {
-        // A mid-frame sample says nothing about the termination; a running
-        // candidate keeps its timestamp.
+        // A mid-frame sample says nothing about the termination, and the line
+        // going idle raises no edge. A running candidate keeps its timestamp
+        // but does not settle before the next look.
+        tc_bc_lvl_reread_in(ppm, UCSI_PPM_TC_CC_BUSY_REREAD_MS);
+        return;
+    }
+    ppm->tc_bc_lvl_reread = false;
+    if(!ppm->tc_bc_lvl_known) {
+        // Nothing earlier to debounce against.
+        tc_bc_lvl_trust(ppm, bc_lvl.level);
         return;
     }
     if(bc_lvl.level == ppm->tc_last_bc_lvl) {
@@ -516,6 +552,22 @@ static void tc_bc_lvl_observe(UcsiPpm* ppm, UcsiPpmPhyBcLvl bc_lvl) {
     ppm->tc_bc_lvl_pending = bc_lvl.level;
     ppm->tc_bc_lvl_pending_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     ppm->tc_bc_lvl_pending_valid = true;
+}
+
+static void tc_bc_lvl_look(UcsiPpm* ppm) {
+    UcsiPpmPhyCcSample cc;
+    if(ucsi_ppm_phy_read_cc_sample(ppm, &cc) != UcsiPpmStatusOk) {
+        tc_bc_lvl_reread_in(ppm, UCSI_PPM_TC_VBUS_POLL_MS);
+        return;
+    }
+    const UcsiPpmPhyBcLvl bc_lvl = {.level = cc.bc_lvl, .cc_busy = cc.busy};
+    tc_bc_lvl_observe(ppm, bc_lvl);
+}
+
+void ucsi_ppm_tc_read_source_rp(UcsiPpm* ppm) {
+    tc_bc_lvl_forget(ppm);
+    ppm->tc_bc_lvl_reread = true; // this look is asked for
+    tc_bc_lvl_look(ppm);
 }
 
 static void handle_bc_lvl_changed(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
@@ -738,16 +790,20 @@ static uint32_t tc_state_timeout_ms(const UcsiPpm* ppm) {
     }
 
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return UCSI_PPM_NO_TIMEOUT;
-    // ucsi_ppm_tc_tick serves neither deadline while a swap has VBUS off.
+    uint32_t next = UCSI_PPM_NO_TIMEOUT;
+    if(ppm->tc_bc_lvl_reread) {
+        next = tc_remaining_ms(ppm, ppm->tc_bc_lvl_looked_at_ms, ppm->tc_bc_lvl_reread_in_ms);
+    }
+    // ucsi_ppm_tc_tick serves nothing else while a swap has VBUS off.
     if(ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
-        return UCSI_PPM_NO_TIMEOUT;
+        return next;
     }
     if(ppm->tc_vbus_fall_unheeded) {
-        return ppm->tc_vbus_fall_read_failed ? tc_remaining_ms(ppm, ppm->tc_vbus_fall_read_at_ms, UCSI_PPM_TC_VBUS_POLL_MS) : 0u;
+        const uint32_t fall = ppm->tc_vbus_fall_read_failed ? tc_remaining_ms(ppm, ppm->tc_vbus_fall_read_at_ms, UCSI_PPM_TC_VBUS_POLL_MS) : 0u;
+        return fall < next ? fall : next;
     }
 
-    uint32_t next = UCSI_PPM_NO_TIMEOUT;
-    if(ppm->tc_bc_lvl_pending_valid) {
+    if(ppm->tc_bc_lvl_pending_valid && !ppm->tc_bc_lvl_reread) {
         next = tc_remaining_ms(ppm, ppm->tc_bc_lvl_pending_ms, UCSI_PPM_TC_PD_DEBOUNCE_MS);
     }
     if(ppm->tc_vbus_lost) {
@@ -757,17 +813,11 @@ static uint32_t tc_state_timeout_ms(const UcsiPpm* ppm) {
     return next;
 }
 
-// True when a reading held for tPDDebounce and replaced tc_last_bc_lvl.
-static bool tc_bc_lvl_settle(UcsiPpm* ppm) {
-    if(!ppm->tc_bc_lvl_pending_valid) return false;
-
-    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-    if((uint32_t)(now - ppm->tc_bc_lvl_pending_ms) < UCSI_PPM_TC_PD_DEBOUNCE_MS) return false;
-
-    ppm->tc_last_bc_lvl = ppm->tc_bc_lvl_pending;
-    ppm->tc_bc_lvl_pending_valid = false;
-    UCSI_LOG_D(ppm, "cc level settled at %u", (unsigned)ppm->tc_last_bc_lvl);
-    return true;
+// A reading that held for tPDDebounce replaces tc_last_bc_lvl.
+static void tc_bc_lvl_settle(UcsiPpm* ppm) {
+    if(!ppm->tc_bc_lvl_pending_valid || ppm->tc_bc_lvl_reread) return;
+    if(tc_remaining_ms(ppm, ppm->tc_bc_lvl_pending_ms, UCSI_PPM_TC_PD_DEBOUNCE_MS) != 0u) return;
+    tc_bc_lvl_trust(ppm, ppm->tc_bc_lvl_pending);
 }
 
 bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm) {
@@ -779,6 +829,12 @@ bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm) {
     // Collision Avoidance" (PD R3.2 §5.2.2 item 1).
     if(ppm->pe_contract.voltage_mv == 0u) {
         return true;
+    }
+
+    // Unknown, or an edge met under a frame: the next look, milliseconds
+    // away, decides.
+    if(!ppm->tc_bc_lvl_known || ppm->tc_bc_lvl_reread) {
+        return false;
     }
 
     // The undebounced reading: a Sink has tSinkDelay (5 ms) to fall silent
@@ -890,8 +946,7 @@ bool ucsi_ppm_tc_pr_swap_to_sink(UcsiPpm* ppm) {
     ucsi_ppm_cmp_unwatch_cc(ppm);
     // The source side's cached CC level means nothing to a sink; PE re-reads
     // it once the line has settled.
-    ppm->tc_last_bc_lvl = 0u;
-    ppm->tc_bc_lvl_pending_valid = false;
+    tc_bc_lvl_forget(ppm);
     // A sink without VBUS until the partner powers us: if its PS_RDY never
     // comes, tSrcRecover declares the detach; I_VBUSOK clears it as usual.
     ppm->tc_vbus_lost = true;
@@ -963,6 +1018,9 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
     }
 
     if(ppm->tc_state != (int)UcsiPpmTcStateAttachedSnk) return;
+    if(ppm->tc_bc_lvl_reread && tc_remaining_ms(ppm, ppm->tc_bc_lvl_looked_at_ms, ppm->tc_bc_lvl_reread_in_ms) == 0u) {
+        tc_bc_lvl_look(ppm);
+    }
     if(ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
         return;
     }
@@ -983,18 +1041,13 @@ void ucsi_ppm_tc_tick(UcsiPpm* ppm) {
         }
     }
 
-    // Outside a contract the debounced level is also the Power Operation Mode
-    // the OPM sees (docs/ucsi-commands.md §7).
-    const UcsiPpmRpCurrent before = ucsi_ppm_tc_type_c_current(ppm);
-    if(tc_bc_lvl_settle(ppm) && !ppm->pe_contract.in_place && ucsi_ppm_tc_type_c_current(ppm) != before) {
-        ucsi_ppm_notify_connector_change(ppm, UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
-    }
+    tc_bc_lvl_settle(ppm);
 
     // Sink detach (docs/type-c.md §4): VBUS lost and either the debounced Rp
     // gone too, or the wait for VBUS is over.
     if(!ppm->tc_vbus_lost) return;
 
-    if(ppm->tc_last_bc_lvl == UCSI_PPM_TC_BC_LVL_SNK_NO_RP) {
+    if(ppm->tc_bc_lvl_known && ppm->tc_last_bc_lvl == UCSI_PPM_TC_BC_LVL_SNK_NO_RP) {
         tc_enter_unattached(ppm, "snk detach: vbus and Rp both gone");
         return;
     }

@@ -3479,10 +3479,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     case(int)UcsiPpmPePrSwapSrcAssertRd: {
         if(!pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS)) break;
         // The partner's Rp sets our sink current until a contract exists.
-        uint8_t bc_lvl = 0u;
-        if(ucsi_ppm_phy_read_bc_lvl(ppm, &bc_lvl) == UcsiPpmStatusOk) {
-            ppm->tc_last_bc_lvl = bc_lvl;
-        }
+        ucsi_ppm_tc_read_source_rp(ppm);
         // PE_PRS_SRC_SNK_Wait_Source_on sends PS_RDY on entry.
         if(!pe_send_control(ppm, PD_MSG_TYPE_PS_RDY)) {
             pe_request_hard_reset(ppm);

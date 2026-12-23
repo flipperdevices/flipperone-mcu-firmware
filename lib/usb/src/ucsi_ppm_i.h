@@ -342,10 +342,17 @@ struct UcsiPpm {
     uint32_t tc_vbus_fall_read_at_ms;
     // Debounced STATUS0.BC_LVL of the active CC pin (docs/type-c.md §4).
     // `pending` is a candidate that has not yet held for tPDDebounce.
+    // Nobody outside ucsi_ppm_tc.c writes any of it.
     uint8_t tc_last_bc_lvl;
+    bool tc_bc_lvl_known; // an idle line has been read as a sink
     uint8_t tc_bc_lvl_pending;
     uint32_t tc_bc_lvl_pending_ms;
     bool tc_bc_lvl_pending_valid;
+    // The last look failed or met a frame: another is due
+    // tc_bc_lvl_reread_in_ms after tc_bc_lvl_looked_at_ms.
+    bool tc_bc_lvl_reread;
+    uint8_t tc_bc_lvl_reread_in_ms;
+    uint32_t tc_bc_lvl_looked_at_ms;
 
     // The comparator manager (ucsi_ppm_cmp.c). cmp_setting is what MEASURE
     // holds (UcsiPpmCmpSetting), moved at cmp_moved_at_ms.

@@ -2495,30 +2495,21 @@ static bool test_phy_arm_vbus_compare(void) {
     return true;
 }
 
-static bool test_phy_read_bc_lvl(void) {
+static bool test_phy_read_cc_sample(void) {
     UcsiPpm* ppm = mock_make_ppm();
     ucsi_ppm_phy_init(ppm);
     mock_i2c_reset();
 
-    // VBUSOK and COMP set too: only the BC_LVL bits may come back.
+    UcsiPpmPhyCcSample cc;
     const Fusb302Status0RegBits s0a = {.bc_lvl = 0b10, .comp = 1, .vbusok = 1};
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0a;
+    TEST_ASSERT(ucsi_ppm_phy_read_cc_sample(ppm, &cc) == UcsiPpmStatusOk);
+    TEST_ASSERT(cc.bc_lvl == 0b10u && cc.comp_above && cc.vbus_ok && !cc.busy);
 
-    uint8_t lvl = 0xFFu;
-    TEST_ASSERT(ucsi_ppm_phy_read_bc_lvl(ppm, &lvl) == UcsiPpmStatusOk);
-    TEST_ASSERT(lvl == 0b10u);
-
-    const Fusb302Status0RegBits s0b = {.bc_lvl = 0b11};
+    const Fusb302Status0RegBits s0b = {.bc_lvl = 0b11, .activity = 1};
     g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0b;
-    ucsi_ppm_phy_read_bc_lvl(ppm, &lvl);
-    TEST_ASSERT(lvl == 0b11u);
-
-    const Fusb302Status0RegBits s0c = {.bc_lvl = 0b00};
-    g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0c;
-    ucsi_ppm_phy_read_bc_lvl(ppm, &lvl);
-    TEST_ASSERT(lvl == 0b00u);
-
-    TEST_ASSERT(ucsi_ppm_phy_read_bc_lvl(ppm, NULL) == UcsiPpmStatusInvalidArg);
+    TEST_ASSERT(ucsi_ppm_phy_read_cc_sample(ppm, &cc) == UcsiPpmStatusOk);
+    TEST_ASSERT(cc.bc_lvl == 0b11u && cc.busy);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -17915,6 +17906,10 @@ static bool test_pe_pr_swap_to_sink_busy_cc_sets_no_limit(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd);
 
+    // An edge before CC has settled on our Rd is not the partner's Rp yet.
+    simulate_source_rp(ppm, 0b11u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 0u);
+
     set_cc_line(0b11u, true);
     g_mock_time_ms += 60u;
     ucsi_ppm_tick(ppm);
@@ -18630,7 +18625,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_phy_measure_vbus_threshold_mdac_calc),
     TEST_ENTRY(test_phy_read_comp_null_out),
     TEST_ENTRY(test_phy_arm_vbus_compare),
-    TEST_ENTRY(test_phy_read_bc_lvl),
+    TEST_ENTRY(test_phy_read_cc_sample),
 
     TEST_ENTRY(test_phy_send_message_control),
     TEST_ENTRY(test_phy_send_message_one_object),

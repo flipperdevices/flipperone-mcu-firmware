@@ -72,6 +72,12 @@ UcsiPpmRpCurrent ucsi_ppm_tc_type_c_current(const UcsiPpm* ppm);
 // are not gated.
 bool ucsi_ppm_tc_sink_tx_allowed(const UcsiPpm* ppm);
 
+// Takes the source's Rp anew, without a debounce: what was known belonged to
+// another termination or another partner. A read that fails or meets a frame
+// is repeated from the tick, and the level is unknown until one succeeds
+// (docs/type-c.md §4).
+void ucsi_ppm_tc_read_source_rp(UcsiPpm* ppm);
+
 // The Source's half of collision avoidance (PD R3.2 Figure 9.8,
 // docs/type-c.md §8): as Attached.SRC sets Rp to what the contract and our
 // pending AMS call for. Change-gated, so no I2C when nothing moved; safe to

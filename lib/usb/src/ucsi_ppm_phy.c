@@ -662,15 +662,6 @@ UcsiPpmStatus ucsi_ppm_phy_read_comp(UcsiPpm* ppm, bool* above) {
     return UcsiPpmStatusOk;
 }
 
-UcsiPpmStatus ucsi_ppm_phy_read_bc_lvl(UcsiPpm* ppm, uint8_t* out_bc_lvl) {
-    if(!out_bc_lvl) return UcsiPpmStatusInvalidArg;
-    uint8_t status0;
-    UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegStatus0, &status0);
-    if(s != UcsiPpmStatusOk) return s;
-    *out_bc_lvl = (uint8_t)(status0 & 0x03u);
-    return UcsiPpmStatusOk;
-}
-
 UcsiPpmStatus ucsi_ppm_phy_read_cc_sample(UcsiPpm* ppm, UcsiPpmPhyCcSample* out) {
     uint8_t status0;
     const UcsiPpmStatus s = phy_read_reg(ppm, Fusb302RegStatus0, &status0);
