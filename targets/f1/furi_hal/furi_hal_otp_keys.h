@@ -1,16 +1,17 @@
+/**
+ * @file furi_hal_otp_keys.h
+ * Public keys the firmware trusts for OTP block 3: see docs/OTP.md, "Keys".
+ * scripts/otp.py reads this table too: keep .name, then .key, in every entry.
+ */
 #pragma once
 
 #include <stdint.h>
 
-/* Public halves (X || Y) of the keys whose OTP block 3 the firmware trusts,
- * found by the key itself; the order means nothing. A name says which key
- * signed in device_info: [a-z0-9-]+, never "unknown", never reused.
- * scripts/otp.py reads this table too: keep .name then .key in each entry. */
+#define FURI_HAL_OTP_KEY_SIZE 64 /**< X || Y */
 
-#define FURI_HAL_OTP_KEY_SIZE 64
-
+/** A trusted key. Block 3 is matched by the key itself, so the order of the table means nothing. */
 typedef struct {
-    const char* name;
+    const char* name; /**< Shown by device_info: [a-z0-9-]+, never "unknown", never reused */
     uint8_t key[FURI_HAL_OTP_KEY_SIZE];
 } FuriHalOtpKey;
 

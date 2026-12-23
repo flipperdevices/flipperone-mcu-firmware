@@ -89,10 +89,11 @@ def test_display_and_color_by_name_or_number():
 
 
 def test_display_and_color_codes_match_the_firmware():
-    source = (ROOT / "targets/f1/furi_hal/furi_hal_version.h").read_text()
-    for prefix, table in (("FuriHalVersionDisplay", otp.DISPLAYS), ("FuriHalVersionColor", otp.COLORS)):
-        codes = {name.lower(): int(code, 16) for name, code in re.findall(prefix + r"(\w+) = (0x[0-9a-fA-F]+)", source)}
-        assert codes == {"unknown": 0, **table}, prefix
+    source = (ROOT / "targets/f1/furi_hal/furi_hal_version.h").read_text().replace("\\\n", " ")
+    for macro, table in (("FURI_HAL_VERSION_DISPLAYS", otp.DISPLAYS), ("FURI_HAL_VERSION_COLORS", otp.COLORS)):
+        line = re.search(r"#define " + macro + r"\(X\)(.*)", source).group(1)
+        codes = {name: int(code) for code, name in re.findall(r'X\(\w+, (\d+), "([^"]+)"\)', line)}
+        assert codes == table, macro
 
 
 def test_docs_list_every_programming_error():

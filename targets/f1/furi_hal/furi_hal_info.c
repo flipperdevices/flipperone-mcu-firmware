@@ -1,6 +1,7 @@
 #include <furi.h>
 
 #include <furi_hal_version.h>
+#include <furi_hal_otp.h>
 #include <furi_hal_info.h>
 
 #include <version/version.h>
@@ -86,7 +87,8 @@ static void property_out_mac(PropertyValueContext* ctx, FuriString* temp, const 
     property_value_out(ctx, NULL, 4, FURI_HAL_MCU_INFO_NAME, "otp2", "mac", name, mac ? furi_string_get_cstr(temp) : FURI_HAL_INFO_UNKNOWN);
 }
 
-// The OTP blocks, every key always: a value there is not prints as unknown.
+// Every OTP key, always: a value that is not there prints as unknown. Decoded block
+// fields come from furi_hal_version, the state of the OTP itself from furi_hal_otp.
 // mfg_ marks what the device was made with, which may no longer be so.
 static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     static const char* const mac_names[FuriHalOtpMacCount] = {"eth0", "eth1", "usb", "wifi_2g4_sta", "wifi_5g_sta", "wifi_2g4_ap", "wifi_5g_ap", "bt"};
@@ -124,31 +126,46 @@ static void furi_hal_info_get_otp(PropertyValueContext* ctx, FuriString* temp) {
     property_out_hex(ctx, temp, "otp3", "otp2_sig", furi_hal_version_get_otp_signature(FuriHalOtpBlock2), FURI_HAL_OTP_SIGN_SIZE);
     property_out_otp_timestamp(ctx, FuriHalOtpBlock3);
 
-    property_out_bool(ctx, "otp", "white_label", furi_hal_version_is_usb_white_label_valid());
-    property_out_bool(ctx, "otp", "white_label_content", furi_hal_otp_usb_white_label_content_valid());
+    property_out_bool(ctx, "otp", "white_label", furi_hal_otp_usb_white_label_enabled());
+    property_out_bool(ctx, "otp", "white_label_content", furi_hal_otp_usb_white_label_matches());
     property_out_bool(ctx, "otp", "white_label_locked", furi_hal_otp_usb_white_label_locked());
     property_out_bool(ctx, "otp", "bootsel_led_supported", furi_hal_otp_bootsel_led_supported());
     // False on a board without a BOOTSEL LED
-    property_out_bool(ctx, "otp", "bootsel_led", furi_hal_otp_bootsel_led_valid());
+    property_out_bool(ctx, "otp", "bootsel_led", furi_hal_otp_bootsel_led_enabled());
 
     // Signatures that verify with the key block 3 carries; a trusted device has
     // that key's name too
     property_out_bool(ctx, "otp", "sign_valid", furi_hal_otp_sign_valid());
-    // The last property
-    ctx->last = true;
     property_out_str(ctx, "otp", "key", furi_hal_otp_key_name());
 }
 
-void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
-    UNUSED(out);
-    UNUSED(sep);
-    UNUSED(context);
+// Holds each property back until the next one comes: only the end tells which is last
+typedef struct {
+    PropertyValueCallback out;
+    void* context;
+    FuriString* key;
+    FuriString* value;
+    bool held;
+} FuriHalInfoHold;
 
+static void furi_hal_info_hold(const char* key, const char* value, bool last, void* context) {
+    UNUSED(last);
+    FuriHalInfoHold* hold = context;
+    if(hold->held) {
+        hold->out(furi_string_get_cstr(hold->key), furi_string_get_cstr(hold->value), false, hold->context);
+    }
+    furi_string_set(hold->key, key);
+    furi_string_set(hold->value, value);
+    hold->held = true;
+}
+
+void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
     FuriString* key = furi_string_alloc();
     FuriString* value = furi_string_alloc();
     FuriString* temp_str = furi_string_alloc();
 
-    PropertyValueContext property_context = {.key = key, .value = value, .out = out, .sep = sep, .last = false, .context = context};
+    FuriHalInfoHold hold = {.out = out, .context = context, .key = furi_string_alloc(), .value = furi_string_alloc()};
+    PropertyValueContext property_context = {.key = key, .value = value, .out = furi_hal_info_hold, .sep = sep, .last = false, .context = &hold};
 
     // Firmware version
     const Version* firmware_version = version_get();
@@ -182,7 +199,12 @@ void furi_hal_info_get(PropertyValueCallback out, char sep, void* context) {
     }
 
     furi_hal_info_get_otp(&property_context, temp_str);
+    if(hold.held) {
+        out(furi_string_get_cstr(hold.key), furi_string_get_cstr(hold.value), true, context);
+    }
 
+    furi_string_free(hold.key);
+    furi_string_free(hold.value);
     furi_string_free(temp_str);
     furi_string_free(key);
     furi_string_free(value);
