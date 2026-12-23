@@ -365,7 +365,7 @@ static void cli_command_otp_help(void) {
 static bool cli_command_otp_read_block(FuriString* args, FuriString* word, FuriHalOtpBlock* block) {
     static const char* const names[] = {[FuriHalOtpBlock1] = "OTP1", [FuriHalOtpBlock2] = "OTP2", [FuriHalOtpBlock3] = "OTP3"};
     if(args_read_string_and_trim(args, word)) {
-        for(FuriHalOtpBlock b = FuriHalOtpBlock1; b <= FuriHalOtpBlockCount; b++) {
+        for(FuriHalOtpBlock b = FuriHalOtpBlock1; b <= FuriHalOtpBlockLast; b++) {
             if(furi_string_cmpi_str(word, names[b]) == 0) {
                 *block = b;
                 return true;
@@ -430,7 +430,13 @@ static void cli_command_otp_program(PipeSide* pipe, FuriString* args) {
                 printf("Programming OTP...\r\n");
                 FuriHalOtpError error = furi_hal_otp_block_program(block, data, size);
                 if(error == FuriHalOtpErrorNone) {
-                    printf("Done%s\r\n", block == FuriHalOtpBlock1 ? ", USB white label too" : "");
+                    if(block != FuriHalOtpBlock1) {
+                        printf("Done\r\n");
+                    } else if(furi_hal_otp_bootsel_led_supported()) {
+                        printf("Done: block 1, the USB white label and the BOOTSEL LED\r\n");
+                    } else {
+                        printf("Done: block 1 and the USB white label\r\n");
+                    }
                 } else {
                     printf("Programming error: %s\r\n", furi_hal_otp_error_to_string(error));
                 }
