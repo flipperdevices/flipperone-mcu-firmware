@@ -18610,6 +18610,45 @@ static bool test_pe_src_recover_supply_prepared_too_long_gets_none(void) {
     return true;
 }
 
+// The product refuses every off while a leak keeps the discharge wanted
+// between the switch-on's tries: the offs slow down to one a second all the
+// same, across the ons that take, and the supply is not prepared for a
+// switch-on that cannot be. The port torn down, an off is asked at once.
+static bool test_pwr_refused_offs_slow_down_between_the_ons(void) {
+    static const uint32_t ages[] = {0u, 50u};
+    for(unsigned k = 0u; k < COUNT_OF(ages); k++) {
+        UcsiPpm* ppm = mock_src_attach_leaking();
+        ppm->config.vbus_read_age_ms = ages[k];
+        ppm->config.vbus_source_prepare = mock_vbus_source_prepare;
+        g_mock_prepare_ok = true;
+        g_mock_prepare_vbus_up = false;
+        g_mock_prepare_calls = 0u;
+        // The attach gives up on its own long before; its clock is held.
+        g_mock_discharge_off_refusals = 100000u;
+        for(unsigned i = 0u; i < 5000u; i++) {
+            ppm->tc_attach_wait_start_ms = g_mock_time_ms - 200u;
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachWait);
+        const unsigned offs = 100000u - g_mock_discharge_off_refusals;
+        TEST_ASSERT(offs >= 11u && offs <= 17u);
+        TEST_ASSERT(g_mock_prepare_calls <= offs + 1u);
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        // Between the tries the bus is kept drained.
+        TEST_ASSERT(g_mock_vbus_discharge_last);
+
+        const unsigned before = g_mock_discharge_off_refusals;
+        ucsi_ppm_pwr_teardown(ppm);
+        TEST_ASSERT(g_mock_discharge_off_refusals == before - 1u);
+        g_mock_discharge_off_refusals = 0u;
+        mock_step(ppm, 10u);
+        TEST_ASSERT(!g_mock_vbus_discharge_last);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19527,6 +19566,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_last_collision_with_a_message_is_no_give_up),
     TEST_ENTRY(test_pe_pr_swap_supply_prepared_too_long_gets_none),
     TEST_ENTRY(test_pe_src_recover_supply_prepared_too_long_gets_none),
+    TEST_ENTRY(test_pwr_refused_offs_slow_down_between_the_ons),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
