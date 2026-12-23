@@ -1,10 +1,10 @@
 name: Agent tools tests
 
-# Unit tests for scripts/flipperone, scripts/agent_tools, the get_port.py shim and the
-# flat CI helpers (scripts/mcu_artifacts.py, scripts/system_smoke.py, scripts/release_tag_check.py, ...): no hardware, no
-# firmware build, fake ports.
+# Unit tests for scripts/flipperone, scripts/agent_tools, the get_port.py shim, the
+# flat CI helpers (scripts/mcu_artifacts.py, scripts/system_smoke.py, scripts/release_tag_check.py, ...)
+# and scripts/otp.py: no hardware, no firmware build, fake ports.
 # Installs scripts/requirements-test.txt: the build's pinned packages
-# (assets/python/requirements.txt) plus pytest.
+# (assets/python/requirements.txt), pytest, and cryptography for otp.py.
 on:
   pull_request:
     paths:
@@ -21,6 +21,7 @@ on:
       - 'scripts/mcu_recovery_image.py'
       - 'scripts/get_env.py'
       - 'scripts/cmake/version_inc.cmake'
+      - 'scripts/otp.py'
   push:
     branches: [dev]
     paths:
@@ -37,6 +38,7 @@ on:
       - 'scripts/mcu_recovery_image.py'
       - 'scripts/get_env.py'
       - 'scripts/cmake/version_inc.cmake'
+      - 'scripts/otp.py'
   workflow_dispatch:
 
 permissions:

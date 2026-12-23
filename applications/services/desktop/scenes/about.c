@@ -195,7 +195,8 @@ static void about_on_enter(Scene* scene, void* app) {
             model->page = 0;
             furi_string_printf(model->number, "Page 1/%d", ABOUT_PAGES);
             // The OTP can be written while the firmware runs
-            furi_string_set(model->name, furi_hal_version_get_name_ptr());
+            const char* name = furi_hal_version_get_name_ptr();
+            furi_string_set(model->name, name ? name : "Unknown");
             furi_hal_version_get_uid_str(model->serial);
             if(furi_hal_version_is_otp_valid(FuriHalOtpBlock1)) {
                 furi_string_printf(

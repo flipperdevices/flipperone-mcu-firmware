@@ -1,14 +1,14 @@
 /**
  * @file furi_hal_version.h
- * Version HAL API
+ * Version HAL API: the board and device as OTP blocks 1..3 describe them, and the chip's UID.
+ * A value of a block that is not valid reads as 0 or NULL. furi_hal_otp.h has the OTP itself:
+ * locks, the USB white label, the BOOTSEL LED and the signature check.
  */
 
 #pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <string.h>
-#include <version/version.h>
 #include <furi.h>
 #include <furi_hal_otp.h>
 
@@ -16,224 +16,105 @@
 extern "C" {
 #endif
 
-#define FURI_HAL_VERSION_NAME_LENGTH        (FURI_HAL_OTP_STR_SIZE - 1)
-#define FURI_HAL_VERSION_ARRAY_NAME_LENGTH  (FURI_HAL_VERSION_NAME_LENGTH + 1)
-/** BLE symbol + "Flipper " + name */
-#define FURI_HAL_VERSION_DEVICE_NAME_LENGTH (1 + 8 + FURI_HAL_VERSION_ARRAY_NAME_LENGTH)
+/** Display codes of OTP block 1: X(enum name, code, name as otp.py and docs/OTP.md give it) */
+#define FURI_HAL_VERSION_DISPLAYS(X) X(Default, 1, "default")
 
-/** OTP Versions enum */
+/** Color codes of OTP block 2: X(enum name, code, name as otp.py and docs/OTP.md give it) */
+#define FURI_HAL_VERSION_COLORS(X) X(Black, 1, "black")
+
+#define FURI_HAL_VERSION_DISPLAY_ENUM(name, code, str) FuriHalVersionDisplay##name = code,
+#define FURI_HAL_VERSION_COLOR_ENUM(name, code, str)   FuriHalVersionColor##name = code,
+
 typedef enum {
-    FuriHalVersionOtpVersion0 = 0x00,
-    FuriHalVersionOtpVersion1 = 0x01,
-    FuriHalVersionOtpVersion2 = 0x02,
-    FuriHalVersionOtpVersionEmpty = 0xFFFFFFFE,
-    FuriHalVersionOtpVersionUnknown = 0xFFFFFFFF,
-} FuriHalVersionOtpVersion;
+    FuriHalVersionDisplayUnknown = 0,
+    FURI_HAL_VERSION_DISPLAYS(FURI_HAL_VERSION_DISPLAY_ENUM)
+} FuriHalVersionDisplay;
 
-/** Init flipper version
- */
+typedef enum {
+    FuriHalVersionColorUnknown = 0,
+    FURI_HAL_VERSION_COLORS(FURI_HAL_VERSION_COLOR_ENUM)
+} FuriHalVersionColor;
+
+#undef FURI_HAL_VERSION_DISPLAY_ENUM
+#undef FURI_HAL_VERSION_COLOR_ENUM
+
+/** Read the OTP blocks and log what they hold */
 void furi_hal_version_init(void);
 
-/** Check target firmware version
- *
- * @return     true if target and real matches
- */
-bool furi_hal_version_do_i_belong_here(void);
-
-/** Get model name
- *
- * @return     model name C-string
- */
-const char* furi_hal_version_get_model_name(void);
-
-/** Get model name
- *
- * @return     model code C-string
- */
-const char* furi_hal_version_get_model_code(void);
-
-/** Get FCC ID
- *
- * @return     FCC id as C-string
- */
-const char* furi_hal_version_get_fcc_id(void);
-
-/** Get IC id
- *
- * @return     IC id as C-string
- */
-const char* furi_hal_version_get_ic_id(void);
-
-/** Get MIC id
- *
- * @return     MIC id as C-string
- */
-const char* furi_hal_version_get_mic_id(void);
-
-/** Get SRRC id
- *
- * @return     SRRC id as C-string
- */
-const char* furi_hal_version_get_srrc_id(void);
-
-/** Get NCC id
- *
- * @return     NCC id as C-string
- */
-const char* furi_hal_version_get_ncc_id(void);
-
-/** Get OTP version
- *
- * @return     OTP Version
- */
-FuriHalVersionOtpVersion furi_hal_version_get_otp_version(void);
-
-/** Get hardware version
- *
- * @return     Hardware Version
- */
-uint16_t furi_hal_version_get_hw_version(void);
-
-/** Get hardware target
- *
- * @return     Hardware Target
- */
-uint16_t furi_hal_version_get_hw_target(void);
-
-/** Get hardware body
- *
- * @return     Hardware Body
- */
-uint16_t furi_hal_version_get_hw_body(void);
-
-/** Get hardware body color, as OTP block 2 holds it
- *
- * @return     Hardware Color, 0 if unknown
- */
-uint16_t furi_hal_version_get_hw_color(void);
-
-/** Get hardware connect
- *
- * @return     Hardware Interconnect
- */
-uint16_t furi_hal_version_get_hw_connect(void);
-
-/** Get hardware region name, two letters as OTP block 2 holds them
- *
- * @return     Hardware Region name, "Unknown" if unknown
- */
-const char* furi_hal_version_get_hw_region_name(void);
-
-/** Get hardware display id, as OTP block 2 holds it
- *
- * @return     Display id, 0 if unknown
- */
-uint16_t furi_hal_version_get_hw_display(void);
-
-/** Whether an OTP block is written whole, of a known version, with a right CRC */
+/** Whether an OTP block is written and valid */
 bool furi_hal_version_is_otp_valid(FuriHalOtpBlock block);
 
-/** Whether the bootrom takes the USB white label OTP block 1 writes as written */
-bool furi_hal_version_is_usb_white_label_valid(void);
-
-/** Whether all OTP blocks are written and their signatures verify */
-bool furi_hal_version_is_otp_signed(void);
-
-/** When an OTP block was made, seconds since the epoch, 0 if not written */
+/** When an OTP block was made, seconds since the epoch */
 uint64_t furi_hal_version_get_otp_timestamp(FuriHalOtpBlock block);
 
-/** Chip id OTP block 1 holds, NULL if not written */
-const uint8_t* furi_hal_version_get_otp_chip_id(void);
+// Block 1, the board
 
-/** A MAC address OTP block 2 holds, NULL if not written */
-const uint8_t* furi_hal_version_get_mac(FuriHalOtpMac mac);
+uint16_t furi_hal_version_get_hw_version(void);
 
-/** CPU id OTP block 2 holds, NULL if not written */
-const uint8_t* furi_hal_version_get_cpu_id(void);
+/** FW_TARGET number the board is made for: f2 is 2 */
+uint16_t furi_hal_version_get_hw_target(void);
 
-/** RAM size OTP block 2 holds, in GB, 0 if not written */
-uint32_t furi_hal_version_get_ram_gb(void);
+uint16_t furi_hal_version_get_hw_body(void);
 
-/** UFS size OTP block 2 holds, in GB, 0 if not written */
-uint32_t furi_hal_version_get_ufs_gb(void);
+uint16_t furi_hal_version_get_hw_connect(void);
 
-/** Key id OTP block 3 holds, 0 if not written */
-uint16_t furi_hal_version_get_sign_key_id(void);
+FuriHalVersionDisplay furi_hal_version_get_hw_display(void);
 
-/** Curve OTP block 3 holds (FuriHalOtpCurve), 0 if not written */
-uint16_t furi_hal_version_get_sign_curve(void);
+/** Name of the display code, NULL for 0 or a code this firmware does not know */
+const char* furi_hal_version_get_hw_display_name(void);
 
-/** Public key OTP block 3 holds, X || Y, NULL if not written */
-const uint8_t* furi_hal_version_get_sign_public_key(void);
-
-/** Signature OTP block 3 holds of block 1 or 2, NULL if not written */
-const uint8_t* furi_hal_version_get_otp_signature(FuriHalOtpBlock block);
-
-/** Get hardware timestamp
- *
- * @return     Hardware Manufacture timestamp
- */
-uint64_t furi_hal_version_get_hw_timestamp(void);
-
-/** Get hardware version code "<version>.F<target>.B<body>.C<connect>", as
- * OTP block 1 holds it, or "Unknown"
- *
- * @return     Hardware version code C-string
- */
+/** "<version>.F<target>.B<body>.C<connect>" */
 const char* furi_hal_version_get_hw_version_code(void);
 
-/** Get model name OTP block 2 holds, or "Unknown"
- *
- * @return     Model name C-string
- */
-const char* furi_hal_version_get_model_ptr(void);
+/** The chip id block 1 is made for */
+const uint8_t* furi_hal_version_get_otp_chip_id(void);
 
-/** Get device name OTP block 2 holds, or "Unknown"
- *
- * @return     Device name C-string
- */
+// Block 2, the device
+
+const uint8_t* furi_hal_version_get_mac(FuriHalOtpMac mac);
+
+/** Device name, NULL if not NUL terminated */
 const char* furi_hal_version_get_name_ptr(void);
 
-/** Get pointer to target device name
- *
- * @return     Hardware Device Name C-string
- */
-const char* furi_hal_version_get_device_name_ptr(void);
+/** Model name, NULL if not NUL terminated */
+const char* furi_hal_version_get_model_ptr(void);
 
-/** Get pointer to target ble local device name
- *
- * @return     Ble Device Name C-string
- */
-const char* furi_hal_version_get_ble_local_device_name_ptr(void);
+FuriHalVersionColor furi_hal_version_get_hw_color(void);
 
-/** Get BLE MAC address
- *
- * @return     pointer to BLE MAC address
- */
-const uint8_t* furi_hal_version_get_ble_mac(void);
+/** Name of the color code, NULL for 0 or a code this firmware does not know */
+const char* furi_hal_version_get_hw_color_name(void);
 
-/** Get address of version structure of firmware.
- *
- * @return     Address of firmware version structure.
- */
-const struct Version* furi_hal_version_get_firmware_version(void);
+/** Two capital letters (ISO 3166-1 alpha-2) or "00" for the whole world; NULL if neither */
+const char* furi_hal_version_get_hw_region_name(void);
 
-/** Get platform UID size in bytes
- *
- * @return     UID size in bytes
- */
+const uint8_t* furi_hal_version_get_cpu_id(void);
+
+uint32_t furi_hal_version_get_ram_gb(void);
+
+uint32_t furi_hal_version_get_ufs_gb(void);
+
+// Block 3, the signatures
+
+/** FuriHalOtpCurve */
+uint16_t furi_hal_version_get_sign_curve(void);
+
+const uint8_t* furi_hal_version_get_sign_public_key(void);
+
+/** Block 3's signature of block 1 or 2 */
+const uint8_t* furi_hal_version_get_otp_signature(FuriHalOtpBlock block);
+
+// The chip
+
+/** Size of the chip's UID in bytes */
 size_t furi_hal_version_uid_size(void);
 
-/** Get const pointer to UID
- *
- * @return     pointer to UID
- */
+/** The chip's UID */
 const uint8_t* furi_hal_version_uid(void);
 
-/** Get device serial number (UID) as a string
-  *
-  * @param[in]  uid     a string to store the value
-  */
+/** The chip's UID as a hex string
+ *
+ * @param[out] uid  String to store it in
+ */
 void furi_hal_version_get_uid_str(FuriString* uid);
 
 #ifdef __cplusplus

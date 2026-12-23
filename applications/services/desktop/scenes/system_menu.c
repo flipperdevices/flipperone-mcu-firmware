@@ -90,7 +90,7 @@ static void system_menu_callback(MenuItem* item, size_t item_id, void* context) 
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterCpuRecoveryMenu, scene);
     } else if(item_id == SystemMenuItemMcuRecovery || item_id == SystemMenuItemMcuRollback) {
         scene_data->confirming = item_id;
-        const ConfirmContent* recovery = furi_hal_otp_usb_white_label_valid() ? &mcu_recovery_content : &mcu_recovery_plain_content;
+        const ConfirmContent* recovery = furi_hal_otp_usb_white_label_enabled() ? &mcu_recovery_content : &mcu_recovery_plain_content;
         confirm_set_content(scene_data->confirm, item_id == SystemMenuItemMcuRecovery ? recovery : &mcu_rollback_content);
         view_set_enabled(scene_data->confirm_view, true);
     } else if(item_id == SystemMenuItemTesting) {
