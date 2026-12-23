@@ -166,10 +166,29 @@ static int g_mock_vbus_discharge_calls = 0;
 static uint16_t g_mock_vbus_leak_mv = 0u;
 // Offs the discharge switch ignores: it stays on.
 static unsigned g_mock_discharge_off_refusals = 0;
+// Ons it ignores, and offs that take but are reported refused.
+static unsigned g_mock_discharge_on_refusals = 0;
+static unsigned g_mock_discharge_off_lies = 0;
+// How long an off blocks its caller, and what happens to the port, once,
+// while the next one does.
+static uint32_t g_mock_discharge_off_ms = 0;
+typedef enum {
+    MockDischargeOffNothing = 0,
+    MockDischargeOffVbusUp, // someone else's 5 V
+    MockDischargeOffCcOpen,
+    MockDischargeOffCcBusy,
+    MockDischargeOffReadFails,
+} MockDischargeOffThen;
+static MockDischargeOffThen g_mock_discharge_off_then = MockDischargeOffNothing;
+static void mock_during_discharge_off(void);
 static bool mock_sweep_discharge_off_fails(void);
 static bool mock_gpio_write_vbus_discharge(void* ctx, bool value) {
     (void)ctx;
     g_mock_vbus_discharge_calls++;
+    if(value && g_mock_discharge_on_refusals > 0u) {
+        g_mock_discharge_on_refusals--;
+        return false;
+    }
     if(!value && g_mock_discharge_off_refusals > 0u) {
         g_mock_discharge_off_refusals--;
         return false;
@@ -181,6 +200,13 @@ static bool mock_gpio_write_vbus_discharge(void* ctx, bool value) {
     if(g_mock_vbus_leak_mv != 0u && !g_mock_vbus_source_last) {
         // 6 kOhm against the leak's 11 kOhm: 1.7 V open is 0.6 V.
         g_mock_vbus_mv = value ? (uint16_t)(g_mock_vbus_leak_mv * 6u / 17u) : g_mock_vbus_leak_mv;
+    }
+    if(!value) {
+        mock_during_discharge_off();
+        if(g_mock_discharge_off_lies > 0u) {
+            g_mock_discharge_off_lies--;
+            return false;
+        }
     }
     return true;
 }
@@ -510,12 +536,43 @@ static void mock_i2c_reset(void) {
     g_mock_psu_refuses = false;
     g_mock_rail_target_mv = 0;
     g_mock_discharge_off_refusals = 0;
+    g_mock_discharge_on_refusals = 0;
+    g_mock_discharge_off_lies = 0;
+    g_mock_discharge_off_ms = 0;
+    g_mock_discharge_off_then = MockDischargeOffNothing;
     g_mock_vbus_discharge_last = false;
     mock_snk_terms_reset();
     g_mock_partner_pdo_count = 0;
     g_mock_own_snk_pdo_count = 0;
     g_mock_sent_hdr = 0;
     g_mock_sent_obj = 0;
+}
+
+static void mock_during_discharge_off(void) {
+    g_mock_time_ms += g_mock_discharge_off_ms;
+    const MockDischargeOffThen then = g_mock_discharge_off_then;
+    g_mock_discharge_off_then = MockDischargeOffNothing;
+    switch(then) {
+    case MockDischargeOffVbusUp:
+        g_mock_vbus_leak_mv = 0u;
+        g_mock_vbus_mv = 5000u;
+        g_mock_regs[Fusb302RegInterrupt] = 0x80u; // I_VBUSOK
+        g_mock_int_n_low = true;
+        break;
+    case MockDischargeOffCcOpen:
+        g_mock_regs[Fusb302RegStatus0] = 0x23u; // COMP, BC_LVL 0b11
+        break;
+    case MockDischargeOffCcBusy:
+        g_mock_regs[Fusb302RegStatus0] = 0x43u; // ACTIVITY
+        break;
+    case MockDischargeOffReadFails:
+        g_mock_read_fail_reg = Fusb302RegStatus0;
+        g_mock_read_fail_count = 1;
+        break;
+    case MockDischargeOffNothing:
+    default:
+        break;
+    }
 }
 
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
@@ -17925,6 +17982,151 @@ static bool test_pe_pr_swap_to_sink_busy_cc_sets_no_limit(void) {
     return true;
 }
 
+// A source attach on a bus a light sink leaks 1.7 V onto, 0.6 V under our
+// discharge, the product's reading lagging: up to `ms`, on the port's own
+// wakeups.
+static UcsiPpm* mock_src_attach_leaking(void) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+    g_mock_time_ms = 0;
+    mock_adc_lag(ppm, MOCK_ADC_ROUND_MS, 1700u);
+    g_mock_vbus_leak_mv = 1700u;
+    g_mock_vbus_mv = 1700u;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+    g_mock_regs[Fusb302RegStatus0] = 0x03u;
+    return ppm;
+}
+
+static bool mock_src_attached_within(UcsiPpm* ppm, uint32_t ms) {
+    const uint32_t start = g_mock_time_ms;
+    while(ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && g_mock_time_ms - start < ms) {
+        const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+        mock_txns_reset();
+        mock_step(ppm, next == 0u ? 1u : next < 10u ? next : 10u);
+    }
+    return ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc;
+}
+
+// The product's discharge off blocks, and the bus moves under it: whatever
+// it finds then is looked at before the supply goes on.
+static bool test_pwr_no_supply_onto_what_came_up_under_the_discharge_off(void) {
+    static const uint32_t durations[] = {0u, 5u, 25u};
+    for(unsigned i = 0u; i < 3u; i++) {
+        UcsiPpm* ppm = mock_src_attach_leaking();
+        g_mock_discharge_off_ms = durations[i];
+        g_mock_discharge_off_then = MockDischargeOffVbusUp;
+        TEST_ASSERT(!mock_src_attached_within(ppm, 600u));
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        ucsi_ppm_free(ppm);
+
+        ppm = mock_src_attach_leaking();
+        g_mock_discharge_off_ms = durations[i];
+        g_mock_discharge_off_then = MockDischargeOffCcOpen;
+        TEST_ASSERT(!mock_src_attached_within(ppm, 600u));
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        ucsi_ppm_free(ppm);
+
+        // The leak back on the bus is no reason not to.
+        ppm = mock_src_attach_leaking();
+        g_mock_discharge_off_ms = i == 2u ? 15u : durations[i];
+        TEST_ASSERT(mock_src_attached_within(ppm, 600u));
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// A frame on the line, or a look that fails, right after the discharge went
+// off: the checks start over, the discharge back on under the leak.
+static bool test_pwr_discharge_back_on_when_the_last_look_does_not_count(void) {
+    for(unsigned fails = 0u; fails < 2u; fails++) {
+        UcsiPpm* ppm = mock_src_attach_leaking();
+        g_mock_discharge_off_then = fails ? MockDischargeOffReadFails : MockDischargeOffCcBusy;
+        bool again = false;
+        for(unsigned i = 0u; i < 400u && ppm->tc_state != (int)UcsiPpmTcStateAttachedSrc && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
+            mock_txns_reset();
+            const bool was_armed = g_mock_discharge_off_then != MockDischargeOffNothing;
+            mock_step(ppm, 2u);
+            if(was_armed && g_mock_discharge_off_then == MockDischargeOffNothing) {
+                TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+                TEST_ASSERT(g_mock_vbus_discharge_last);
+                g_mock_regs[Fusb302RegStatus0] = 0x03u; // idle again
+                again = true;
+            }
+        }
+        TEST_ASSERT(again);
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// One refusal of the discharge does not cost the attach: an on that did not
+// take is asked again, and so is one wanted back after an off that took but
+// was reported refused.
+static bool test_pwr_one_refused_discharge_write_keeps_the_attach(void) {
+    for(unsigned off = 0u; off < 2u; off++) {
+        UcsiPpm* ppm = mock_src_attach_leaking();
+        if(off) {
+            g_mock_discharge_off_lies = 1u;
+        } else {
+            g_mock_discharge_on_refusals = 1u;
+        }
+        TEST_ASSERT(mock_src_attached_within(ppm, 600u));
+        TEST_ASSERT(g_mock_discharge_off_lies == 0u && g_mock_discharge_on_refusals == 0u);
+        TEST_ASSERT(g_mock_vbus_source_ons == 1u);
+        TEST_ASSERT(!g_mock_vbus_discharge_last);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// An off that never takes, of the supply or of the discharge, is asked every
+// 10 ms at first and once a second after that.
+static bool test_pwr_refused_offs_back_off(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    g_mock_vbus_source_off_fails = 100000u;
+    ucsi_ppm_tc_connector_reset(ppm);
+    TEST_ASSERT(ppm->pwr_off_pending);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 10u);
+    g_mock_vbus_source_calls = 0;
+    const uint32_t start = g_mock_time_ms;
+    unsigned wakeups = 0u;
+    while(g_mock_time_ms - start < 5000u) {
+        const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+        TEST_ASSERT(next <= 1000u);
+        mock_txns_reset();
+        g_mock_time_ms += next != 0u ? next : 1u;
+        ucsi_ppm_tick(ppm);
+        wakeups++;
+    }
+    TEST_ASSERT(g_mock_vbus_source_calls >= 10 && g_mock_vbus_source_calls <= 16);
+    TEST_ASSERT(wakeups <= 20u);
+
+    // Taken at last: detection starts tErrorRecovery later.
+    g_mock_vbus_source_off_fails = 0u;
+    g_mock_time_ms += 1000u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(!ppm->pwr_off_pending);
+    g_mock_time_ms += 100u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateUnattached);
+    ucsi_ppm_free(ppm);
+
+    ppm = mock_src_hard_reset_drained(100000u);
+    ucsi_ppm_tc_connector_reset(ppm);
+    TEST_ASSERT(g_mock_vbus_discharge_last);
+    g_mock_vbus_discharge_calls = 0;
+    for(unsigned i = 0u; i < 500u; i++) {
+        mock_txns_reset();
+        mock_step(ppm, 10u);
+    }
+    TEST_ASSERT(g_mock_vbus_discharge_calls >= 10 && g_mock_vbus_discharge_calls <= 16);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -18835,6 +19037,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
+    TEST_ENTRY(test_pwr_no_supply_onto_what_came_up_under_the_discharge_off),
+    TEST_ENTRY(test_pwr_discharge_back_on_when_the_last_look_does_not_count),
+    TEST_ENTRY(test_pwr_one_refused_discharge_write_keeps_the_attach),
+    TEST_ENTRY(test_pwr_refused_offs_back_off),
     TEST_ENTRY(test_tc_busy_cc_at_attach_sets_no_limit),
     TEST_ENTRY(test_tc_busy_cc_at_attach_is_read_again),
     TEST_ENTRY(test_tc_failed_cc_read_at_attach_is_tried_again),
