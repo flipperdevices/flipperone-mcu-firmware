@@ -17445,6 +17445,292 @@ static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
     return true;
 }
 
+static uint8_t last_tx_msg_id(uint8_t msg_type) {
+    uint8_t id = 0xFFu;
+    for(size_t i = 0; i < g_mock_txn_count; i++) {
+        const MockI2cTxn* t = &g_mock_txns[i];
+        if(mock_txn_is_tx_frame(t) && t->len > 7u) {
+            const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
+            if((hdr & 0x1Fu) == msg_type) {
+                id = (uint8_t)((hdr >> 9) & 0x07u);
+            }
+        }
+    }
+    return id;
+}
+
+// A PR_Swap ends in PE_SRC_Startup or PE_SNK_Startup, which reset the
+// protocol layer (PD R3.2 §9.2.3.1, §9.2.4.1): both sides number from 0
+// again, and the partner's first message is no duplicate of its PS_RDY that
+// had MessageID 0 too. As the new source ours starts over once our PS_RDY is
+// through, by its GoodCRC or without a verdict.
+static bool test_pe_pr_swap_restarts_the_message_ids(void) {
+    for(unsigned verdict = 0u; verdict < 2u; verdict++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        g_test_partner_msg_id = 7u;
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        g_mock_vbus_mv = 0u;
+        mock_pr_swap_partner_rd(ppm);
+        simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0); // MessageID 0
+        mock_pr_swap_until_supply(ppm);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn);
+        g_mock_regs[Fusb302RegStatus0] |= 0x80u; // VBUSOK
+        mock_txns_reset();
+        const uint8_t ps_rdy_id = ppm->prl_next_tx_msg_id;
+        g_mock_time_ms += 60;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+        TEST_ASSERT(last_tx_msg_id(PD_MSG_TYPE_PS_RDY) == ps_rdy_id);
+        if(verdict == 0u) {
+            simulate_tx_success(ppm);
+        }
+        g_mock_time_ms += 160;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(last_tx_msg_id(PD_MSG_TYPE_SOURCE_CAPS_DATA) == 0u);
+        g_test_partner_msg_id = 0u;
+        const uint32_t rdo = make_request_rdo(1u, 1000u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+        ucsi_ppm_free(ppm);
+    }
+
+    // The new sink's first message may come before our first advertisement.
+    UcsiPpm* ppm = mock_snk_ready();
+    TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+    g_test_partner_msg_id = 7u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_vbus_mv = 0u;
+    mock_pr_swap_partner_rd(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    mock_pr_swap_until_supply(ppm);
+    g_mock_regs[Fusb302RegStatus0] |= 0x80u;
+    g_mock_time_ms += 60;
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 20; // no verdict on the PS_RDY, and no pass since
+    mock_txns_reset();
+    g_test_partner_msg_id = 0u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    let_goodcrc_clear(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+    TEST_ASSERT(last_tx_msg_id(PD_MSG_TYPE_SINK_CAPS_DATA) == 0u);
+    ucsi_ppm_free(ppm);
+
+    // The other way: the partner's PS_RDY makes it the source.
+    ppm = mock_src_ready_rp_1a5();
+    mock_set_vbus_above_safe0v(true);
+    mock_src_initiate_pr_swap(ppm);
+    g_test_partner_msg_id = 7u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    g_mock_time_ms += 30;
+    ucsi_ppm_tick(ppm);
+    mock_set_vbus_above_safe0v(false);
+    g_mock_time_ms += 10;
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 60;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn);
+    simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0); // MessageID 0
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities);
+    simulate_vbus_changed(ppm, true);
+    mock_txns_reset();
+    g_test_partner_msg_id = 0u;
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
+    let_goodcrc_clear(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    TEST_ASSERT(last_tx_msg_id(PD_MSG_TYPE_REQUEST_DATA) == 0u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// What the partner says while our Hard Reset is on its way belongs to the
+// session it ends: a Soft_Reset then does not stand in for the restart, and
+// a source's supply is still cycled.
+static bool test_pe_messages_before_our_hard_reset_is_out_are_ignored(void) {
+    static const uint8_t types[] = {PD_MSG_TYPE_SOFT_RESET, PD_MSG_TYPE_GET_SINK_CAP, PD_MSG_TYPE_PR_SWAP};
+    for(unsigned k = 0u; k < COUNT_OF(types); k++) {
+        UcsiPpm* ppm = mock_src_ready_at_9v();
+        partner_answers_caps_query(ppm, false);
+        const uint32_t rdo = make_request_rdo(1u, 1000u);
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+        simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1); // out of place
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+        mock_txns_reset();
+        if(types[k] == PD_MSG_TYPE_SOFT_RESET) {
+            g_test_partner_msg_id = 0u;
+        }
+        simulate_pd_message(ppm, types[k], NULL, 0);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_ACCEPT) < 0);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) < 0);
+        simulate_hard_reset_sent(ppm);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcRecover);
+        g_mock_vbus_source_calls = 0;
+        g_mock_time_ms += 30;
+        ucsi_ppm_tick(ppm);
+        TEST_ASSERT(g_mock_vbus_source_calls >= 1 && !g_mock_vbus_source_last);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// In PE_SRC_Wait_New_Capabilities a Get_Source_Cap is answered by an
+// advertisement like any other: its own GoodCRC starts SenderResponse, not
+// the acknowledgement of the one that was rejected.
+static bool test_pe_src_get_source_cap_after_a_reject_starts_over(void) {
+    UcsiPpm* ppm = mock_attach(true);
+    simulate_tx_success(ppm);
+    const uint32_t bad = make_request_rdo(5u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &bad, 1);
+    simulate_tx_success(ppm); // the Reject
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    mock_txns_reset();
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, NULL, 0);
+    let_goodcrc_clear(ppm);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA) >= 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+    const uint32_t good = make_request_rdo(1u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &good, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    ucsi_ppm_free(ppm);
+
+    // Unanswered it is a Hard Reset, as any acknowledged advertisement.
+    ppm = mock_attach(true);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &bad, 1);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 100;
+    ucsi_ppm_tick(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, NULL, 0);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm);
+    g_mock_time_ms += 31;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_hard_reset_counter == 1u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A frame given up on is told to PE between its steps, never inside one: the
+// PR_Swap we accept does not go on over the reset the give-up started.
+static bool test_pe_a_give_up_is_not_told_inside_a_swap_accept(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    // An earlier answer of ours, given up on in the same pass.
+    ppm->prl_tx_give_up_pending = true;
+    ppm->prl_tx_give_up_header = PD_MSG_TYPE_NOT_SUPPORTED;
+    g_mock_vbus_source_calls = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent);
+    for(unsigned i = 0u; i < 15u; i++) {
+        mock_step(ppm, 1u);
+    }
+    TEST_ASSERT(g_mock_vbus_source_calls == 0);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A list set while the partner holds an earlier one waits for its Request;
+// the Reject of that Request leaves nothing to wait for, and the new list
+// goes out (PE_SRC_Wait_New_Capabilities).
+static bool test_pe_src_list_parked_before_a_reject_is_advertised(void) {
+    static uint32_t list[2];
+    list[0] = ucsi_ppm_pdo_fixed_source(5000, 3000, true, false, true, true);
+    list[1] = ucsi_ppm_pdo_fixed_source(9000, 2000, true, false, true, true);
+    UcsiPpm* ppm = mock_attach(true);
+    simulate_tx_success(ppm);
+    send_set_pdos(ppm, true, list, 2u);
+    TEST_ASSERT(!(read_cci(ppm) & UCSI_PPM_CCI_ERROR));
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    mock_txns_reset();
+    const uint32_t bad = make_request_rdo(5u, 1000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &bad, 1);
+    let_goodcrc_clear(ppm);
+    simulate_tx_success(ppm); // the Reject
+    g_mock_time_ms += 5;
+    ucsi_ppm_tick(ppm);
+    const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOURCE_CAPS_DATA);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REJECT) >= 0);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT(fifo_burst_object_count(idx) == 2u);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    simulate_tx_success(ppm);
+    const uint32_t rdo = make_request_rdo(2u, 2000u);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REQUEST_DATA, &rdo, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// SET_POWER_LEVEL again after its re-advertisement lost its slot: what
+// counts is the list the partner holds, not the limit on record.
+static bool test_set_power_level_source_again_after_a_lost_advertisement(void) {
+    UcsiPpm* ppm = mock_src_ready_two_pdos();
+    TEST_ASSERT(send_set_power_level_src(ppm, 0u, 1500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    // A later request of the OPM's takes the one slot, and is refused.
+    TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, false) == UcsiPpmStatusOk);
+    g_mock_time_ms += 25;
+    ucsi_ppm_tick(ppm);
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    const int idx = src_power_level_readvertised(ppm, 0u, 1500u);
+    TEST_ASSERT(idx >= 0);
+    TEST_ASSERT((fifo_burst_object(idx, 0) & 0x3FFu) == 150u);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A swap of the partner's that crosses the first message of an AMS of ours
+// is answered (docs/policy-engine.md §7): from Ready when it is our
+// capability query it crossed, which is asked again later; Wait, or Reject
+// for a VCONN_Swap, over anything else, and ours goes out after it.
+static bool test_pe_swaps_crossing_our_first_message_are_answered(void) {
+    static const uint8_t swaps[] = {PD_MSG_TYPE_DR_SWAP, PD_MSG_TYPE_PR_SWAP, PD_MSG_TYPE_VCONN_SWAP};
+    for(unsigned k = 0u; k < 2u * COUNT_OF(swaps); k++) {
+        const uint8_t swap = swaps[k % COUNT_OF(swaps)];
+        const bool query = k < COUNT_OF(swaps);
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->accept_dr_swap = true;
+        ppm->accept_pr_swap = true;
+        mock_txns_reset();
+        if(query) {
+            ppm->pe_partner_snk_known = false;
+            ucsi_ppm_tick(ppm);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps);
+        } else {
+            TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+        }
+        mock_txns_reset();
+        simulate_collision_with_message(ppm, swap, NULL, 0);
+        let_goodcrc_clear(ppm);
+        const uint8_t answer = swap == PD_MSG_TYPE_VCONN_SWAP ? PD_MSG_TYPE_REJECT : query ? PD_MSG_TYPE_ACCEPT : PD_MSG_TYPE_WAIT;
+        TEST_ASSERT(find_fifo_burst_by_msg_type(answer) >= 0);
+        const uint8_t ours = query ? PD_MSG_TYPE_GET_SINK_CAP : PD_MSG_TYPE_DR_SWAP;
+        TEST_ASSERT(find_fifo_burst_by_msg_type(ours) < 0);
+        if(swap == PD_MSG_TYPE_PR_SWAP && query) {
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
+        } else {
+            simulate_tx_success(ppm); // the answer
+            g_mock_time_ms += 5;
+            ucsi_ppm_tick(ppm);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(ours) >= 0);
+        }
+        TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -18355,6 +18641,13 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
+    TEST_ENTRY(test_pe_pr_swap_restarts_the_message_ids),
+    TEST_ENTRY(test_pe_messages_before_our_hard_reset_is_out_are_ignored),
+    TEST_ENTRY(test_pe_src_get_source_cap_after_a_reject_starts_over),
+    TEST_ENTRY(test_pe_a_give_up_is_not_told_inside_a_swap_accept),
+    TEST_ENTRY(test_pe_src_list_parked_before_a_reject_is_advertised),
+    TEST_ENTRY(test_set_power_level_source_again_after_a_lost_advertisement),
+    TEST_ENTRY(test_pe_swaps_crossing_our_first_message_are_answered),
     TEST_ENTRY(test_snk_currents_under_the_products_minimum_are_refused),
     TEST_ENTRY(test_pe_pr_swap_to_source_takes_0v6_by_the_reading),
     TEST_ENTRY(test_pwr_vbus_window_pair_too_far_apart_is_no_ps_rdy),
