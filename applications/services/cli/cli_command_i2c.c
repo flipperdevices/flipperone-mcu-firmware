@@ -52,12 +52,6 @@ static void cli_command_i2c_scan_bus(const FuriHalI2cBusHandle* handle, const ch
             printf("%02x | ", addr);
         }
 
-        // Perform a 1-byte dummy read from the probe address. If a slave
-        // acknowledges this address, the function returns the number of bytes
-        // transferred. If the address byte is ignored, the function returns
-        // -1.
-
-        // Skip over any reserved addresses.
         bool ret = furi_hal_i2c_device_ready(handle, addr, FURI_HAL_I2C_TIMEOUT_US);
         printf(ret ? "@" : ".");
         printf(addr % 16 == 15 ? "\r\n" : "  ");

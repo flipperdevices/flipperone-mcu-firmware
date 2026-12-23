@@ -11,8 +11,9 @@
 // MACDataLen counts the echo, the checksum and itself: the payload is len - 4
 #define BQ28Z620_MAC_LEN_OVERHEAD   (BQ28Z620_MAC_ECHO_SIZE + BQ28Z620_MAC_TRAILER_SIZE)
 #define BQ28Z620_MAC_RESPONSE_SIZE  (BQ28Z620_MAC_ECHO_SIZE + BQ28Z620_MAC_DATA_MAX + BQ28Z620_MAC_TRAILER_SIZE)
-#define BQ28Z620_MAC_WRITE_ATTEMPTS 2
 #define BQ28Z620_MAC_DELAY_MS       2
+#define BQ28Z620_WRITE_ATTEMPTS     2
+#define BQ28Z620_WRITE_RETRY_MS     2
 
 #ifdef BQ28Z620_DEBUG_ENABLE
 #define BQ28Z620_DEBUG(...) FURI_LOG_D(__VA_ARGS__)
@@ -44,10 +45,17 @@ static Bq28z620Status bq28z620_check_status(int status) {
 static Bq28z620Status bq28z620_std_cmd(Bq28z620* instance, Bq28z620StdCmd std_cmd, uint8_t* response, size_t response_length) {
     furi_check(instance);
 
-    furi_hal_i2c_acquire(instance->i2c_handle);
-    int ret =
-        furi_hal_i2c_master_trx_blocking(instance->i2c_handle, instance->address, (uint8_t*)&std_cmd, 1, response, response_length, FURI_HAL_I2C_TIMEOUT_US);
-    furi_hal_i2c_release(instance->i2c_handle);
+    // Retried as in bq28z620_mac_write: the waking gauge NACKs the first write
+    int ret = PICO_ERROR_GENERIC;
+    for(size_t attempt = 0; attempt < BQ28Z620_WRITE_ATTEMPTS && ret < PICO_OK; attempt++) {
+        if(attempt) {
+            furi_delay_ms(BQ28Z620_WRITE_RETRY_MS);
+        }
+        furi_hal_i2c_acquire(instance->i2c_handle);
+        ret = furi_hal_i2c_master_trx_blocking(
+            instance->i2c_handle, instance->address, (uint8_t*)&std_cmd, 1, response, response_length, FURI_HAL_I2C_TIMEOUT_US);
+        furi_hal_i2c_release(instance->i2c_handle);
+    }
 
     if(ret == PICO_ERROR_GENERIC || ret == PICO_ERROR_TIMEOUT) {
         FURI_LOG_E(TAG, "Failed to send std cmd 0x%02X", std_cmd);
@@ -74,9 +82,9 @@ static Bq28z620Status bq28z620_mac_write(Bq28z620* instance, Bq28z620SubCmd subc
     const uint8_t tx[] = {Bq28z620StdCmdMACSubcmd, (uint8_t)(subcmd & 0xFF), (uint8_t)(subcmd >> 8)};
     int ret = PICO_ERROR_GENERIC;
 
-    for(size_t attempt = 0; attempt < BQ28Z620_MAC_WRITE_ATTEMPTS; attempt++) {
+    for(size_t attempt = 0; attempt < BQ28Z620_WRITE_ATTEMPTS; attempt++) {
         if(attempt) {
-            furi_delay_ms(BQ28Z620_MAC_DELAY_MS);
+            furi_delay_ms(BQ28Z620_WRITE_RETRY_MS);
         }
         furi_hal_i2c_acquire(instance->i2c_handle);
         ret = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, tx, sizeof(tx), FURI_HAL_I2C_TIMEOUT_US);
@@ -86,7 +94,7 @@ static Bq28z620Status bq28z620_mac_write(Bq28z620* instance, Bq28z620SubCmd subc
         }
     }
 
-    FURI_LOG_E(TAG, "MAC subcmd 0x%04X: %u write attempts failed, %d", subcmd, BQ28Z620_MAC_WRITE_ATTEMPTS, ret);
+    FURI_LOG_E(TAG, "MAC subcmd 0x%04X: %u write attempts failed, %d", subcmd, BQ28Z620_WRITE_ATTEMPTS, ret);
     return bq28z620_check_status(ret);
 }
 
@@ -173,10 +181,17 @@ Bq28z620* bq28z620_init(const FuriHalI2cBusHandle* i2c_handle, uint8_t address) 
     instance->i2c_handle = i2c_handle;
     instance->address = address;
 
-    furi_hal_i2c_acquire(instance->i2c_handle);
-    int ret = furi_hal_i2c_device_ready(instance->i2c_handle, instance->address, FURI_HAL_I2C_TIMEOUT_US);
-    furi_hal_i2c_release(instance->i2c_handle);
-    if(ret) {
+    // The probe writes a byte too
+    bool ready = false;
+    for(size_t attempt = 0; attempt < BQ28Z620_WRITE_ATTEMPTS && !ready; attempt++) {
+        if(attempt) {
+            furi_delay_ms(BQ28Z620_WRITE_RETRY_MS);
+        }
+        furi_hal_i2c_acquire(instance->i2c_handle);
+        ready = furi_hal_i2c_device_ready(instance->i2c_handle, instance->address, FURI_HAL_I2C_TIMEOUT_US);
+        furi_hal_i2c_release(instance->i2c_handle);
+    }
+    if(ready) {
         FURI_LOG_I(TAG, "BQ28Z620 device ready at address 0x%02X", instance->address);
     } else {
         FURI_LOG_E(TAG, "BQ28Z620 device not ready at address 0x%02X", instance->address);
