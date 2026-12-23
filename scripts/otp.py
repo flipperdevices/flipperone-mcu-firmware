@@ -1,32 +1,20 @@
 #!/usr/bin/env python3
-"""Build, sign and check the Flipper One MCU OTP blocks (see docs/OTP.md).
+"""Build, sign and check the Flipper One MCU OTP blocks.
 
-A block is printed with its raw hex (only the hex with --hex), or saved to a
-file with -o, and written on the device with `otp program OTP<n> <hex>`:
+docs/OTP.md is the reference: the layout, the write order, how to finish a
+write cut short, and the keys.
 
     otp.py create-otp1 --hw-version 1 --target 2 --body 1 --connect 1 --display default --chip-id <rp2350_hardware_uid> -o otp1.bin
     otp.py create-otp2 --eth0 ... --name ... -o otp2.bin
-    otp.py create-otp3 --private-key key.pem --otp1 <hex or file> --otp2 <hex or file> -o otp3.bin
-    otp.py verify --otp1 <hex or file> --otp2 <hex or file> --otp3 <hex or file> [--public-key FILE]
-    otp.py load <hex or file> [--public-key FILE]
+    otp.py create-otp3 --private-key key.pem --otp1 <otp dump OTP1> --otp2 <otp dump OTP2> -o otp3.bin
+    otp.py verify --otp1 <block> --otp2 <block> --otp3 <block> [--public-key FILE]
+    otp.py load <block> [--public-key FILE]
 
-A block argument is the path of a file holding the block or, if there is no
-such file, hex as `otp dump OTP<n>` prints it (any case, spaces allowed). Sign
-OTP1 and OTP2 as the device holds them: what `otp dump` reads back, byte for
-byte.
+A block is a file, or hex as `otp dump` prints it. Keep every block you send:
+only the same block, byte for byte, finishes a write cut short.
 
-Keep the blocks sent: a write cut short is finished by sending the same block
-again, byte for byte. A block made anew differs (its timestamp at least) and
-the device refuses it, so -o never overwrites a file.
-
-Keys: the private key is PEM. A public key file is PEM, 64 raw bytes (X || Y),
-hex text of those 64 bytes, or furi_hal_otp_keys.h: its keys, by name, found by
-the key itself as the firmware does.
-
-Keys and signatures need the `cryptography` package, which the toolchain's Python has.
-
-Exit code: 0 when everything went right, 1 on an error or a block that does not
-verify, 2 on a bad command line.
+Exit code: 0 on success, 1 on an error or a block that does not verify, 2 on a
+bad command line.
 """
 
 import argparse
@@ -77,11 +65,12 @@ class Block:
     timestamp: int
 
     def values(self) -> tuple:
-        raise NotImplementedError
+        """The fields after the header, as FORMAT packs them"""
+        return tuple(getattr(self, field.name) for field in fields(self) if field.name != "timestamp")
 
     @classmethod
     def from_values(cls, timestamp: int, values: tuple) -> "Block":
-        raise NotImplementedError
+        return cls(timestamp, *values)
 
     def to_bytes(self) -> bytes:
         body = struct.pack(HEADER, MAGIC, self.INDEX, self.VERSION, self.timestamp) + struct.pack(self.FORMAT, *self.values())
@@ -137,13 +126,6 @@ class Otp1(Block):
     connect: int
     display: int
     chip_id: bytes
-
-    def values(self):
-        return self.hw_version, self.target, self.body, self.connect, self.display, self.chip_id
-
-    @classmethod
-    def from_values(cls, timestamp, values):
-        return cls(timestamp, *values)
 
 
 @dataclass
@@ -202,13 +184,6 @@ class Otp3(Block):
     public_key: bytes  # X || Y
     otp1_signature: bytes  # r || s
     otp2_signature: bytes
-
-    def values(self):
-        return self.curve, self.public_key, self.otp1_signature, self.otp2_signature
-
-    @classmethod
-    def from_values(cls, timestamp, values):
-        return cls(timestamp, *values)
 
 
 BLOCKS = {cls.INDEX: cls for cls in (Otp1, Otp2, Otp3)}
