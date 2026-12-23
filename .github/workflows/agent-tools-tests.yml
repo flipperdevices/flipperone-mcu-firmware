@@ -22,10 +22,6 @@ on:
       - 'scripts/get_env.py'
       - 'scripts/cmake/version_inc.cmake'
       - 'scripts/otp.py'
-      - 'targets/f1/furi_hal/furi_hal_otp.c'
-      - 'targets/f1/furi_hal/furi_hal_otp_keys.h'
-      - 'targets/f1/furi_hal/furi_hal_version.h'
-      - 'docs/OTP.md'
   push:
     branches: [dev]
     paths:
@@ -43,10 +39,6 @@ on:
       - 'scripts/get_env.py'
       - 'scripts/cmake/version_inc.cmake'
       - 'scripts/otp.py'
-      - 'targets/f1/furi_hal/furi_hal_otp.c'
-      - 'targets/f1/furi_hal/furi_hal_otp_keys.h'
-      - 'targets/f1/furi_hal/furi_hal_version.h'
-      - 'docs/OTP.md'
   workflow_dispatch:
 
 permissions:

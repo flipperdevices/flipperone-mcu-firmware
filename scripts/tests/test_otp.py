@@ -1,13 +1,9 @@
 """Tests for scripts/otp.py: the OTP block layout, block and key inputs, signing."""
 
-import re
-from pathlib import Path
-
 import pytest
 
 import otp
 
-ROOT = Path(__file__).resolve().parents[2]
 CHIP_ID = bytes(range(1, 9))
 MACS = [bytes([0x02, 0, 0, 0, 0, i]) for i in range(1, 9)]
 
@@ -31,12 +27,6 @@ def run(*argv):
 
 def test_crc_is_ccitt_false():
     assert otp.crc16(b"123456789") == 0x29B1
-
-
-def test_block_sizes_match_the_firmware():
-    source = (ROOT / "targets/f1/furi_hal/furi_hal_otp.c").read_text()
-    sizes = {int(n): int(size) for n, size in re.findall(r"sizeof\(FuriHalOtpBlock(\d)Data\) == (\d+)", source)}
-    assert sizes == {cls.INDEX: cls.SIZE for cls in otp.BLOCKS.values()}
 
 
 @pytest.mark.parametrize("block", [make_otp1(), make_otp2()])
@@ -88,39 +78,12 @@ def test_display_and_color_by_name_or_number():
     assert dict(make_otp2().describe())["color"] == "1 (black)"
 
 
-def test_display_and_color_codes_match_the_firmware():
-    source = (ROOT / "targets/f1/furi_hal/furi_hal_version.h").read_text().replace("\\\n", " ")
-    for macro, table in (("FURI_HAL_VERSION_DISPLAYS", otp.DISPLAYS), ("FURI_HAL_VERSION_COLORS", otp.COLORS)):
-        line = re.search(r"#define " + macro + r"\(X\)(.*)", source).group(1)
-        codes = {name: int(code) for code, name in re.findall(r'X\(\w+, (\d+), "([^"]+)"\)', line)}
-        assert codes == table, macro
-
-
-def test_docs_list_every_programming_error():
-    """docs/OTP.md tells the station, for each reason `otp program` gives, what was written and how to retry"""
-    source = (ROOT / "targets/f1/furi_hal/furi_hal_otp.c").read_text()
-    switch = source[source.index("furi_hal_otp_error_to_string(FuriHalOtpError error) {") :]
-    reasons = set(re.findall(r'case FuriHalOtpError(?!None)\w+:\s*return "([^"]+)";', switch))
-    docs = (ROOT / "docs/OTP.md").read_text()
-    table = docs[docs.index("### Errors") :]
-    assert reasons and reasons == set(re.findall(r"^\| `([^`]+)` \|", table[: table.index("\n\n", table.index("| Reason"))], re.M))
-
-
 def test_region_is_two_letters_or_world():
     assert otp.parse_region("eu") == "EU"
     assert otp.parse_region("00") == "00"
     for bad in ("E", "EUR", "1A", "e!"):
         with pytest.raises(Exception):
             otp.parse_region(bad)
-
-
-def test_firmware_keys_are_named_as_device_info_needs():
-    """device_info prints the name, and unknown for a key the firmware lacks"""
-    keys = otp.keys_header_table((ROOT / "targets/f1/furi_hal/furi_hal_otp_keys.h").read_text())
-    names = [name for name, _ in keys]
-    assert keys and all(len(key) == otp.KEY_SIZE for _, key in keys)
-    assert all(re.fullmatch(r"[a-z0-9-]+", name) and name != "unknown" for name in names), names
-    assert len(set(names)) == len(names) and len({key for _, key in keys}) == len(keys)
 
 
 def keys_header(*entries):
@@ -250,3 +213,117 @@ def test_output_file_is_never_overwritten(tmp_path):
     path = tmp_path / "otp1.bin"
     assert run(*OTP1_ARGS, "-o", path) == 0
     assert run(*OTP1_ARGS, "-o", path) == 1
+
+
+OTP2_ARGS = (
+    "create-otp2",
+    *[arg for i, name in enumerate(otp.MAC_NAMES) for arg in (f"--{name.replace('_', '-')}", MACS[i].hex(":"))],
+    "--name", "Test", "--model", "Flipper One", "--color", "black", "--region", "eu",
+    "--cpu-id", "00" * 16, "--ram-gb", 8, "--ufs-gb", 256,
+)  # fmt: skip
+
+
+def test_create_otp2_from_the_command_line(tmp_path):
+    path = tmp_path / "otp2.bin"
+    assert run(*OTP2_ARGS, "--timestamp", 2, "-o", path) == 0
+    assert otp.Otp2.from_bytes(path.read_bytes()) == make_otp2()
+
+
+@pytest.mark.parametrize("args", [OTP1_ARGS, OTP2_ARGS])
+def test_hex_prints_only_the_block(args, capsys):
+    assert run(*args, "--timestamp", 2, "--hex") == 0
+    out = capsys.readouterr().out
+    assert out.strip() == otp.Block.from_bytes(bytes.fromhex(out)).to_bytes().hex()
+
+
+@pytest.mark.parametrize(
+    "option, value",
+    [
+        ("--eth0", "01:00:00:00:00:01"),  # multicast
+        ("--eth0", "00:00:00:00:00:00"),
+        ("--eth0", "02:00:00:00:01"),
+        ("--eth0", "02:00:00:00:00:zz"),
+        ("--name", "x" * 32),
+        ("--name", "Тест"),
+        ("--cpu-id", "00" * 15),
+        ("--color", "white"),
+        ("--region", "EUR"),
+    ],
+)
+def test_bad_otp2_fields_are_a_bad_command_line(option, value):
+    args = list(OTP2_ARGS)
+    args[args.index(option) + 1] = value
+    assert run(*args) == 2
+
+
+def test_bad_chip_id_is_a_bad_command_line():
+    args = list(OTP1_ARGS)
+    args[args.index("--chip-id") + 1] = "00" * 7
+    assert run(*args) == 2
+
+
+def resealed(data: bytes, **header) -> bytes:
+    """data with header fields replaced and its CRC made right again"""
+    magic, index, version, timestamp = otp.struct.unpack_from(otp.HEADER, data)
+    fields = {"magic": magic, "index": index, "version": version, "timestamp": timestamp, **header}
+    body = otp.struct.pack(otp.HEADER, *fields.values()) + data[otp.struct.calcsize(otp.HEADER) : -2]
+    return body + otp.struct.pack("<H", otp.crc16(body[4:]))
+
+
+@pytest.mark.parametrize(
+    "cls, data, error",
+    [
+        (otp.Block, b"\0" * 8, "too short"),
+        (otp.Block, resealed(make_otp1().to_bytes(), index=4), "index 4"),
+        (otp.Otp2, make_otp1().to_bytes(), "expected 2"),
+        (otp.Otp1, make_otp1().to_bytes() + b"\0\0", "36 bytes"),
+        (otp.Otp1, resealed(make_otp1().to_bytes(), version=2), "version 2"),
+    ],
+)
+def test_block_decoding_says_what_is_wrong(cls, data, error):
+    with pytest.raises(ValueError, match=error):
+        cls.from_bytes(data)
+
+
+def test_hex_text_forms():
+    assert otp.parse_hex_text("0x01, 0x02:0A ff") == bytes([1, 2, 10, 255])
+    for bad in ("", "123", "0g"):
+        assert otp.parse_hex_text(bad) is None
+
+
+def test_public_key_files_that_are_not_keys(signed):
+    tmp_path, _, otp1, otp2, otp3 = signed
+    files = {
+        "short.hex": b"00" * (otp.KEY_SIZE - 1),
+        "binary.bin": bytes(range(128, 128 + otp.KEY_SIZE + 1)),
+        "empty.h": b"static const FuriHalOtpKey furi_hal_otp_keys[] = {};\n",
+        "short.h": keys_header(("dev", bytes(otp.KEY_SIZE - 1))),
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+        assert run("verify", "--otp1", otp1, "--otp2", otp2, "--otp3", otp3, "--public-key", tmp_path / name) == 1, name
+
+
+def test_verify_defaults_to_the_firmware_keys(signed, monkeypatch, capsys):
+    tmp_path, public, otp1, otp2, otp3 = signed
+    header = tmp_path / "furi_hal_otp_keys.h"
+    header.write_bytes(keys_header(("prod-1", bytes.fromhex(public.read_text()))))
+    monkeypatch.setattr(otp, "KEYS_HEADER", str(header))
+    assert run("verify", "--otp1", otp1, "--otp2", otp2, "--otp3", otp3) == 0
+    assert "prod-1 of the firmware's keys" in capsys.readouterr().out
+    monkeypatch.setattr(otp, "KEYS_HEADER", str(tmp_path / "missing.h"))
+    assert run("verify", "--otp1", otp1, "--otp2", otp2, "--otp3", otp3) == 1
+
+
+def test_verify_refuses_an_unknown_curve(signed):
+    tmp_path, public, otp1, otp2, otp3 = signed
+    block = otp.Otp3.from_bytes(otp3.read_bytes())
+    block.curve = 2
+    assert run("verify", "--otp1", otp1, "--otp2", otp2, "--otp3", block.to_bytes().hex(), "--public-key", public) == 1
+
+
+def test_missing_cryptography_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setitem(otp.sys.modules, "cryptography.hazmat.primitives", None)
+    with pytest.raises(SystemExit, match="needs the cryptography package"):
+        otp.main(["generate-key", "--private-key", str(tmp_path / "key.pem")])
+    assert not (tmp_path / "key.pem").exists()

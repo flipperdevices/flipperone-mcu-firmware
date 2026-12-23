@@ -83,7 +83,7 @@ The firmware treats a block as valid when its magic, index, version and CRC are 
 | 0 | unknown |
 | 1 | black |
 
-The tables exist in three places, which a test keeps in step: `FURI_HAL_VERSION_DISPLAYS` and `FURI_HAL_VERSION_COLORS` in `furi_hal_version.h`, `DISPLAYS` and `COLORS` in `otp.py`, and this page. Add a new code to all three. `otp.py` accepts a code by name (any case) or by number, but only codes in its tables.
+The tables exist in three places: `FURI_HAL_VERSION_DISPLAYS` and `FURI_HAL_VERSION_COLORS` in `furi_hal_version.h`, `DISPLAYS` and `COLORS` in `otp.py`, and this page. Add a new code to all three. `otp.py` accepts a code by name (any case) or by number, but only codes in its tables.
 
 ### Block 3, the signatures (212 bytes)
 
@@ -108,7 +108,7 @@ Block 3 carries the public key that made its signatures. Carrying a key proves n
 
 ### Keys
 
-A key name matches `[a-z0-9-]+`, is never `unknown`, and is never reused; a test checks this. Keys are matched by their value, not by position or number. Adding a key changes nothing for devices already made. Removing a key turns the devices signed with it into `key: unknown`; that is how a key is retired, for example the development key in a release.
+A key name matches `[a-z0-9-]+`, is never `unknown`, and is never reused. Keys are matched by their value, not by position or number. Adding a key changes nothing for devices already made. Removing a key turns the devices signed with it into `key: unknown`; that is how a key is retired, for example the development key in a release.
 
 ## Writing
 
