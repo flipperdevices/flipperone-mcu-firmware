@@ -18279,6 +18279,192 @@ static bool test_init_refuses_features_without_a_handler(void) {
     return true;
 }
 
+// The first messages of our own AMS, by what they start.
+typedef enum {
+    TestOursDrSwap,
+    TestOursPrSwapToSource,
+    TestOursRequest,
+    TestOursPrSwapToSink,
+    TestOursSourceCaps,
+    TestOursCount,
+} TestOurs;
+
+// An AMS of ours just begun in Ready, its first message written, or refused
+// by the chip. `type` is that message's.
+static UcsiPpm* mock_our_ams_begun(TestOurs which, bool refused, uint8_t* type) {
+    UcsiPpm* ppm;
+    const uint32_t* pdos;
+    if(which == TestOursSourceCaps) {
+        ppm = mock_src_ready_with_a_new_list(&pdos);
+    } else if(which == TestOursPrSwapToSink) {
+        ppm = mock_src_ready_rp_1a5();
+    } else {
+        ppm = mock_snk_ready();
+    }
+    ppm->accept_dr_swap = true;
+    ppm->accept_pr_swap = true;
+    g_mock_time_ms += 30; // nothing of the last exchange still in flight
+    if(refused) g_mock_fifos_nack_count = 1000;
+    switch(which) {
+    case TestOursDrSwap:
+        *type = PD_MSG_TYPE_DR_SWAP;
+        (void)ucsi_ppm_pe_request_dr_swap(ppm, true);
+        break;
+    case TestOursPrSwapToSource:
+        *type = PD_MSG_TYPE_PR_SWAP;
+        (void)ucsi_ppm_pe_request_pr_swap_to_source(ppm);
+        break;
+    case TestOursRequest:
+        *type = PD_MSG_TYPE_REQUEST_DATA;
+        (void)ucsi_ppm_pe_request_renegotiate(ppm, 1000u);
+        break;
+    case TestOursPrSwapToSink:
+        *type = PD_MSG_TYPE_PR_SWAP;
+        (void)ucsi_ppm_pe_request_pr_swap_to_sink(ppm);
+        break;
+    default:
+        *type = PD_MSG_TYPE_SOURCE_CAPS_DATA;
+        break;
+    }
+    if(which == TestOursPrSwapToSink || which == TestOursSourceCaps) {
+        ucsi_ppm_tick(ppm);
+        g_mock_time_ms += 25; // tSinkTx
+        ucsi_ppm_tick(ppm);
+    }
+    return ppm;
+}
+
+typedef struct {
+    unsigned ours;
+    unsigned answers;
+    bool ours_before_answer;
+} TestCrossing;
+
+// What goes out over `ms`, each frame acknowledged a millisecond later; until
+// 5 ms past our own.
+static void watch_crossing(UcsiPpm* ppm, uint8_t ours, uint8_t answer, uint32_t ms, TestCrossing* seen) {
+    uint32_t left = ms;
+    while(left-- != 0u) {
+        const int o = find_fifo_burst_by_msg_type(ours);
+        const int a = find_fifo_burst_by_msg_type(answer);
+        if(o >= 0) {
+            seen->ours++;
+            if(seen->answers == 0u && (a < 0 || o < a)) seen->ours_before_answer = true;
+            if(left > 5u) left = 5u;
+        }
+        if(a >= 0) seen->answers++;
+        mock_txns_reset();
+        g_mock_time_ms++;
+        if(o >= 0 || a >= 0) {
+            simulate_tx_success(ppm);
+        } else {
+            ucsi_ppm_tick(ppm);
+        }
+    }
+}
+
+// The partner's message crosses the first message of an AMS of ours, refused
+// by the chip or collided: the answer goes first, ours once after it.
+static bool test_pe_answer_goes_before_our_crossed_first_message(void) {
+    static const uint8_t theirs[] = {PD_MSG_TYPE_PR_SWAP, PD_MSG_TYPE_DR_SWAP, PD_MSG_TYPE_GET_SINK_CAP};
+    static const uint8_t answers[] = {PD_MSG_TYPE_WAIT, PD_MSG_TYPE_WAIT, PD_MSG_TYPE_SINK_CAPS_DATA};
+    for(unsigned which = 0u; which < TestOursCount; which++) {
+        for(unsigned k = 0u; k < 2u * COUNT_OF(theirs); k++) {
+            const bool refused = k < COUNT_OF(theirs);
+            const unsigned t = k % COUNT_OF(theirs);
+            uint8_t ours;
+            UcsiPpm* ppm = mock_our_ams_begun((TestOurs)which, refused, &ours);
+            TEST_ASSERT((find_fifo_burst_by_msg_type(ours) >= 0) == !refused);
+            TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeSnkReady && ppm->pe_state != (int)UcsiPpmPeSrcReady);
+            g_mock_fifos_nack_count = 0;
+            mock_txns_reset();
+            if(refused) {
+                simulate_pd_message(ppm, theirs[t], NULL, 0);
+            } else {
+                simulate_collision_with_message(ppm, theirs[t], NULL, 0);
+            }
+            TestCrossing seen = {0};
+            watch_crossing(ppm, ours, answers[t], 200u, &seen);
+            TEST_ASSERT(seen.answers == 1u);
+            TEST_ASSERT(seen.ours == 1u);
+            TEST_ASSERT(!seen.ours_before_answer);
+            TEST_ASSERT(ppm->pe_ams_started);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+            TEST_ASSERT((ppm->error_info & UCSI_PPM_ERR_CC_COMMUNICATION) == 0u);
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// The source goes to SinkTxNG while our first message is unsent, a message of
+// its own crossing it or not: the answer goes out, ours waits for SinkTxOk and
+// then goes once.
+static bool test_pe_unsent_first_message_waits_for_sink_tx_ok(void) {
+    for(unsigned which = 0u; which <= TestOursRequest; which++) {
+        for(unsigned k = 0u; k < 4u; k++) {
+            const bool refused = (k & 1u) != 0u;
+            const bool crossed = (k & 2u) != 0u;
+            uint8_t ours;
+            UcsiPpm* ppm = mock_our_ams_begun((TestOurs)which, refused, &ours);
+            g_mock_fifos_nack_count = 0;
+            mock_txns_reset();
+            if(crossed && refused) {
+                simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+            } else if(crossed) {
+                simulate_collision_with_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+            } else if(!refused) {
+                g_mock_fifos_nack_count = 1000;
+                simulate_collision_alone(ppm);
+                g_mock_fifos_nack_count = 0;
+            }
+            simulate_source_rp(ppm, 0b10u);
+            TEST_ASSERT(!ucsi_ppm_tc_sink_tx_allowed(ppm));
+            TestCrossing seen = {0};
+            watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 150u, &seen);
+            TEST_ASSERT(seen.answers == (crossed ? 1u : 0u));
+            TEST_ASSERT(seen.ours == 0u);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+
+            simulate_source_rp(ppm, 0b11u);
+            watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 150u, &seen);
+            TEST_ASSERT(seen.ours == 1u);
+            TEST_ASSERT(ppm->pe_ams_started);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// A later request of the OPM's holds the one slot when ours is taken back: the
+// later one stays, and the OPM hears that the earlier was lost; the same wish
+// asked twice is one.
+static bool test_pe_crossed_ams_does_not_displace_a_later_request(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        uint8_t ours;
+        UcsiPpm* ppm = mock_our_ams_begun(TestOursDrSwap, true, &ours);
+        if(k == 0u) {
+            TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        } else {
+            TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+        }
+        ppm->error_info = 0u;
+        g_mock_fifos_nack_count = 0;
+        mock_txns_reset();
+        simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+        const uint8_t later = k == 0u ? PD_MSG_TYPE_PR_SWAP : PD_MSG_TYPE_DR_SWAP;
+        TestCrossing seen = {0};
+        watch_crossing(ppm, later, PD_MSG_TYPE_WAIT, 60u, &seen);
+        TEST_ASSERT(seen.answers == 1u);
+        TEST_ASSERT(seen.ours == 1u);
+        TEST_ASSERT(((ppm->error_info & UCSI_PPM_ERR_CC_COMMUNICATION) != 0u) == (k == 0u));
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19189,6 +19375,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
+    TEST_ENTRY(test_pe_answer_goes_before_our_crossed_first_message),
+    TEST_ENTRY(test_pe_unsent_first_message_waits_for_sink_tx_ok),
+    TEST_ENTRY(test_pe_crossed_ams_does_not_displace_a_later_request),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
