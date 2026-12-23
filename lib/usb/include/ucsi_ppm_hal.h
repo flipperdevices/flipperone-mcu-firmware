@@ -59,7 +59,7 @@ typedef UcsiPpmStatus (*UcsiPpmI2cWriteReadFn)(
 typedef bool (*UcsiPpmGpioReadFn)(void* ctx);
 
 /** Switches the VBUS discharge path. Return false when the switch did not
- * take: an off is then asked again, and our supply stays off until one
+ * take: it is then asked again, and our supply stays off until an off
  * takes. */
 typedef bool (*UcsiPpmVbusDischargeFn)(void* ctx, bool enable);
 
@@ -67,6 +67,11 @@ typedef bool (*UcsiPpmVbusDischargeFn)(void* ctx, bool enable);
  * started, leaving it off: the port then goes through Error Recovery. A
  * refused stop is asked again until it takes. */
 typedef bool (*UcsiPpmVbusSourceFn)(void* ctx, bool enable);
+
+/** What starting the supply needs done first, called before the last look at
+ * VBUS and CC so that only the switch itself comes after it; the start may
+ * not follow. False fails the switch-on as a refused start does. */
+typedef bool (*UcsiPpmVbusSourcePrepareFn)(void* ctx);
 
 typedef UcsiPpmStatus (*UcsiPpmPowerSupplySetFn)(
     void* ctx,

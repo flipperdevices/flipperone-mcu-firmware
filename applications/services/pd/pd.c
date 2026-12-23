@@ -102,20 +102,24 @@ typedef struct {
 // The hooks run on the UsbPd worker and log through usb_pd_log, which holds
 // a line until the end of the tick instead of holding PD on the UART.
 
+static bool pd_vbus_source_prepare(void* context) {
+    Pd* instance = context;
+    // 3 A, what our Rp advertises; a partner's Request retunes it via
+    // pd_power_supply_set. Not enabled on parameters that were not written:
+    // the register may hold the voltage of an earlier contract.
+    if(!power_bq2579x_set_otg_params(instance->power, 5000, 3000)) {
+        usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/3A failed, otg stays off");
+        return false;
+    }
+    return true;
+}
+
 static bool pd_vbus_source_set(void* context, bool enable) {
     Pd* instance = context;
     // Logged on purpose: an OTG boost that comes up while a charger holds
     // VBUS fights it, and nothing else in the trace would show who asked.
     usb_pd_log(instance->usb_pd, FuriLogLevelInfo, TAG, "vbus source %s", enable ? "on" : "off");
     if(enable) {
-        // 3 A, what our Rp advertises; a partner's Request retunes it via
-        // pd_power_supply_set.
-        // Not enabled on parameters that were not written: the register may
-        // hold the voltage of an earlier contract.
-        if(!power_bq2579x_set_otg_params(instance->power, 5000, 3000)) {
-            usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg params 5V/3A failed, otg stays off");
-            return false;
-        }
         if(!power_bq2579x_otg_enable(instance->power, true)) {
             usb_pd_log(instance->usb_pd, FuriLogLevelWarn, TAG, "otg enable failed");
             // The enable bit may have been written all the same.
@@ -518,6 +522,7 @@ static void pd_config_fill(Pd* instance, UsbPdConfig* config) {
 
     config->callback_context = instance;
     config->vbus_source_set = pd_vbus_source_set;
+    config->vbus_source_prepare = pd_vbus_source_prepare;
     config->vbus_discharge_set = pd_vbus_discharge_set;
     config->vbus_read_mv = pd_vbus_read_mv;
     config->vbus_read_age_ms = PD_VBUS_READ_AGE_MS;

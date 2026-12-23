@@ -90,8 +90,9 @@ UcsiPpmStatus ucsi_ppm_pwr_source_set(UcsiPpm* ppm, uint16_t voltage_mv, uint16_
 uint32_t ucsi_ppm_pwr_settle_remaining_ms(const UcsiPpm* ppm);
 
 // The product's discharge path, where it has one. False when the product
-// refused: an off is then asked again from the tick, and the supply does not
-// go on until it takes.
+// refused, or the next try is not due yet: it is asked again from the tick,
+// every 10 ms and after ten refusals once a second, and the supply does not
+// go on until an off takes.
 bool ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on);
 
 // The supply off and the discharge path off: a session ends.

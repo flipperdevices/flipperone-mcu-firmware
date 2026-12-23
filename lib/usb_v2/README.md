@@ -17,12 +17,14 @@ The integrator provides only product policy (PDO lists, CC mode, UCSI capability
 ```c
 #include <usb_pd.h>
 
+static bool vbus_source_prepare(void* ctx) {
+    Power* power = ctx;
+    return power_bq2579x_set_otg_params(power, 5000, 1500);
+}
+
 static bool vbus_source_set(void* ctx, bool enable) {
     Power* power = ctx;
-    if(enable) {
-        return power_bq2579x_set_otg_params(power, 5000, 1500) && power_bq2579x_otg_enable(power, true);
-    }
-    return power_bq2579x_otg_enable(power, false);
+    return power_bq2579x_otg_enable(power, enable);
 }
 
 static bool vbus_discharge_set(void* ctx, bool enable) {
@@ -50,6 +52,8 @@ void example(void) {
 
     config.callback_context = furi_record_open(RECORD_POWER);
     config.vbus_source_set = vbus_source_set;
+    // Optional: the slow part of a switch-on, before the last look at VBUS.
+    config.vbus_source_prepare = vbus_source_prepare;
     // Optional: bleeds VBUS to vSafe0V after OTG goes off in a PR_Swap.
     // bq25792's internal 6 kOhm pull-down does for partners without a bleed.
     config.vbus_discharge_set = vbus_discharge_set;

@@ -18,9 +18,12 @@
 // tSrcTurnOn (PD R3.2 Table 7.24): the longest a source takes to bring VBUS
 // up.
 #define UCSI_PPM_PWR_VBUS_ON_MS   275u
-// How often an off the product refused, of the supply or of the discharge
-// path, is asked again.
-#define UCSI_PPM_PWR_OFF_RETRY_MS 10u
+// How often a switch the product refused is asked again: a passing fault is
+// over in milliseconds, a bus that is gone is not worth a hundred writes a
+// second.
+#define UCSI_PPM_PWR_RETRY_MS      10u
+#define UCSI_PPM_PWR_FAST_RETRIES  10u
+#define UCSI_PPM_PWR_SLOW_RETRY_MS 1000u
 // The longest a vSafe0V reading stands for the switch-on while CC is read
 // again after it: a VBUS-OK edge meanwhile restarts it anyway, and this
 // bounds the rest for a late worker.
@@ -29,8 +32,32 @@
 // has been reported ready and has settled.
 #define UCSI_PPM_PWR_CONFIRM_POLL_MS  10u
 
+// The discharge path as the product last confirmed it.
+typedef enum {
+    UcsiPpmPwrSwitchOff = 0,
+    UcsiPpmPwrSwitchOn,
+    // A write was refused: it may have taken or not.
+    UcsiPpmPwrSwitchUnknown,
+} UcsiPpmPwrSwitch;
+
 static uint32_t pwr_now_ms(const UcsiPpm* ppm) {
     return ppm->config.time_ms(ppm->config.hal_ctx);
+}
+
+static void pwr_retry_failed(const UcsiPpm* ppm, UcsiPpmPwrRetry* retry) {
+    if(retry->failures < UINT16_MAX) {
+        retry->failures++;
+    }
+    retry->at_ms = pwr_now_ms(ppm);
+}
+
+static uint32_t pwr_retry_left_ms(const UcsiPpm* ppm, const UcsiPpmPwrRetry* retry) {
+    if(retry->failures == 0u) {
+        return 0u;
+    }
+    const uint32_t wait = retry->failures <= UCSI_PPM_PWR_FAST_RETRIES ? UCSI_PPM_PWR_RETRY_MS : UCSI_PPM_PWR_SLOW_RETRY_MS;
+    const uint32_t since = (uint32_t)(pwr_now_ms(ppm) - retry->at_ms);
+    return since >= wait ? 0u : wait - since;
 }
 
 // The comparator's thresholds are steps of its DAC. One VBUS must be above is
@@ -165,7 +192,7 @@ static UcsiPpmPwrResult pwr_judge_cc(UcsiPpm* ppm, const UcsiPpmPhyCcSample* cc,
 }
 
 static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, const char** cc_reason);
-static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm);
+static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, const char** cc_reason);
 
 static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
 
@@ -276,8 +303,7 @@ static UcsiPpmPwrResult pwr_source_on_confirm(UcsiPpm* ppm, const char** cc_reas
     if(r != UcsiPpmPwrOk) {
         return r;
     }
-    pwr_source_on_cancel(ppm);
-    return pwr_supply_on(ppm);
+    return pwr_supply_on(ppm, cc_reason);
 }
 
 uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
@@ -302,15 +328,46 @@ uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
     return age > UCSI_PPM_PWR_VSAFE0V_AGE_MS ? 0u : UCSI_PPM_PWR_VSAFE0V_AGE_MS + 1u - age;
 }
 
-static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm) {
-    if(!ucsi_ppm_pwr_discharge(ppm, false)) {
-        // The switch-on asks again, made again from VBUS inside its caller's
-        // bound: until then the discharge stays wanted, so the tick does not
-        // take it off under a bus a leak would lift.
-        ppm->pwr_discharge_wanted = true;
-        UCSI_LOG_W(ppm, "supply on: the discharge path did not go off");
+// STATUS0 as it is after everything that blocks: the vSafe0V reading must
+// still stand, and VBUS and CC are judged anew. Not vSafe0V again: with the
+// discharge off a sink's leak may hold VBUS above it (docs/type-c.md §9).
+static UcsiPpmPwrResult pwr_last_look(UcsiPpm* ppm, const char** cc_reason) {
+    UcsiPpmPhyCcSample cc;
+    if(ucsi_ppm_phy_read_cc_sample(ppm, &cc) != UcsiPpmStatusOk) {
         return pwr_source_on_again(ppm);
     }
+    const UcsiPpmPwrResult r = pwr_judge_cc(ppm, &cc, cc_reason);
+    if(r == UcsiPpmPwrOk && (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms) > UCSI_PPM_PWR_VSAFE0V_AGE_MS) {
+        return pwr_source_on_again(ppm);
+    }
+    return r;
+}
+
+// Prepare, take the discharge off, look, switch: each of the first two may
+// block for as long as the product's bus takes, and nothing that does comes
+// after the look.
+static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, const char** cc_reason) {
+    if(ppm->config.vbus_source_prepare != NULL && !ppm->config.vbus_source_prepare(ppm->config.hal_ctx)) {
+        UCSI_LOG_W(ppm, "supply on: not prepared");
+        pwr_source_on_cancel(ppm);
+        return UcsiPpmPwrFailed;
+    }
+    const bool discharging = ppm->pwr_discharge_wanted;
+    UcsiPpmPwrResult r;
+    if(ucsi_ppm_pwr_discharge(ppm, false)) {
+        r = pwr_last_look(ppm, cc_reason);
+    } else {
+        r = pwr_source_on_again(ppm);
+    }
+    if(r != UcsiPpmPwrOk) {
+        // Made again from VBUS inside its caller's bound, with the discharge
+        // back on under a bus a leak would lift.
+        if(r == UcsiPpmPwrPending && discharging) {
+            (void)ucsi_ppm_pwr_discharge(ppm, true);
+        }
+        return r;
+    }
+    pwr_source_on_cancel(ppm);
     if(!ppm->config.gpio_write_vbus_source(ppm->config.hal_ctx, true)) {
         UCSI_LOG_W(ppm, "supply on: refused");
         // The refusal may have left it half on.
@@ -338,9 +395,14 @@ bool ucsi_ppm_pwr_source_off(UcsiPpm* ppm) {
             UCSI_LOG_W(ppm, "supply off: refused, asked again");
         }
         ppm->pwr_off_pending = true;
+        pwr_retry_failed(ppm, &ppm->pwr_off_retry);
         return false;
     }
+    if(ppm->pwr_off_pending) {
+        UCSI_LOG_W(ppm, "supply off: taken after %u refusals", (unsigned)ppm->pwr_off_retry.failures);
+    }
     ppm->pwr_off_pending = false;
+    ppm->pwr_off_retry.failures = 0u;
     return true;
 }
 
@@ -362,25 +424,34 @@ uint32_t ucsi_ppm_pwr_settle_remaining_ms(const UcsiPpm* ppm) {
     return since >= settle ? 0u : settle - since;
 }
 
-bool ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on) {
-    ppm->pwr_discharge_wanted = on;
-    if(ppm->config.gpio_write_vbus_discharge == NULL || ppm->pwr_discharge_on == on) {
-        return true;
-    }
-    // Refused or not, an on may have taken.
-    if(on) {
-        ppm->pwr_discharge_on = true;
-    }
-    if(!ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on)) {
-        UCSI_LOG_W(ppm, "discharge %s refused", on ? "on" : "off");
-        return false;
-    }
-    ppm->pwr_discharge_on = on;
-    return true;
+static bool pwr_discharge_owed(const UcsiPpm* ppm) {
+    return ppm->config.gpio_write_vbus_discharge != NULL &&
+           ppm->pwr_discharge_is != (uint8_t)(ppm->pwr_discharge_wanted ? UcsiPpmPwrSwitchOn : UcsiPpmPwrSwitchOff);
 }
 
-static bool pwr_discharge_off_owed(const UcsiPpm* ppm) {
-    return ppm->pwr_discharge_on && !ppm->pwr_discharge_wanted;
+bool ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on) {
+    if(ppm->pwr_discharge_wanted != on) {
+        // Another wish: asked at once.
+        ppm->pwr_discharge_wanted = on;
+        ppm->pwr_discharge_retry.failures = 0u;
+    }
+    if(!pwr_discharge_owed(ppm)) {
+        return true;
+    }
+    if(pwr_retry_left_ms(ppm, &ppm->pwr_discharge_retry) != 0u) {
+        return false;
+    }
+    if(!ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on)) {
+        if(ppm->pwr_discharge_retry.failures == 0u) {
+            UCSI_LOG_W(ppm, "discharge %s refused, asked again", on ? "on" : "off");
+        }
+        ppm->pwr_discharge_is = (uint8_t)UcsiPpmPwrSwitchUnknown;
+        pwr_retry_failed(ppm, &ppm->pwr_discharge_retry);
+        return false;
+    }
+    ppm->pwr_discharge_is = (uint8_t)(on ? UcsiPpmPwrSwitchOn : UcsiPpmPwrSwitchOff);
+    ppm->pwr_discharge_retry.failures = 0u;
+    return true;
 }
 
 void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
@@ -479,12 +550,10 @@ bool ucsi_ppm_pwr_on_vbus(UcsiPpm* ppm, bool vbus_ok) {
 }
 
 void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
-    if(ppm->pwr_off_pending) {
+    if(ppm->pwr_off_pending && pwr_retry_left_ms(ppm, &ppm->pwr_off_retry) == 0u) {
         (void)ucsi_ppm_pwr_source_off(ppm);
     }
-    if(pwr_discharge_off_owed(ppm)) {
-        (void)ucsi_ppm_pwr_discharge(ppm, false);
-    }
+    (void)ucsi_ppm_pwr_discharge(ppm, ppm->pwr_discharge_wanted);
     if(!ppm->pwr_source_on || ppm->pwr_vbus_up) {
         return;
     }
@@ -506,16 +575,24 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
 }
 
 uint32_t ucsi_ppm_pwr_next_timeout_ms(const UcsiPpm* ppm) {
-    if(ppm->pwr_off_pending || pwr_discharge_off_owed(ppm)) {
-        return UCSI_PPM_PWR_OFF_RETRY_MS;
+    uint32_t next = UCSI_PPM_NO_TIMEOUT;
+    if(ppm->pwr_off_pending) {
+        next = pwr_retry_left_ms(ppm, &ppm->pwr_off_retry);
+    }
+    if(pwr_discharge_owed(ppm)) {
+        const uint32_t discharge = pwr_retry_left_ms(ppm, &ppm->pwr_discharge_retry);
+        next = discharge < next ? discharge : next;
     }
     if(!ppm->pwr_source_on || ppm->pwr_vbus_up) {
-        return UCSI_PPM_NO_TIMEOUT;
+        return next;
     }
     const uint32_t since = (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_at_ms);
+    uint32_t up;
     if(since < UCSI_PPM_PWR_VBUS_ON_MS) {
-        return UCSI_PPM_PWR_VBUS_ON_MS - since;
+        up = UCSI_PPM_PWR_VBUS_ON_MS - since;
+    } else {
+        // The look's own deadline wakes us, the grace's end at the latest.
+        up = ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerVbusUp) ? ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerVbusUp) : 0u;
     }
-    // The look's own deadline wakes us, the grace's end at the latest.
-    return ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerVbusUp) ? ucsi_ppm_cmp_grace_left_ms(ppm, UcsiPpmCmpOwnerVbusUp) : 0u;
+    return up < next ? up : next;
 }

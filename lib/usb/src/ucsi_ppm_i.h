@@ -215,6 +215,12 @@ typedef struct {
     uint16_t ma;
 } UcsiPpmPeSnkBound;
 
+// A switch the product refused: how often, and when last.
+typedef struct {
+    uint16_t failures;
+    uint32_t at_ms;
+} UcsiPpmPwrRetry;
+
 struct UcsiPpm {
     UcsiPpmLifecycle lifecycle;
     UcsiPpmConfig config;
@@ -294,10 +300,12 @@ struct UcsiPpm {
     bool pwr_supply_ready;
     // The product refused an "off": asked again until it takes it.
     bool pwr_off_pending;
-    // The discharge path as asked, and whether it may be on: a refused off
-    // leaves it may-be-on and asked again.
+    UcsiPpmPwrRetry pwr_off_retry;
+    // The discharge path as asked, and as the product confirmed it
+    // (UcsiPpmPwrSwitch): a refused write leaves it unknown, asked again.
     bool pwr_discharge_wanted;
-    bool pwr_discharge_on;
+    uint8_t pwr_discharge_is;
+    UcsiPpmPwrRetry pwr_discharge_retry;
     // VBUS seen up since the supply went on at pwr_on_at_ms, first at
     // pwr_vbus_up_at_ms; until then the tick looks for it.
     uint32_t pwr_vbus_up_at_ms;

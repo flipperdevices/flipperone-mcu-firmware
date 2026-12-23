@@ -12453,7 +12453,7 @@ static bool test_tc_supply_that_stays_on_holds_error_recovery(void) {
     // A detach does not start detection over a supply still on either.
     ucsi_ppm_free(ppm);
     ppm = mock_src_ready_rp_1a5();
-    g_mock_vbus_source_off_fails = 2;
+    g_mock_vbus_source_off_fails = 1;
     simulate_comp_changed(ppm, true);
     TEST_ASSERT(g_mock_vbus_source_last);
     TEST_ASSERT(ucsi_ppm_get_connector_state(ppm) == UcsiPpmStateErrorRecovery);
@@ -18036,6 +18036,53 @@ static bool test_pwr_no_supply_onto_what_came_up_under_the_discharge_off(void) {
     return true;
 }
 
+// The product's preparation blocks too: it comes before the last look, and a
+// failed one gives no supply.
+static unsigned g_mock_prepare_calls;
+static bool g_mock_prepare_ok;
+static bool g_mock_prepare_vbus_up;
+static bool mock_vbus_source_prepare(void* ctx) {
+    (void)ctx;
+    g_mock_prepare_calls++;
+    if(g_mock_prepare_vbus_up) {
+        g_mock_vbus_leak_mv = 0u;
+        g_mock_vbus_mv = 5000u;
+    }
+    return g_mock_prepare_ok;
+}
+
+static bool test_pwr_supply_prepared_before_the_last_look(void) {
+    for(unsigned k = 0u; k < 3u; k++) {
+        UcsiPpm* ppm = mock_src_attach_leaking();
+        ppm->config.vbus_source_prepare = mock_vbus_source_prepare;
+        g_mock_prepare_calls = 0u;
+        g_mock_prepare_ok = k != 1u;
+        g_mock_prepare_vbus_up = k == 2u;
+        TEST_ASSERT(mock_src_attached_within(ppm, 600u) == (k == 0u));
+        TEST_ASSERT(g_mock_prepare_calls == 1u);
+        TEST_ASSERT(g_mock_vbus_source_ons == (k == 0u ? 1u : 0u));
+        if(k == 1u) {
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// An off that takes longer than a vSafe0V reading stands: that reading gives
+// no supply.
+static bool test_pwr_no_supply_on_a_reading_the_discharge_off_outlasted(void) {
+    UcsiPpm* ppm = mock_src_attach_leaking();
+    g_mock_discharge_off_ms = 25u;
+    TEST_ASSERT(!mock_src_attached_within(ppm, 400u));
+    TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+    // The next one is quick.
+    g_mock_discharge_off_ms = 0u;
+    TEST_ASSERT(mock_src_attached_within(ppm, 200u));
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // A frame on the line, or a look that fails, right after the discharge went
 // off: the checks start over, the discharge back on under the leak.
 static bool test_pwr_discharge_back_on_when_the_last_look_does_not_count(void) {
@@ -19038,6 +19085,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
     TEST_ENTRY(test_pwr_no_supply_onto_what_came_up_under_the_discharge_off),
+    TEST_ENTRY(test_pwr_supply_prepared_before_the_last_look),
+    TEST_ENTRY(test_pwr_no_supply_on_a_reading_the_discharge_off_outlasted),
     TEST_ENTRY(test_pwr_discharge_back_on_when_the_last_look_does_not_count),
     TEST_ENTRY(test_pwr_one_refused_discharge_write_keeps_the_attach),
     TEST_ENTRY(test_pwr_refused_offs_back_off),

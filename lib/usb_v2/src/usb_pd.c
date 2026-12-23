@@ -225,6 +225,11 @@ static bool usb_pd_hal_vbus_source(void* context, bool enable) {
     return instance->config.vbus_source_set(instance->config.callback_context, enable);
 }
 
+static bool usb_pd_hal_vbus_source_prepare(void* context) {
+    UsbPd* instance = context;
+    return instance->config.vbus_source_prepare(instance->config.callback_context);
+}
+
 static bool usb_pd_hal_vbus_discharge(void* context, bool enable) {
     UsbPd* instance = context;
     return instance->config.vbus_discharge_set(instance->config.callback_context, enable);
@@ -360,6 +365,7 @@ static void usb_pd_fill_ppm_config(UsbPd* instance, UcsiPpmConfig* out) {
     out->i2c_write_by = usb_pd_hal_i2c_write_by;
     out->i2c_write_read = usb_pd_hal_i2c_write_read;
     out->gpio_write_vbus_source = usb_pd_hal_vbus_source;
+    out->vbus_source_prepare = instance->config.vbus_source_prepare ? usb_pd_hal_vbus_source_prepare : NULL;
     out->gpio_write_vbus_discharge = instance->config.vbus_discharge_set ? usb_pd_hal_vbus_discharge : NULL;
     out->vbus_read_mv = instance->config.vbus_read_mv ? usb_pd_hal_vbus_read_mv : NULL;
     out->vbus_read_age_ms = instance->config.vbus_read_age_ms;

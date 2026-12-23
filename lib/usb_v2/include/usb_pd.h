@@ -55,11 +55,17 @@ typedef struct {
  * Recovery. A refused stop is asked again until it takes. */
 typedef bool (*UsbPdVbusSourceFn)(void* context, bool enable);
 
+/** What vbus_source_set(true) needs written first. Called before the port's
+ * last look at VBUS and CC, so that only the switch itself comes after it;
+ * vbus_source_set(true) may not follow. False fails the switch-on, as a false
+ * from vbus_source_set(true) does. Worker thread. */
+typedef bool (*UsbPdVbusSourcePrepareFn)(void* context);
+
 /** Switch the VBUS discharge path. On while VBUS drains to vSafe0V after
  * vbus_source_set(false) in a source-to-sink PR_Swap or a Hard Reset as
  * source, off once VBUS is low or the wait gave up. Worker thread. Return
- * false when the switch did not take: an off is asked again, and
- * vbus_source_set(true) is not called until one takes. */
+ * false when the switch did not take: it is asked again, and
+ * vbus_source_set(true) is not called until an off takes. */
 typedef bool (*UsbPdVbusDischargeFn)(void* context, bool enable);
 
 /** Read VBUS as the product measures it (the charger's ADC), in mV. Tells
@@ -136,6 +142,8 @@ typedef struct {
     void* callback_context;
     /** Required. */
     UsbPdVbusSourceFn vbus_source_set;
+    /** Optional. */
+    UsbPdVbusSourcePrepareFn vbus_source_prepare;
     /** Optional. */
     UsbPdVbusDischargeFn vbus_discharge_set;
     /** Optional. */
