@@ -26,7 +26,7 @@ The default is `f2`. Each board has its own presets: [Building.md](Building.md#p
 
 A descriptor only declares data — which target it is based on, and which sources and include directories make up the firmware. It must not create CMake targets. That is what keeps inheritance a matter of editing lists.
 
-Everything that does not vary between boards stays in the top-level [CMakeLists.txt](../CMakeLists.txt): the Pico board, compile definitions, linked libraries, flash layout, NVM bank size. Move a knob into the API only once a board actually needs a different value for it.
+Everything that does not vary between boards stays in the top-level [CMakeLists.txt](../CMakeLists.txt): the Pico board, compile definitions, linked libraries, flash layout. Move a knob into the API only once a board actually needs a different value for it.
 
 ## Inheritance
 
