@@ -153,18 +153,20 @@ bool headphones_update(HeadphonesStatus* status) {
 
     uint16_t adc_value = furi_hal_adc_read(headphones_instance->headphone_key_pin);
     uint8_t double_check = HEADPHONES_ADC_DOUBLE_CHECK;
+    bool stable_pair = false;
 
     do {
         furi_delay_ms(HEADPHONES_ADC_DEBOUNCE_MS);
         uint16_t adc_value_temp = furi_hal_adc_read(headphones_instance->headphone_key_pin);
         if(ADC_DIFF(adc_value, adc_value_temp) < HEADPHONES_ADC_VALUE_DELTA) {
+            stable_pair = true;
             break;
         } else {
             adc_value = adc_value_temp;
         }
     } while(double_check--);
 
-    if(double_check == 0) {
+    if(!stable_pair) {
         HEADPHONES_DEBUG(TAG, "ADC value fluctuating too much, ignoring this reading. Last stable value: %u", adc_value);
         return false;
     }
