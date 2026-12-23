@@ -30,7 +30,10 @@ void furi_hal_otp_release(void) {
 static int furi_hal_otp_access(void* buf, uint32_t len, uint32_t flags) {
     otp_cmd_t cmd = {.flags = flags};
     furi_hal_otp_acquire();
+    // The bootrom can fault if another thread writes flash during this call
+    furi_kernel_lock();
     int rc = rom_func_otp_access(buf, len, cmd);
+    furi_kernel_unlock();
     furi_hal_otp_release();
     return rc;
 }
@@ -172,10 +175,13 @@ bool furi_hal_otp_rows_match(FuriHalOtpRows rows) {
 }
 
 bool furi_hal_otp_rows_write(FuriHalOtpRows rows) {
-    int rc = furi_hal_otp_access((void*)rows.values, rows.count * sizeof(uint16_t), rows.row | OTP_CMD_ECC_BITS | OTP_CMD_WRITE_BITS);
-    if(rc != BOOTROM_OK) {
-        FURI_LOG_E(TAG, "ECC write from row 0x%04x failed: %d", rows.row, rc);
-        return false;
+    // One row per call keeps each scheduler pause short
+    for(uint16_t i = 0; i < rows.count; i++) {
+        int rc = furi_hal_otp_access((void*)&rows.values[i], sizeof(uint16_t), (rows.row + i) | OTP_CMD_ECC_BITS | OTP_CMD_WRITE_BITS);
+        if(rc != BOOTROM_OK) {
+            FURI_LOG_E(TAG, "ECC write of row 0x%04x failed: %d", rows.row + i, rc);
+            return false;
+        }
     }
     return true;
 }
