@@ -364,6 +364,11 @@ static UcsiPpmPwrResult pwr_last_look(UcsiPpm* ppm, const char** cc_reason) {
 // block for as long as the product's bus takes, and nothing that does comes
 // after the look.
 static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, const char** cc_reason) {
+    const bool discharge_on = ppm->config.gpio_write_vbus_discharge != NULL && ppm->pwr_discharge_is != (uint8_t)UcsiPpmPwrSwitchOff;
+    if(discharge_on && pwr_retry_left_ms(ppm, &ppm->pwr_discharge_retry[0]) != 0u) {
+        // Its off, refused before, is not due yet: nothing to prepare for.
+        return pwr_source_on_again(ppm);
+    }
     if(ppm->config.vbus_source_prepare != NULL && !ppm->config.vbus_source_prepare(ppm->config.hal_ctx)) {
         UCSI_LOG_W(ppm, "supply on: not prepared");
         pwr_source_on_cancel(ppm);
@@ -447,27 +452,24 @@ static bool pwr_discharge_owed(const UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_pwr_discharge(UcsiPpm* ppm, bool on) {
-    if(ppm->pwr_discharge_wanted != on) {
-        // Another wish: asked at once.
-        ppm->pwr_discharge_wanted = on;
-        ppm->pwr_discharge_retry.failures = 0u;
-    }
+    UcsiPpmPwrRetry* retry = &ppm->pwr_discharge_retry[on ? 1u : 0u];
+    ppm->pwr_discharge_wanted = on;
     if(!pwr_discharge_owed(ppm)) {
         return true;
     }
-    if(pwr_retry_left_ms(ppm, &ppm->pwr_discharge_retry) != 0u) {
+    if(pwr_retry_left_ms(ppm, retry) != 0u) {
         return false;
     }
     if(!ppm->config.gpio_write_vbus_discharge(ppm->config.hal_ctx, on)) {
-        if(ppm->pwr_discharge_retry.failures == 0u) {
+        if(retry->failures == 0u) {
             UCSI_LOG_W(ppm, "discharge %s refused, asked again", on ? "on" : "off");
         }
         ppm->pwr_discharge_is = (uint8_t)UcsiPpmPwrSwitchUnknown;
-        pwr_retry_failed(ppm, &ppm->pwr_discharge_retry);
+        pwr_retry_failed(ppm, retry);
         return false;
     }
     ppm->pwr_discharge_is = (uint8_t)(on ? UcsiPpmPwrSwitchOn : UcsiPpmPwrSwitchOff);
-    ppm->pwr_discharge_retry.failures = 0u;
+    retry->failures = 0u;
     return true;
 }
 
@@ -478,6 +480,8 @@ void ucsi_ppm_pwr_teardown(UcsiPpm* ppm) {
     if(ppm->pwr_source_on || ppm->pwr_off_pending) {
         (void)ucsi_ppm_pwr_source_off(ppm);
     }
+    // The port is let go: asked at once, however often refused before.
+    ppm->pwr_discharge_retry[0].failures = 0u;
     (void)ucsi_ppm_pwr_discharge(ppm, false);
 }
 
@@ -597,7 +601,7 @@ uint32_t ucsi_ppm_pwr_next_timeout_ms(const UcsiPpm* ppm) {
         next = pwr_retry_left_ms(ppm, &ppm->pwr_off_retry);
     }
     if(pwr_discharge_owed(ppm)) {
-        const uint32_t discharge = pwr_retry_left_ms(ppm, &ppm->pwr_discharge_retry);
+        const uint32_t discharge = pwr_retry_left_ms(ppm, &ppm->pwr_discharge_retry[ppm->pwr_discharge_wanted ? 1u : 0u]);
         next = discharge < next ? discharge : next;
     }
     if(!ppm->pwr_source_on || ppm->pwr_vbus_up) {

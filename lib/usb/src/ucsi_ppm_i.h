@@ -305,7 +305,9 @@ struct UcsiPpm {
     // (UcsiPpmPwrSwitch): a refused write leaves it unknown, asked again.
     bool pwr_discharge_wanted;
     uint8_t pwr_discharge_is;
-    UcsiPpmPwrRetry pwr_discharge_retry;
+    // Refusals of each, off and on, since the last one of its own that took:
+    // a switch-on alternates them.
+    UcsiPpmPwrRetry pwr_discharge_retry[2];
     // VBUS seen up since the supply went on at pwr_on_at_ms, first at
     // pwr_vbus_up_at_ms; until then the tick looks for it.
     uint32_t pwr_vbus_up_at_ms;
