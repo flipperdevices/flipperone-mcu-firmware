@@ -13476,13 +13476,11 @@ static bool test_prl_collision_answer_goes_first_then_retry(void) {
 
     TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) == 1u);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u) == 0u);
-    TEST_ASSERT(ppm->prl_tx_retry_pending);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
 
     simulate_tx_success(ppm);
 
     TEST_ASSERT(count_fifo_bursts_by_msg_type(0x09u) == 1u);
-    TEST_ASSERT(!ppm->prl_tx_retry_pending);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
 
     ucsi_ppm_free(ppm);
@@ -18305,6 +18303,7 @@ static UcsiPpm* mock_our_ams_begun(TestOurs which, bool refused, uint8_t* type) 
     ppm->accept_pr_swap = true;
     g_mock_time_ms += 30; // nothing of the last exchange still in flight
     if(refused) g_mock_fifos_nack_count = 1000;
+    mock_txns_reset();
     switch(which) {
     case TestOursDrSwap:
         *type = PD_MSG_TYPE_DR_SWAP;
@@ -18326,11 +18325,11 @@ static UcsiPpm* mock_our_ams_begun(TestOurs which, bool refused, uint8_t* type) 
         *type = PD_MSG_TYPE_SOURCE_CAPS_DATA;
         break;
     }
-    if(which == TestOursPrSwapToSink || which == TestOursSourceCaps) {
+    if(which == TestOursPrSwapToSink) {
         ucsi_ppm_tick(ppm);
         g_mock_time_ms += 25; // tSinkTx
-        ucsi_ppm_tick(ppm);
     }
+    if(ppm->tc_role_is_src) ucsi_ppm_tick(ppm);
     return ppm;
 }
 
@@ -18462,6 +18461,80 @@ static bool test_pe_crossed_ams_does_not_displace_a_later_request(void) {
         TEST_ASSERT(((ppm->error_info & UCSI_PPM_ERR_CC_COMMUNICATION) != 0u) == (k == 0u));
         ucsi_ppm_free(ppm);
     }
+    return true;
+}
+
+// A Request taken back while a later request holds the slot is asked again
+// after it, and nothing is lost; one whose OPM was reset is not asked again.
+static bool test_pe_request_taken_back_is_asked_again_after_a_later_one(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        const bool orphaned = k != 0u;
+        uint8_t ours;
+        UcsiPpm* ppm = mock_our_ams_begun(TestOursRequest, true, &ours);
+        if(orphaned) {
+            ucsi_ppm_pe_opm_reset(ppm);
+        } else {
+            TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+        }
+        ppm->error_info = 0u;
+        g_mock_fifos_nack_count = 0;
+        mock_txns_reset();
+        simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+        TestCrossing seen = {0};
+        if(!orphaned) {
+            watch_crossing(ppm, PD_MSG_TYPE_DR_SWAP, PD_MSG_TYPE_WAIT, 60u, &seen);
+            TEST_ASSERT(seen.answers == 1u && seen.ours == 1u);
+            simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+            seen = (TestCrossing){0};
+        }
+        watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 200u, &seen);
+        TEST_ASSERT(seen.ours == (orphaned ? 0u : 1u));
+        TEST_ASSERT(ppm->error_info == 0u);
+        TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// An advertisement taken back never reached the partner: with the old list
+// set again there is nothing to send.
+static bool test_pe_source_caps_taken_back_are_not_the_partners(void) {
+    uint8_t ours;
+    UcsiPpm* ppm = mock_our_ams_begun(TestOursSourceCaps, true, &ours);
+    const UcsiPpmPdoList old = ppm->pe_src_caps_seen;
+    g_mock_fifos_nack_count = 0;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    send_set_pdos(ppm, true, old.pdos, old.count);
+    mock_txns_reset();
+    TestCrossing seen = {0};
+    watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 60u, &seen);
+    TEST_ASSERT(seen.ours == 0u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSrcReady);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The collision past the last retry comes with the partner's message: it is
+// answered and ours starts anew, no Soft_Reset for a frame taken back.
+static bool test_pe_last_collision_with_a_message_is_no_give_up(void) {
+    uint8_t ours;
+    UcsiPpm* ppm = mock_our_ams_begun(TestOursDrSwap, false, &ours);
+    for(unsigned i = 0u; i < 3u; i++) {
+        mock_txns_reset();
+        g_mock_time_ms++;
+        simulate_collision_alone(ppm);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(ours) >= 0);
+    }
+    mock_txns_reset();
+    g_mock_time_ms++;
+    simulate_collision_with_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeWaitForSoftResetAccept);
+    TestCrossing seen = {0};
+    watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 60u, &seen);
+    TEST_ASSERT(seen.answers == 1u && seen.ours == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse);
+    ucsi_ppm_free(ppm);
     return true;
 }
 
@@ -18618,13 +18691,12 @@ static bool test_pe_partner_message_before_our_ams_started_is_handled_as_in_read
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SOFT_RESET) < 0);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
-    TEST_ASSERT(ppm->prl_tx_retry_pending); // the Request, parked
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
 
     mock_txns_reset();
     simulate_tx_success(ppm);
     TEST_ASSERT(count_fifo_bursts_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) == 1u);
-    TEST_ASSERT(!ppm->prl_tx_retry_pending);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -19378,6 +19450,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_answer_goes_before_our_crossed_first_message),
     TEST_ENTRY(test_pe_unsent_first_message_waits_for_sink_tx_ok),
     TEST_ENTRY(test_pe_crossed_ams_does_not_displace_a_later_request),
+    TEST_ENTRY(test_pe_request_taken_back_is_asked_again_after_a_later_one),
+    TEST_ENTRY(test_pe_source_caps_taken_back_are_not_the_partners),
+    TEST_ENTRY(test_pe_last_collision_with_a_message_is_no_give_up),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),

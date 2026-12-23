@@ -155,6 +155,7 @@ static const char* pe_deferred_ams_name(PeDeferredAms kind) {
 
 static bool pe_ams_start_allowed(const UcsiPpm* ppm);
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp);
+static void pe_park_begun_ams(UcsiPpm* ppm, PeDeferredAms kind);
 static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm);
 static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm);
 static uint8_t pe_partner_query_next(const UcsiPpm* ppm);
@@ -898,6 +899,23 @@ static void pe_send_request(UcsiPpm* ppm) {
     }
 }
 
+// Our Request comes to nothing and the contract stands: back to it, and its
+// RDO is asked again in tSinkRequest where `again`.
+static void pe_snk_request_undone(UcsiPpm* ppm, bool again) {
+    // The source stays where it was.
+    ppm->pe_snk_moving.active = false;
+    ppm->pe_snk_transition_check_due = false;
+    const uint32_t asked_rdo = ppm->pe_current_rdo;
+    ppm->pe_requested_pdo_index = ppm->pe_contract.pdo_index;
+    ppm->pe_current_rdo = ppm->pe_contract.rdo;
+    pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
+    if(again) {
+        ppm->pe_snk_request_retry_pending = true;
+        ppm->pe_snk_request_retry_rdo = asked_rdo;
+        pe_arm_timer(ppm);
+    }
+}
+
 static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
     if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
         return UcsiPpmStatusInvalidArg;
@@ -1465,11 +1483,7 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
             const bool dr_swap = ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse;
             UCSI_LOG_I(ppm, "source re-advertised during our %s, swap parked until the new contract", dr_swap ? "DR_Swap" : "PR_Swap");
             (void)ucsi_ppm_prl_drop_unsent(ppm, dr_swap ? PD_MSG_TYPE_DR_SWAP : PD_MSG_TYPE_PR_SWAP, false);
-            if(dr_swap) {
-                (void)pe_defer_ams(ppm, PeDeferredAmsDrSwap, 0u, !ppm->pe_data_role_is_dfp);
-            } else {
-                (void)pe_defer_ams(ppm, PeDeferredAmsPrSwapToSource, 0u, false);
-            }
+            pe_park_begun_ams(ppm, dr_swap ? PeDeferredAmsDrSwap : PeDeferredAmsPrSwapToSource);
         }
         // Inside a contract a different list is a Supported Provider
         // Capabilities Change for the OPM (UCSI 3.0 Table 6-44 bit 5).
@@ -1784,29 +1798,111 @@ static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
     }
 }
 
+// An AMS of ours whose first message has gone nowhere, back to the parking
+// slot. A request the OPM made since holds the slot and stays: ours is
+// reported lost, unless the later one asks for the same.
+static void pe_park_begun_ams(UcsiPpm* ppm, PeDeferredAms kind) {
+    const PeDeferredAms parked = (PeDeferredAms)ppm->pe_deferred_ams;
+    if(parked == PeDeferredAmsNone || parked == PeDeferredAmsPartnerCaps) {
+        ppm->pe_ams_opm = false;
+        (void)pe_defer_ams(ppm, kind, 0u, kind == PeDeferredAmsDrSwap && !ppm->pe_data_role_is_dfp);
+        return;
+    }
+    if(parked == kind) {
+        ppm->pe_ams_opm = false;
+        return;
+    }
+    UCSI_LOG_W(ppm, "%s dropped: %s waits already", pe_deferred_ams_name(kind), pe_deferred_ams_name(parked));
+    pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
+}
+
+// PRL_Tx_Discard_Message for the first message of an AMS of ours (PD R3.2
+// §7.2, docs/policy-engine.md §6): one the partner has not been sent is taken
+// back, the engine is in Ready, and the AMS begins anew under the rules of any
+// other. False when there is none, or it may have been sent.
+static bool pe_take_back_first_message(UcsiPpm* ppm) {
+    if(!ppm->pe_contract.in_place || pe_in_ready(ppm) || ppm->pe_ams_started) {
+        return false;
+    }
+    PeDeferredAms kind = PeDeferredAmsNone;
+    switch(ppm->pe_state) {
+    case(int)UcsiPpmPeWaitForDrSwapResponse:
+        kind = PeDeferredAmsDrSwap;
+        break;
+    case(int)UcsiPpmPePrSwapSnkSendSwap:
+        kind = PeDeferredAmsPrSwapToSource;
+        break;
+    case(int)UcsiPpmPePrSwapSrcSendSwap:
+        kind = PeDeferredAmsPrSwapToSink;
+        break;
+    case(int)UcsiPpmPeSrcReadvertise:
+        kind = PeDeferredAmsSrcCaps;
+        break;
+    case(int)UcsiPpmPeSnkWaitForAccept:
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        break;
+    default:
+        return false;
+    }
+    if(!ucsi_ppm_prl_drop_unsent_ams_first(ppm)) {
+        return false;
+    }
+    UCSI_LOG_I(ppm, "first message of %s not sent, taken back", pe_state_str(ppm->pe_state));
+    if(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept) {
+        pe_snk_request_undone(ppm, !ppm->pe_snk_request_orphaned);
+        // The source refused nothing: no tSinkRequest to wait, unless another
+        // request has the slot.
+        const PeDeferredAms parked = (PeDeferredAms)ppm->pe_deferred_ams;
+        if(ppm->pe_snk_request_retry_pending && (parked == PeDeferredAmsNone || parked == PeDeferredAmsPartnerCaps)) {
+            ppm->pe_snk_request_retry_pending = false;
+            (void)pe_defer_ams(ppm, PeDeferredAmsRequestRetry, 0u, false);
+        }
+        return true;
+    }
+    if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps) {
+        ppm->pe_partner_snk_known = false;
+    } else if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps) {
+        ppm->pe_partner_src_known = false;
+    } else if(ppm->pe_state == (int)UcsiPpmPeSrcReadvertise) {
+        ppm->pe_src_caps_sent_unseen = false;
+    }
+    pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+    if(kind != PeDeferredAmsNone) {
+        pe_park_begun_ams(ppm, kind);
+    }
+    return true;
+}
+
 // A swap of the partner's that crossed the first message of an AMS of ours.
-// Our own capability query gives way: it is taken back, to be asked again
-// later, and the swap is handled from Ready. Any other AMS keeps its state
-// and goes on after the answer, which can then only be Wait, or Reject for a
-// VCONN_Swap, refused in any case. True when answered here.
+// Our own capability query gives way, to be asked again later, and the swap
+// is handled from Ready. Any other AMS is still wanted and starts after the
+// answer, which can then only be Wait, or Reject for a VCONN_Swap, refused in
+// any case. True when answered here.
 static bool pe_swap_crossed_ours(UcsiPpm* ppm, uint8_t type) {
     if(!ppm->pe_contract.in_place || pe_in_ready(ppm) || ppm->pe_ams_started) {
         return false;
     }
     switch(ppm->pe_state) {
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
-        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_GET_SINK_CAP, false);
-        ppm->pe_partner_snk_known = false;
-        break;
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
-        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, false);
-        ppm->pe_partner_src_known = false;
+        if(pe_take_back_first_message(ppm)) {
+            return false;
+        }
+        // Its verdict may be lost, and its answer with it.
+        if(ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps) {
+            ppm->pe_partner_snk_known = false;
+        } else {
+            ppm->pe_partner_src_known = false;
+        }
         break;
     case(int)UcsiPpmPeSnkWaitForAccept:
     case(int)UcsiPpmPeSrcReadvertise:
     case(int)UcsiPpmPeWaitForDrSwapResponse:
     case(int)UcsiPpmPePrSwapSnkSendSwap:
     case(int)UcsiPpmPePrSwapSrcSendSwap:
+        // Before the answer: a frame at the head of the queue would go first.
+        (void)pe_take_back_first_message(ppm);
         (void)pe_send_control(ppm, type == PD_MSG_TYPE_VCONN_SWAP ? PD_MSG_TYPE_REJECT : PD_MSG_TYPE_WAIT);
         return true;
     default:
@@ -1958,17 +2054,12 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             }
             // With one, it stands. After a Wait the same Request goes again
             // after tSinkRequest.
-            const uint32_t asked_rdo = ppm->pe_current_rdo;
-            ppm->pe_requested_pdo_index = ppm->pe_contract.pdo_index;
-            ppm->pe_current_rdo = ppm->pe_contract.rdo;
-            pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
-            if(type == PD_MSG_TYPE_WAIT && ppm->pe_snk_request_orphaned) {
-                UCSI_LOG_I(ppm, "wait: the opm that asked was reset, not asked again");
-            } else if(type == PD_MSG_TYPE_WAIT) {
+            const bool again = type == PD_MSG_TYPE_WAIT && !ppm->pe_snk_request_orphaned;
+            pe_snk_request_undone(ppm, again);
+            if(again) {
                 UCSI_LOG_I(ppm, "wait: request again in %u ms", (unsigned)UCSI_PPM_PE_SINK_REQUEST_MS);
-                ppm->pe_snk_request_retry_pending = true;
-                ppm->pe_snk_request_retry_rdo = asked_rdo;
-                pe_arm_timer(ppm);
+            } else if(type == PD_MSG_TYPE_WAIT) {
+                UCSI_LOG_I(ppm, "wait: the opm that asked was reset, not asked again");
             } else {
                 UCSI_LOG_I(
                     ppm,
@@ -2337,6 +2428,19 @@ static bool pe_unexpected_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     return true;
 }
 
+// A message with no place in an AMS of ours, that opens one of the partner's.
+// A swap is told apart later (pe_swap_crossed_ours): its answer depends on
+// what of ours it crossed.
+static bool pe_begins_partner_ams(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    bool expected, started;
+    PeProtocolErrorResponse response;
+    if(!pe_message_place(ppm, msg, &expected, &started, &response) || expected) {
+        return false;
+    }
+    const bool control = (msg->header & PD_HDR_EXTENDED_BIT) == 0u && msg->object_count == 0u;
+    return !control || pe_control_needs_reply((uint8_t)(msg->header & PD_HDR_MSG_TYPE_MASK));
+}
+
 bool ucsi_ppm_pe_on_tx_preempted(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // A message with a place in the AMS under way makes our frame moot and is
     // handled in its stead (Source_Capabilities over our Request, for one).
@@ -2416,6 +2520,10 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 
     if(pe_unexpected_message(ppm, msg)) {
         return;
+    }
+    // The partner's AMS came first, and is answered before ours begins.
+    if(pe_begins_partner_ams(ppm, msg)) {
+        (void)pe_take_back_first_message(ppm);
     }
 
     // Extended Message types are a namespace of their own (PD R3.2 §6.5):
@@ -3307,6 +3415,11 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm) {
 void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     if(pe_dr_swap_accept_remaining_ms(ppm) == 0u) {
         pe_dr_swap_commit(ppm);
+    }
+    // Rp went to SinkTxNG with our first message still unsent: it waits for
+    // SinkTxOk like one not begun.
+    if(!ucsi_ppm_tc_sink_tx_allowed(ppm)) {
+        (void)pe_take_back_first_message(ppm);
     }
     // Before the switch: replaying a parked AMS moves us out of Ready.
     pe_run_deferred_ams(ppm);

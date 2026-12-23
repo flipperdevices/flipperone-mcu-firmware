@@ -483,6 +483,7 @@ struct UcsiPpm {
     bool prl_ids_restart_due;
     bool prl_ids_restart_written; // that frame has been given to the chip
     uint16_t prl_tx_give_up_header;
+    bool prl_tx_give_up_ams_first;
     // The header of the frame the transmit verdict being delivered to PE is
     // about: the one in flight for the chip's verdicts, the one given up on
     // for ours. Not the last frame written: a frame the chip never took has

@@ -49,6 +49,8 @@ bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms);
 // to the chip: queued, parked for a retry, or given up on after collisions
 // with PE not yet told. The frame in flight stays. True when there was one.
 bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data);
+// The same for the first message of an AMS of ours, whatever its type.
+bool ucsi_ppm_prl_drop_unsent_ams_first(UcsiPpm* ppm);
 
 // Takes back every frame not yet written to the chip, for an AMS that ended
 // without them (docs/protocol.md §5). The frame in flight stays; its verdict

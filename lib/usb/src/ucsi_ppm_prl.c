@@ -290,7 +290,17 @@ bool ucsi_ppm_prl_tx_verdict_is_for(const UcsiPpm* ppm, uint8_t msg_type, bool d
     return prl_header_is(ppm->prl_tx_verdict_header, msg_type, data);
 }
 
-bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
+typedef struct {
+    bool ams_first; // any first message of an AMS of ours; else by type
+    uint8_t msg_type;
+    bool data;
+} PrlFrameMatch;
+
+static bool prl_frame_matches(const PrlFrameMatch* match, uint16_t header, bool ams_first) {
+    return match->ams_first ? ams_first : prl_header_is(header, match->msg_type, match->data);
+}
+
+static bool prl_drop_matching(UcsiPpm* ppm, const PrlFrameMatch* match) {
     bool any = false;
     // The queue is rebuilt in place, the frames that stay keeping their order.
     const uint8_t count = ppm->prl_tx_queue_count;
@@ -298,7 +308,7 @@ bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
     uint8_t kept = 0u;
     for(uint8_t i = 0; i < count; ++i) {
         const UcsiPpmPhyPdMsg* msg = &ppm->prl_tx_queue[(head + i) % UCSI_PPM_PRL_TX_QUEUE_LEN];
-        if(prl_header_is(msg->header, msg_type, data)) {
+        if(prl_frame_matches(match, msg->header, msg->ams_first)) {
             any = true;
             // The refusal was of the head: the next one starts its own count.
             if(i == 0u) {
@@ -310,7 +320,7 @@ bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
         kept++;
     }
     ppm->prl_tx_queue_count = kept;
-    if(ppm->prl_tx_retry_pending && prl_header_is(ppm->prl_tx_retry_msg.header, msg_type, data)) {
+    if(ppm->prl_tx_retry_pending && prl_frame_matches(match, ppm->prl_tx_retry_msg.header, ppm->prl_tx_retry_msg.ams_first)) {
         any = true;
         ppm->prl_tx_retry_pending = false;
         ppm->prl_tx_collisions = 0u;
@@ -318,11 +328,21 @@ bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
             ppm->prl_tx_refused = false;
         }
     }
-    if(ppm->prl_tx_give_up_pending && prl_header_is(ppm->prl_tx_give_up_header, msg_type, data)) {
+    if(ppm->prl_tx_give_up_pending && prl_frame_matches(match, ppm->prl_tx_give_up_header, ppm->prl_tx_give_up_ams_first)) {
         any = true;
         ppm->prl_tx_give_up_pending = false;
     }
     return any;
+}
+
+bool ucsi_ppm_prl_drop_unsent(UcsiPpm* ppm, uint8_t msg_type, bool data) {
+    const PrlFrameMatch match = {.msg_type = msg_type, .data = data};
+    return prl_drop_matching(ppm, &match);
+}
+
+bool ucsi_ppm_prl_drop_unsent_ams_first(UcsiPpm* ppm) {
+    const PrlFrameMatch match = {.ams_first = true};
+    return prl_drop_matching(ppm, &match);
 }
 
 void ucsi_ppm_prl_cancel_unsent(UcsiPpm* ppm) {
@@ -496,14 +516,15 @@ static void prl_deliver_give_up(UcsiPpm* ppm) {
     ucsi_ppm_pe_handle_phy_event(ppm, &fail);
 }
 
-static void prl_give_up_after_drain(UcsiPpm* ppm, uint16_t header) {
+static void prl_give_up_after_drain(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     if(ppm->prl_tx_give_up_pending) {
         // One collision a pump, and the give-up is delivered after its drain.
         UCSI_LOG_W(ppm, "give-up of type=0x%02X already pending", (unsigned)(ppm->prl_tx_give_up_header & MSG_HDR_MSG_TYPE_MASK));
         return;
     }
     ppm->prl_tx_give_up_pending = true;
-    ppm->prl_tx_give_up_header = header;
+    ppm->prl_tx_give_up_header = msg->header;
+    ppm->prl_tx_give_up_ams_first = msg->ams_first;
 }
 
 // The frame in flight collided, or the partner spoke in place of its GoodCRC:
@@ -526,7 +547,7 @@ static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
             why,
             (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
             (unsigned)(ppm->prl_tx_retry_msg.header & MSG_HDR_MSG_TYPE_MASK));
-        prl_give_up_after_drain(ppm, ppm->prl_tx_inflight_msg.header);
+        prl_give_up_after_drain(ppm, &ppm->prl_tx_inflight_msg);
         return;
     }
 
@@ -538,7 +559,7 @@ static void prl_park_inflight_for_retry(UcsiPpm* ppm, const char* why) {
             (unsigned)(ppm->prl_tx_inflight_msg.header & MSG_HDR_MSG_TYPE_MASK),
             (unsigned)ppm->prl_tx_collisions);
         ppm->prl_tx_collisions = 0u;
-        prl_give_up_after_drain(ppm, ppm->prl_tx_inflight_msg.header);
+        prl_give_up_after_drain(ppm, &ppm->prl_tx_inflight_msg);
         return;
     }
 
