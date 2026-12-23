@@ -312,7 +312,7 @@ static void tc_try_commit_attached(UcsiPpm* ppm) {
         // look answers; a CC or VBUS event meanwhile starts it over. Above
         // vSafe0V the tick asks again with the discharge path on.
         const char* cc_reason = NULL;
-        switch(ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnAttach, NULL, &cc_reason)) {
+        switch(ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnAttach, NULL, NULL, &cc_reason)) {
         case UcsiPpmPwrOk:
             break;
         case UcsiPpmPwrPending:

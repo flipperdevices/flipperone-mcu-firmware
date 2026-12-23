@@ -322,6 +322,9 @@ struct UcsiPpm {
     // Confirming: VBUS read at vSafe0V then; the reading stands for
     // UCSI_PPM_PWR_VSAFE0V_AGE_MS.
     uint32_t pwr_on_vbus_ok_at_ms;
+    // The time the supply may no longer go on at, where the caller gave one.
+    bool pwr_on_has_deadline;
+    uint32_t pwr_on_deadline_ms;
     // With the product's VBUS reading, which lags by up to
     // config.vbus_read_age_ms: since when the comparator has had VBUS under
     // vSafe0V, for the switch-on and for a drain. A reading counts only once

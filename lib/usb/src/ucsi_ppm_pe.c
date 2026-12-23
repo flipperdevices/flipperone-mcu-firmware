@@ -1671,7 +1671,10 @@ static void pe_src_begin_recover(UcsiPpm* ppm) {
 static bool pe_vbus_source_on(UcsiPpm* ppm, bool* pending) {
     *pending = false;
     const char* cc_reason = NULL;
-    switch(ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnRecover, NULL, &cc_reason)) {
+    // The checks before the supply, start-overs and all, end inside
+    // tSrcRecover's maximum: a pass woken later has no supply to give.
+    const uint32_t deadline_ms = ppm->pe_timer_start_ms + UCSI_PPM_PE_SRC_RECOVER_MAX_MS;
+    switch(ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnRecover, NULL, &deadline_ms, &cc_reason)) {
     case UcsiPpmPwrOk:
         return true;
     case UcsiPpmPwrPending:
@@ -1679,6 +1682,9 @@ static bool pe_vbus_source_on(UcsiPpm* ppm, bool* pending) {
         return false;
     case UcsiPpmPwrVbusPresent:
         pe_error_recovery(ppm, "vbus not at vSafe0V before our supply");
+        return false;
+    case UcsiPpmPwrExpired:
+        pe_error_recovery(ppm, "hard reset: supply checks timed out");
         return false;
     case UcsiPpmPwrCcInvalid:
         pe_error_recovery(ppm, cc_reason != NULL ? cc_reason : "no Rd before our supply");
@@ -1767,12 +1773,8 @@ static uint32_t pe_pr_swap_on_limit_ms(const UcsiPpm* ppm) {
 // PE_PRS_SNK_SRC_Assert_Rp and Source_On in one switch-on, polled from the
 // tick until tPRSwapVbusOff.
 static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
-    // Checked before a pass that could switch the supply on.
-    if(pe_timer_expired(ppm, pe_pr_swap_on_limit_ms(ppm))) {
-        pe_error_recovery(ppm, "pr_swap: supply checks timed out");
-        return;
-    }
-    const UcsiPpmPwrResult r = ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnPrSwap, pe_pr_swap_snk_assert_rp, NULL);
+    const uint32_t deadline_ms = ppm->pe_timer_start_ms + pe_pr_swap_on_limit_ms(ppm);
+    const UcsiPpmPwrResult r = ucsi_ppm_pwr_source_on(ppm, UcsiPpmPwrOnPrSwap, pe_pr_swap_snk_assert_rp, &deadline_ms, NULL);
     switch(r) {
     case UcsiPpmPwrOk:
         ppm->pe_pr_swap_snk_source_off = false;
@@ -1786,6 +1788,9 @@ static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
         if(pe_vbus_poll_expired(ppm, r == UcsiPpmPwrPending, UcsiPpmCmpOwnerSourceOn, UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS)) {
             pe_error_recovery(ppm, "partner's vbus still up after its ps_rdy");
         }
+        return;
+    case UcsiPpmPwrExpired:
+        pe_error_recovery(ppm, "pr_swap: supply checks timed out");
         return;
     case UcsiPpmPwrAborted:
         // The prepare step is in Error Recovery already.
@@ -3678,10 +3683,6 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             } else if(pe_vbus_poll_expired(ppm, look == UcsiPpmCmpPending, UcsiPpmCmpOwnerPeSafe0v, UCSI_PPM_PE_SAFE0V_MS)) {
                 pe_error_recovery(ppm, "hard reset: vbus did not reach vSafe0V in time");
             }
-        } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MAX_MS)) {
-            // The checks before the supply, start-overs and all, end inside
-            // tSrcRecover's maximum: a pass woken later has no supply to give.
-            pe_error_recovery(ppm, "hard reset: supply checks timed out");
         } else if(pe_timer_expired(ppm, UCSI_PPM_PE_SRC_RECOVER_MS)) {
             pe_src_recover_done(ppm);
         }

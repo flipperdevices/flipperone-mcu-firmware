@@ -196,11 +196,23 @@ static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, const char** cc_reason);
 
 static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
 
-UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason) {
+static bool pwr_on_expired(const UcsiPpm* ppm) {
+    return ppm->pwr_on_has_deadline && (int32_t)(pwr_now_ms(ppm) - ppm->pwr_on_deadline_ms) >= 0;
+}
+
+UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const uint32_t* deadline_ms, const char** cc_reason) {
+    ppm->pwr_on_has_deadline = deadline_ms != NULL;
+    ppm->pwr_on_deadline_ms = deadline_ms != NULL ? *deadline_ms : 0u;
     if(mode != UcsiPpmPwrOnPrSwap) {
         ppm->pwr_on_prepared = false;
     }
-    const UcsiPpmPwrResult r = pwr_source_on_step(ppm, mode, prepare, cc_reason);
+    UcsiPpmPwrResult r;
+    if(pwr_on_expired(ppm)) {
+        pwr_source_on_cancel(ppm);
+        r = UcsiPpmPwrExpired;
+    } else {
+        r = pwr_source_on_step(ppm, mode, prepare, cc_reason);
+    }
     // A PR_Swap's prepare step runs once: it stays done while the swap asks
     // again over VBUS still up, and goes with the switch-on's end.
     if(r != UcsiPpmPwrPending && r != UcsiPpmPwrVbusPresent) {
@@ -329,7 +341,8 @@ uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm) {
 }
 
 // STATUS0 as it is after everything that blocks: the vSafe0V reading must
-// still stand, and VBUS and CC are judged anew. Not vSafe0V again: with the
+// still stand, the caller's deadline be ahead, and VBUS and CC are judged
+// anew. Not vSafe0V again: with the
 // discharge off a sink's leak may hold VBUS above it (docs/type-c.md §9).
 static UcsiPpmPwrResult pwr_last_look(UcsiPpm* ppm, const char** cc_reason) {
     UcsiPpmPhyCcSample cc;
@@ -339,6 +352,10 @@ static UcsiPpmPwrResult pwr_last_look(UcsiPpm* ppm, const char** cc_reason) {
     const UcsiPpmPwrResult r = pwr_judge_cc(ppm, &cc, cc_reason);
     if(r == UcsiPpmPwrOk && (uint32_t)(pwr_now_ms(ppm) - ppm->pwr_on_vbus_ok_at_ms) > UCSI_PPM_PWR_VSAFE0V_AGE_MS) {
         return pwr_source_on_again(ppm);
+    }
+    if(r == UcsiPpmPwrOk && pwr_on_expired(ppm)) {
+        pwr_source_on_cancel(ppm);
+        return UcsiPpmPwrExpired;
     }
     return r;
 }

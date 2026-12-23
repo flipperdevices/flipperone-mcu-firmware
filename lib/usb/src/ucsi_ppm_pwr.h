@@ -22,6 +22,8 @@ typedef enum {
     // CC, checked first, does not show the Rd the commit needs: nothing
     // went on.
     UcsiPpmPwrCcInvalid,
+    // The caller's deadline is here: nothing went on.
+    UcsiPpmPwrExpired,
     // The caller's prepare step said no: nothing went on.
     UcsiPpmPwrAborted,
     // The bus could not be read or the product refused: nothing is on.
@@ -67,11 +69,14 @@ typedef bool (*UcsiPpmPwrPrepareFn)(UcsiPpm* ppm);
 // `*cc_reason`). A VBUS-OK edge or a CC event meanwhile
 // (ucsi_ppm_pwr_on_cc_event) starts it over. VBUS is then expected up within
 // tSrcTurnOn.
-UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const char** cc_reason);
+// `deadline_ms`, NULL for none, is the time from which the supply may no
+// longer go on: checked in every pass and again after all that blocks, right
+// before the switch.
+UcsiPpmPwrResult ucsi_ppm_pwr_source_on(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, UcsiPpmPwrPrepareFn prepare, const uint32_t* deadline_ms, const char** cc_reason);
 
 // A switch-on under way: the milliseconds until it is to be asked again, 0
 // when it starts over at once. None with no switch-on under way. The caller
-// bounds the whole.
+// wakes for its deadline itself.
 uint32_t ucsi_ppm_pwr_source_on_timeout_ms(const UcsiPpm* ppm);
 
 // CC moved under a switch-on that checks it: it starts over.
