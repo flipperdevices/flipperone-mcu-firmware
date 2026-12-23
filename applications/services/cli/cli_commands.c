@@ -23,6 +23,7 @@ static void cli_commands_init(CliRegistry* registry) {
     cli_registry_add_command(registry, "clock_out", CliCommandFlagParallelSafe, cli_command_clock_out, NULL);
     cli_registry_add_command(registry, "gpio", CliCommandFlagParallelSafe, cli_command_gpio, NULL);
     cli_registry_add_command(registry, "screen", CliCommandFlagParallelSafe, cli_command_screen, NULL);
+    cli_registry_add_command(registry, "flipctl_autostart", CliCommandFlagParallelSafe, cli_command_flipctl_autostart, NULL);
     cli_registry_add_command(registry, "nvm", CliCommandFlagParallelSafe, cli_command_nvm, NULL);
     cli_registry_add_command(registry, "device_info", CliCommandFlagParallelSafe, cli_command_device_info, NULL);
     

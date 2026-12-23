@@ -11,6 +11,7 @@
 #include <furi_hal_clock.h>
 #include <furi_hal_otp.h>
 #include <toolbox/strint.h>
+#include <host/host.h>
 #include <furi_hal_nvm.h>
 
 void cli_command_uptime(PipeSide* pipe, FuriString* args, void* context) {
@@ -457,6 +458,28 @@ void cli_command_otp(PipeSide* pipe, FuriString* args, void* context) {
     }
 
     furi_string_free(action);
+}
+
+void cli_command_flipctl_autostart(PipeSide* pipe, FuriString* args, void* context) {
+    UNUSED(pipe);
+    UNUSED(context);
+    bool enabled;
+    bool success;
+    if(furi_string_empty(args)) {
+        success = host_get_cpu_app_autostart(&enabled);
+    } else if(furi_string_cmp(args, "on") == 0 || furi_string_cmp(args, "off") == 0) {
+        enabled = furi_string_cmp(args, "on") == 0;
+        success = host_set_cpu_app_autostart(enabled);
+    } else {
+        printf("Usage: flipctl_autostart [on|off]\r\n");
+        return;
+    }
+
+    if(success) {
+        printf("FlipCtl autostart: %s\r\n", enabled ? "on" : "off");
+    } else {
+        printf("NVM error\r\n");
+    }
 }
 
 static void cli_command_nvm_help(PipeSide* pipe, FuriString* args, void* context) {
