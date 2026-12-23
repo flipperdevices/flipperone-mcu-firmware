@@ -17731,6 +17731,205 @@ static bool test_pe_swaps_crossing_our_first_message_are_answered(void) {
     return true;
 }
 
+// The CC level (docs/type-c.md §4). STATUS0.BC_LVL means nothing while
+// ACTIVITY is set, and a line that goes idle raises no I_BC_LVL of its own.
+#define TEST_STATUS0_ACTIVITY 0x40u
+
+// What STATUS0 says about CC, with no interrupt.
+static void set_cc_line(uint8_t bc_lvl, bool busy) {
+    const uint8_t rest = (uint8_t)(g_mock_regs[Fusb302RegStatus0] & ~(TEST_STATUS0_ACTIVITY | 0x03u));
+    g_mock_regs[Fusb302RegStatus0] = (uint8_t)(rest | bc_lvl | (busy ? TEST_STATUS0_ACTIVITY : 0u));
+}
+
+static void simulate_source_rp_busy(UcsiPpm* ppm, uint8_t bc_lvl) {
+    set_cc_line(bc_lvl, true);
+    g_mock_regs[Fusb302RegInterruptA] = 0;
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    const Fusb302InterruptRegBits intr = {.i_bc_lvl = 1};
+    g_mock_regs[Fusb302RegInterrupt] = *(const uint8_t*)&intr;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    ucsi_ppm_tick(ppm);
+}
+
+// The worker over `ms`, woken only when the stack asked for it.
+static void run_wakeups(UcsiPpm* ppm, uint32_t ms) {
+    const uint32_t end = g_mock_time_ms + ms;
+    for(unsigned guard = 0u; guard < 1000u; guard++) {
+        const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+        if(next == UCSI_PPM_NO_TIMEOUT || next > end - g_mock_time_ms) break;
+        g_mock_time_ms += next != 0u ? next : 1u;
+        ucsi_ppm_tick(ppm);
+        if(g_mock_time_ms >= end) break;
+    }
+    if(g_mock_time_ms < end) g_mock_time_ms = end;
+}
+
+// Attached.SNK whose first look at CC finds `bc_lvl`, busy or not.
+static UcsiPpm* mock_attach_snk_reading(uint8_t bc_lvl, bool busy, bool read_fails) {
+    UcsiPpm* ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+    ppm->config.sink_limits = stub_sink_limits;
+    simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
+    g_mock_time_ms = 10;
+    simulate_vbus_changed(ppm, true);
+    set_cc_line(bc_lvl, busy);
+    g_mock_time_ms = 150;
+    if(read_fails) {
+        g_mock_read_fail_reg = Fusb302RegStatus0;
+        g_mock_read_fail_count = 1;
+    }
+    ucsi_ppm_tick(ppm);
+    return ppm;
+}
+
+static bool test_tc_busy_cc_at_attach_sets_no_limit(void) {
+    UcsiPpm* ppm = mock_attach_snk_reading(0b11u, true, false);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 0u);
+
+    // Idle now, at USB default; no interrupt says so.
+    set_cc_line(0b01u, false);
+    run_wakeups(ppm, 20u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 500u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_tc_busy_cc_at_attach_is_read_again(void) {
+    UcsiPpm* ppm = mock_attach_snk_reading(0b00u, true, false);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 0u);
+    ppm->connector_status_change = 0u;
+
+    // Still busy: polled, not spun on.
+    mock_txns_reset();
+    run_wakeups(ppm, 20u);
+    TEST_ASSERT(g_mock_txn_count >= 2u && g_mock_txn_count <= 40u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 0u);
+
+    set_cc_line(0b10u, false);
+    run_wakeups(ppm, 20u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 1500u);
+    TEST_ASSERT(ppm->connector_status_change & UCSI_PPM_CSC_POWER_OP_MODE_CHANGE);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_tc_failed_cc_read_at_attach_is_tried_again(void) {
+    UcsiPpm* ppm = mock_attach_snk_reading(0b11u, false, true);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 0u);
+
+    run_wakeups(ppm, 20u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 3000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A level not read yet is not "no Rp": VBUS dipping meanwhile is no detach.
+static bool test_tc_unread_cc_is_not_a_missing_rp(void) {
+    UcsiPpm* ppm = mock_attach_snk_reading(0b00u, true, false);
+    simulate_vbus_changed(ppm, false);
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_tc_level_change_seen_busy_is_read_again(void) {
+    UcsiPpm* ppm = mock_attach_snk_reading(0b11u, false, false);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 3000u);
+
+    simulate_source_rp_busy(ppm, 0b01u);
+    set_cc_line(0b01u, false);
+    run_wakeups(ppm, 30u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 500u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_tc_old_candidate_does_not_raise_the_limit(void) {
+    UcsiPpm* ppm = mock_attach_snk_reading(0b01u, false, false);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 500u);
+
+    simulate_source_rp(ppm, 0b11u);
+    g_mock_time_ms += 5u;
+    simulate_source_rp_busy(ppm, 0b01u); // moved again, under a frame
+    g_mock_time_ms += 12u;
+    ucsi_ppm_tick(ppm); // tPDDebounce of the candidate is over, the line busy
+    TEST_ASSERT(ppm->sink_limits.current_ma == 500u);
+    set_cc_line(0b01u, false);
+    run_wakeups(ppm, 30u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 500u);
+
+    // A candidate the idle line confirms keeps its clock.
+    simulate_source_rp(ppm, 0b11u);
+    g_mock_time_ms += 5u;
+    simulate_source_rp_busy(ppm, 0b11u);
+    set_cc_line(0b11u, false);
+    run_wakeups(ppm, 12u);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 3000u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+static bool test_pe_no_ams_on_a_cc_level_seen_busy(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
+    g_mock_time_ms += 20u;
+    ucsi_ppm_tick(ppm);
+    simulate_source_rp_busy(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
+    mock_txns_reset();
+
+    TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+
+    // SinkTxNG once idle: still not.
+    set_cc_line(UCSI_PPM_TC_BC_LVL_SINK_TX_NG, false);
+    run_wakeups(ppm, 20u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+
+    // SinkTxOk seen busy, then idle: goes without another interrupt.
+    simulate_source_rp_busy(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
+    set_cc_line(UCSI_PPM_TC_BC_LVL_SINK_TX_OK, false);
+    run_wakeups(ppm, 10u);
+    TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// The same rule for the level read on the way from source to sink.
+static bool test_pe_pr_swap_to_sink_busy_cc_sets_no_limit(void) {
+    UcsiPpm* ppm = mock_src_ready_rp_1a5();
+    ppm->config.sink_limits = stub_sink_limits;
+    mock_set_vbus_above_safe0v(true);
+    mock_src_initiate_pr_swap(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    mock_set_vbus_above_safe0v(false);
+    g_mock_time_ms += 30u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd);
+
+    set_cc_line(0b11u, true);
+    g_mock_time_ms += 60u;
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 0u);
+
+    set_cc_line(0b01u, false);
+    run_wakeups(ppm, 20u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn);
+    TEST_ASSERT(ppm->sink_limits.current_ma == 500u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -18641,6 +18840,14 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
+    TEST_ENTRY(test_tc_busy_cc_at_attach_sets_no_limit),
+    TEST_ENTRY(test_tc_busy_cc_at_attach_is_read_again),
+    TEST_ENTRY(test_tc_failed_cc_read_at_attach_is_tried_again),
+    TEST_ENTRY(test_tc_unread_cc_is_not_a_missing_rp),
+    TEST_ENTRY(test_tc_level_change_seen_busy_is_read_again),
+    TEST_ENTRY(test_tc_old_candidate_does_not_raise_the_limit),
+    TEST_ENTRY(test_pe_no_ams_on_a_cc_level_seen_busy),
+    TEST_ENTRY(test_pe_pr_swap_to_sink_busy_cc_sets_no_limit),
     TEST_ENTRY(test_pe_pr_swap_restarts_the_message_ids),
     TEST_ENTRY(test_pe_messages_before_our_hard_reset_is_out_are_ignored),
     TEST_ENTRY(test_pe_src_get_source_cap_after_a_reject_starts_over),
