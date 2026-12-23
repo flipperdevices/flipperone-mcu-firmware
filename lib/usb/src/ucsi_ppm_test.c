@@ -1336,7 +1336,7 @@ static bool test_cmd_get_capability(void) {
     cfg.supports_typec_current = true;
     cfg.power_source_other = true;
     cfg.supports_set_ccom = true;
-    cfg.supports_chunking = true;
+    cfg.supports_pdo_details = true;
     cfg.connector_usb2_capable = true;
     ucsi_ppm_init(ppm, &cfg);
     // Without it the Command Completed alert is masked.
@@ -1366,7 +1366,8 @@ static bool test_cmd_get_capability(void) {
     const uint32_t bm_opt = (uint32_t)msg[5] | ((uint32_t)msg[6] << 8) | ((uint32_t)msg[7] << 16);
     TEST_ASSERT(bm_opt & (1u << 0)); // SET_CCOM
     TEST_ASSERT(bm_opt & (1u << 1)); // SET_POWER_LEVEL, always set (UCSI 3.0 Table 6-88)
-    TEST_ASSERT(bm_opt & (1u << 14)); // Chunking
+    TEST_ASSERT(bm_opt & (1u << 4)); // PDO Details
+    TEST_ASSERT(!(bm_opt & (1u << 14))); // Chunking
 
     TEST_ASSERT(msg[8] == UCSI_PPM_NUM_ALT_MODES);
 
@@ -18174,6 +18175,75 @@ static bool test_pwr_refused_offs_back_off(void) {
     return true;
 }
 
+// A bus that fails every read with INT_N low costs a tick one read, which may
+// be a second long, not eight; the chip is then pumped on the timer.
+static bool test_tick_stops_pumping_on_a_bus_fault(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    g_mock_int_n_low = true;
+    g_mock_read_fail_reg = Fusb302RegInterruptA;
+    g_mock_read_fail_count = 1000;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    for(unsigned i = 1u; i <= UCSI_PPM_PHY_IRQ_STUCK_TICKS; i++) {
+        mock_txns_reset();
+        (ucsi_ppm_tick)(ppm);
+        TEST_ASSERT(1000 - (int)g_mock_read_fail_count == (int)i);
+    }
+    const uint32_t retry = ucsi_ppm_next_timeout_ms(ppm);
+    TEST_ASSERT(retry > 0u && retry <= UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
+
+    // The bus back: the pending event is taken.
+    g_mock_read_fail_count = 0;
+    g_mock_int_n_low = false;
+    g_mock_time_ms += UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS;
+    mock_txns_reset();
+    ucsi_ppm_tick(ppm);
+    TEST_ASSERT(ppm->phy_irq_undrained_ticks == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// PPM_RESET with the chip refusing its configuration: the error is reported,
+// and the rest is reset all the same.
+static bool test_reset_finishes_on_a_chip_error(void) {
+    UcsiPpm* ppm = mock_attach(false);
+    ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN] = 0xA5u;
+    ucsi_ppm_notify_power_supply_ready(ppm);
+    g_mock_write_fail_count = 1000;
+    TEST_ASSERT(ucsi_ppm_reset(ppm) == UcsiPpmStatusHalError);
+    g_mock_write_fail_count = 0;
+    TEST_ASSERT(ppm->regfile[UCSI_PPM_OFFSET_MESSAGE_IN] == 0u);
+    TEST_ASSERT(ppm->pending_flags == 0u);
+
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
+// GET_CAPABILITY offers only what the PPM does: a flag for a command it has
+// no handler for is refused at init.
+static bool test_init_refuses_features_without_a_handler(void) {
+    for(unsigned i = 0u; i < 9u; i++) {
+        UcsiPpm* ppm = ucsi_ppm_alloc();
+        UcsiPpmConfig cfg;
+        make_valid_config(&cfg);
+        bool* const flags[] = {
+            &cfg.supports_alt_mode_details,
+            &cfg.supports_alt_mode_override,
+            &cfg.supports_external_supply_notif,
+            &cfg.supports_get_pd_message,
+            &cfg.supports_get_attention_vdo,
+            &cfg.supports_fw_update_request,
+            &cfg.supports_security_request,
+            &cfg.supports_set_retimer_mode,
+            &cfg.supports_chunking,
+        };
+        *flags[i] = true;
+        TEST_ASSERT(ucsi_ppm_init(ppm, &cfg) == UcsiPpmStatusInvalidConfig);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19084,6 +19154,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_src_ps_rdy_is_written_on_a_window_read_for_it),
     TEST_ENTRY(test_pe_src_ps_rdy_ends_with_its_transition),
     TEST_ENTRY(test_pe_src_ps_rdy_goes_out_on_a_fresh_window),
+    TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
+    TEST_ENTRY(test_reset_finishes_on_a_chip_error),
+    TEST_ENTRY(test_init_refuses_features_without_a_handler),
     TEST_ENTRY(test_pwr_no_supply_onto_what_came_up_under_the_discharge_off),
     TEST_ENTRY(test_pwr_supply_prepared_before_the_last_look),
     TEST_ENTRY(test_pwr_no_supply_on_a_reading_the_discharge_off_outlasted),
