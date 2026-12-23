@@ -470,6 +470,8 @@ static void host_boot_start(Host* instance) {
     bool restart = HOST_RESTART_MARKER == HOST_RESTART_MARKER_MAGIC;
     HOST_RESTART_MARKER = 0;
 
+    furi_bsp_linux_init();
+
     // Power first: the screen may wait for self_check, the host need not.
     UpdaterBootType boot_type = updater_get_boot_type(instance->updater);
     const char* after = boot_type == UpdaterBootTypeFlashUpdate ? "Switched to a new image" : boot_type == UpdaterBootTypeReverted ? "Update reverted" : NULL;

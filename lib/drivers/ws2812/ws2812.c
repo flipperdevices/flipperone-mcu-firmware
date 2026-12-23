@@ -19,7 +19,11 @@ struct Ws2812 {
     alarm_id_t reset_delay_alarm_id;
 };
 
+#define WS2812_BIT_RATE_HZ (800000)
+
 static Ws2812* ws2812_instance = NULL;
+// dma_busy is taken by ws2812_clock_update_begin()
+static bool ws2812_clock_update_held = false;
 
 static int64_t __isr __not_in_flash_func(reset_delay_complete)(__unused alarm_id_t id, __unused void* user_data) {
     ws2812_instance->reset_delay_alarm_id = 0;
@@ -38,6 +42,12 @@ static void __isr __not_in_flash_func(dma_complete_handler)(void) {
     }
 }
 
+static void ws2812_set_clkdiv(Ws2812* instance) {
+    for(size_t i = 0; i < instance->line_count; i++) {
+        pio_sm_set_clkdiv(instance->lines[i].pio, instance->lines[i].sm, ws2812_program_clkdiv(WS2812_BIT_RATE_HZ));
+    }
+}
+
 Ws2812* ws2812_init(const GpioPin* pins, size_t line_count) {
     furi_check(!ws2812_instance); //only one instance allowed
     Ws2812* instance = malloc(sizeof(Ws2812));
@@ -52,7 +62,7 @@ Ws2812* ws2812_init(const GpioPin* pins, size_t line_count) {
             &ws2812_program, &instance->lines[i].pio, &instance->lines[i].sm, &instance->lines[i].offset, pins[i].pin, 1, true);
         furi_check(success);
 
-        ws2812_program_init(instance->lines[i].pio, instance->lines[i].sm, instance->lines[i].offset, pins[i].pin, 800000, false);
+        ws2812_program_init(instance->lines[i].pio, instance->lines[i].sm, instance->lines[i].offset, pins[i].pin, WS2812_BIT_RATE_HZ, false);
     }
 
     //dma init
@@ -63,7 +73,12 @@ Ws2812* ws2812_init(const GpioPin* pins, size_t line_count) {
     dma_channel_set_irq1_enabled(instance->dma_tx_channel, true);
     irq_set_enabled(DMA_IRQ_1, true);
 
+    // A clk_sys change while the lines were being set up has passed them by: caught up with as the instance
+    // appears for ws2812_clock_update_end()
+    FURI_CRITICAL_ENTER();
     ws2812_instance = instance;
+    ws2812_set_clkdiv(instance);
+    FURI_CRITICAL_EXIT();
 
     return instance;
 }
@@ -82,6 +97,28 @@ void ws2812_deinit(Ws2812* instance) {
     free(instance->lines);
     free(instance);
     ws2812_instance = NULL;
+}
+
+void ws2812_clock_update_begin(void) {
+    Ws2812* instance = ws2812_instance;
+    if(!instance) {
+        return;
+    }
+    // Released 400 us after the last word went to the PIO, which has shifted it out by then
+    furi_check(furi_semaphore_acquire(instance->dma_busy, FuriWaitForever) == FuriStatusOk);
+    ws2812_clock_update_held = true;
+}
+
+void ws2812_clock_update_end(void) {
+    Ws2812* instance = ws2812_instance;
+    if(!instance) {
+        return;
+    }
+    ws2812_set_clkdiv(instance);
+    if(ws2812_clock_update_held) {
+        ws2812_clock_update_held = false;
+        furi_check(furi_semaphore_release(instance->dma_busy) == FuriStatusOk);
+    }
 }
 
 static FURI_ALWAYS_INLINE void ws2812_put_pixel(Ws2812* instance, size_t line_index, uint32_t pixel_grb) {

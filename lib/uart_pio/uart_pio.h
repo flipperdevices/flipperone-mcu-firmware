@@ -17,6 +17,9 @@ size_t uart_pio_blocking_tx(const uint8_t* data, size_t size);
 /** Wait until the last character has left the wire. Safe with interrupts off. */
 void uart_pio_tx_wait_idle(void);
 
+/** Set the bit clock again after clk_sys has changed. Safe with interrupts off, and before the init. */
+void uart_pio_clock_update(void);
+
 #ifdef __cplusplus
 }
 #endif

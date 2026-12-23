@@ -50,6 +50,13 @@ void furi_hal_i2c_release(const FuriHalI2cBusHandle* handle) {
     furi_hal_power_insomnia_exit();
 }
 
+void furi_hal_i2c_clock_update(const FuriHalI2cBusHandle* handle) {
+    furi_check(handle);
+    if(handle->bus->current_handle == handle) {
+        handle->callback(handle, FuriHalI2cBusHandleEventClockUpdate);
+    }
+}
+
 int furi_hal_i2c_master_tx_blocking(const FuriHalI2cBusHandle* handle, uint8_t device_address, const uint8_t* tx_buffer, size_t size, uint32_t timeout_us) {
     furi_hal_i2c_check_handle_is_acquired_master(handle);
     return handle->bus->api.master.write_blocking(handle->bus->data, device_address, tx_buffer, size, false, make_timeout_time_us(timeout_us));

@@ -17,6 +17,7 @@ extern "C" {
 #include "nvm_test/nvm_test.h"
 #include "clay_test/clay_test.h"
 #include "power_test/power_test.h"
+#include "clock_test/clock_test.h"
 #undef TEST_FUNCTION_DECLS
 
 typedef int (*TestCallback)(void);
@@ -28,6 +29,7 @@ static TestCallback unit_test_callbacks[] = {
 #include "nvm_test/nvm_test.h"
 #include "clay_test/clay_test.h"
 #include "power_test/power_test.h"
+#include "clock_test/clock_test.h"
 #undef TEST_FUNCTION_REFS
 };
 
