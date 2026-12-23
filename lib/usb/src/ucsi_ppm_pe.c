@@ -238,6 +238,25 @@ static void pe_arm_timer(UcsiPpm* ppm) {
     ppm->pe_timer_start_ms = ppm->config.time_ms(ppm->config.hal_ctx);
 }
 
+// PE_SRC_Startup (PD R3.2 §9.2.3.1), the way into every source session: an
+// attach, the supply back after a Hard Reset, a PR_Swap. The advertising
+// starts from nothing: no advertisement counted, none acknowledged, both
+// MessageIDs from 0. `after_tx` when our PS_RDY that ends a swap is queued.
+static void pe_src_startup(UcsiPpm* ppm, bool after_tx) {
+    ucsi_ppm_prl_restart_ids(ppm, after_tx);
+    ppm->pe_caps_counter = 0u;
+    ppm->pe_src_caps_acked = false;
+    pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
+    pe_arm_timer(ppm); // SourceCapabilityTimer
+}
+
+// PE_SNK_Startup (§9.2.4.1), the way into every sink session.
+static void pe_snk_startup(UcsiPpm* ppm) {
+    ucsi_ppm_prl_restart_ids(ppm, false);
+    pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
+    pe_arm_timer(ppm); // SinkWaitCapTimer
+}
+
 static bool pe_timer_expired(const UcsiPpm* ppm, uint32_t timeout_ms) {
     const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
     return (uint32_t)(now - ppm->pe_timer_start_ms) >= timeout_ms;
@@ -891,7 +910,7 @@ static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
     }
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -922,6 +941,19 @@ static bool pe_src_vbus_up(UcsiPpm* ppm) {
     return vbus_ok;
 }
 
+// Another first advertisement in PE_SRC_Send_Capabilities, the old one or its
+// Reject behind it: counted and acknowledged on its own.
+static bool pe_src_advertise_anew(UcsiPpm* ppm, bool ams_first) {
+    ppm->pe_src_caps_acked = false;
+    ppm->pe_caps_counter = 0u;
+    if(!pe_src_send_caps(ppm, ams_first)) {
+        return false;
+    }
+    ppm->pe_caps_counter = 1u;
+    pe_arm_timer(ppm);
+    return true;
+}
+
 // PE_SRC_Capability_Response after the Reject went out (PD R3.2 §9.2.3.8).
 static void pe_src_after_reject(UcsiPpm* ppm) {
     // The Explicit Contract stands: back to Ready on the old terms.
@@ -935,6 +967,16 @@ static void pe_src_after_reject(UcsiPpm* ppm) {
     if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities) {
         if(pe_src_above_vsafe5v(ppm)) {
             pe_request_hard_reset(ppm);
+            return;
+        }
+        if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsSrcCaps) {
+            // The new capabilities are here already: the list set while the
+            // partner held the one it asked wrongly of.
+            ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+            UCSI_LOG_I(ppm, "no contract after the reject, the list set meanwhile goes out");
+            if(!pe_src_advertise_anew(ppm, true)) {
+                pe_to_error(ppm);
+            }
             return;
         }
         UCSI_LOG_I(ppm, "no contract after the reject, waiting for new capabilities");
@@ -1659,10 +1701,7 @@ static void pe_src_recover_done(UcsiPpm* ppm) {
     if(!pe_vbus_source_on(ppm, &pending)) {
         return;
     }
-    pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
-    ppm->pe_caps_counter = 0u;
-    ppm->pe_src_caps_acked = false;
-    pe_arm_timer(ppm);
+    pe_src_startup(ppm, false);
 }
 
 // PE_PRS_SRC_SNK_Assert_Rd.
@@ -1745,6 +1784,39 @@ static void pe_pr_swap_snk_try_source_on(UcsiPpm* ppm) {
     }
 }
 
+// A swap of the partner's that crossed the first message of an AMS of ours.
+// Our own capability query gives way: it is taken back, to be asked again
+// later, and the swap is handled from Ready. Any other AMS keeps its state
+// and goes on after the answer, which can then only be Wait, or Reject for a
+// VCONN_Swap, refused in any case. True when answered here.
+static bool pe_swap_crossed_ours(UcsiPpm* ppm, uint8_t type) {
+    if(!ppm->pe_contract.in_place || pe_in_ready(ppm) || ppm->pe_ams_started) {
+        return false;
+    }
+    switch(ppm->pe_state) {
+    case(int)UcsiPpmPeWaitForPartnerSinkCaps:
+        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_GET_SINK_CAP, false);
+        ppm->pe_partner_snk_known = false;
+        break;
+    case(int)UcsiPpmPeWaitForPartnerSourceCaps:
+        (void)ucsi_ppm_prl_drop_unsent(ppm, PD_MSG_TYPE_GET_SOURCE_CAP, false);
+        ppm->pe_partner_src_known = false;
+        break;
+    case(int)UcsiPpmPeSnkWaitForAccept:
+    case(int)UcsiPpmPeSrcReadvertise:
+    case(int)UcsiPpmPeWaitForDrSwapResponse:
+    case(int)UcsiPpmPePrSwapSnkSendSwap:
+    case(int)UcsiPpmPePrSwapSrcSendSwap:
+        (void)pe_send_control(ppm, type == PD_MSG_TYPE_VCONN_SWAP ? PD_MSG_TYPE_REJECT : PD_MSG_TYPE_WAIT);
+        return true;
+    default:
+        return false;
+    }
+    UCSI_LOG_I(ppm, "partner's swap crossed our capability query, asked again later");
+    pe_set_state(ppm, ppm->tc_role_is_src ? (int)UcsiPpmPeSrcReady : (int)UcsiPpmPeSnkReady);
+    return false;
+}
+
 static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
     // PRL has already reset its MessageID counters on this frame (PD R3.2 §7.7).
     if(type == PD_MSG_TYPE_SOFT_RESET && ucsi_ppm_pe_pr_swap_vbus_off_expected(ppm)) {
@@ -1769,6 +1841,10 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         return;
     }
     if(type == PD_MSG_TYPE_GET_SOURCE_CAP && ppm->config.source_caps.count) {
+        if(ppm->pe_state == (int)UcsiPpmPeSrcSendCapabilities) {
+            (void)pe_src_advertise_anew(ppm, false);
+            return;
+        }
         if(!pe_src_send_caps(ppm, false)) {
             return;
         }
@@ -1791,7 +1867,11 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         if(pe_send_status(ppm)) return;
     }
 
-    // Swaps are answered only in Ready (docs/policy-engine.md §4).
+    // Swaps are answered in Ready, or over the first message of an AMS of
+    // ours the partner has not seen (docs/policy-engine.md §4, §7).
+    if((type == PD_MSG_TYPE_DR_SWAP || type == PD_MSG_TYPE_PR_SWAP || type == PD_MSG_TYPE_VCONN_SWAP) && pe_swap_crossed_ours(ppm, type)) {
+        return;
+    }
     if(type == PD_MSG_TYPE_DR_SWAP) {
         if(!pe_in_ready(ppm)) return;
         if(!ppm->accept_dr_swap) {
@@ -1829,8 +1909,8 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
                 pe_request_hard_reset(ppm);
                 return;
             }
-            ucsi_ppm_prl_flush_tx(ppm);
             pe_pr_swap_src_begin_transition_to_off(ppm, true);
+            ucsi_ppm_prl_send_now(ppm);
             return;
         }
         // As a sink the partner's VBUS may be all we have.
@@ -1971,8 +2051,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             // PE_SNK_Startup with a fresh Hard Reset budget. VBUSOK follows on
             // its own and lifts tc_vbus_lost.
             ppm->pe_hard_reset_counter = 0u;
-            pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
-            pe_arm_timer(ppm);
+            pe_snk_startup(ppm);
             // Told to the OPM with the first contract as a sink, not now.
             ppm->pe_pr_swap_notify_pending = true;
         }
@@ -2039,16 +2118,13 @@ void ucsi_ppm_pe_data_role_to_default(UcsiPpm* ppm) {
 void ucsi_ppm_pe_on_attach_snk(UcsiPpm* ppm) {
     (void)ucsi_ppm_pe_init(ppm);
     ppm->pe_data_role_is_dfp = false;
-    pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
-    pe_arm_timer(ppm);
+    pe_snk_startup(ppm);
 }
 
 void ucsi_ppm_pe_on_attach_src(UcsiPpm* ppm) {
     (void)ucsi_ppm_pe_init(ppm);
     ppm->pe_data_role_is_dfp = true;
-    pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
-    ppm->pe_caps_counter = 0u;
-    pe_arm_timer(ppm); // SourceCapabilityTimer
+    pe_src_startup(ppm, false);
 
     // Only with VBUS up (docs/policy-engine.md §3): the regulator TC just
     // switched on needs tens of ms. Otherwise SourceCapabilityTimer sends the
@@ -2311,6 +2387,12 @@ void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
         UCSI_LOG_I(ppm, "message during source recovery ignored");
         return;
     }
+    if(ppm->pe_state == (int)UcsiPpmPePendingHardResetSent) {
+        // It belongs to the session our Hard Reset ends: a Soft_Reset taken
+        // here would restart in place of it, a source's supply not cycled.
+        UCSI_LOG_I(ppm, "message before our hard reset is out ignored");
+        return;
+    }
 
     // A PS_RDY past its verdict window is delivered whether or not the tick
     // has said so yet.
@@ -2408,14 +2490,12 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
         pe_src_begin_recover(ppm);
     } else if(ppm->tc_role_is_src) {
         pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
-        ppm->pe_caps_counter = 0u;
-        ppm->pe_src_caps_acked = false;
-        if(!pe_src_send_caps(ppm, true)) {
+        if(!pe_src_advertise_anew(ppm, true)) {
             pe_to_error(ppm);
             return;
         }
-        ppm->pe_caps_counter = 1u;
-        pe_arm_timer(ppm);
+    } else if(hard_reset) {
+        pe_snk_startup(ppm);
     } else {
         pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForCapabilities);
         pe_arm_timer(ppm);
@@ -2628,7 +2708,7 @@ static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
         pe_set_state(ppm, (int)UcsiPpmPeWaitForPartnerSourceCaps);
     }
     pe_arm_timer(ppm);
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -2689,7 +2769,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
         return UcsiPpmStatusHalError;
     }
     // An AMS of ours: no receive to wait for, so the frame goes out now.
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -2710,7 +2790,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_dr_swap(UcsiPpm* ppm, bool to_dfp) {
     }
     pe_set_state(ppm, (int)UcsiPpmPeWaitForDrSwapResponse);
     pe_arm_timer(ppm);
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -2730,7 +2810,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_source(UcsiPpm* ppm) {
     }
     pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkSendSwap);
     pe_arm_timer(ppm);
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -2750,7 +2830,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_pr_swap_to_sink(UcsiPpm* ppm) {
     }
     pe_set_state(ppm, (int)UcsiPpmPePrSwapSrcSendSwap);
     pe_arm_timer(ppm);
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -2770,8 +2850,15 @@ static UcsiPpmStatus pe_src_readvertise(UcsiPpm* ppm) {
     }
     pe_set_state(ppm, (int)UcsiPpmPeSrcReadvertise);
     pe_arm_timer(ppm);
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
+}
+
+// Whether the list is the last one the partner was sent. What we would
+// advertise now is no answer: its advertisement may have lost its slot.
+static bool pe_src_partner_has(const UcsiPpm* ppm, const UcsiPpmPdoList* list) {
+    const UcsiPpmPdoList* held = ppm->pe_src_caps_sent_unseen ? &ppm->pe_src_caps_sent : &ppm->pe_src_caps_seen;
+    return held->count == list->count && memcmp(held->pdos, list->pdos, sizeof(uint32_t) * list->count) == 0;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_mw, uint16_t max_current_ma) {
@@ -2779,8 +2866,6 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
         return UcsiPpmStatusInvalidArg;
     }
 
-    UcsiPpmPdoList before;
-    (void)pe_src_build_caps(ppm, &before);
     const uint32_t old_power_mw = ppm->pe_src_max_power_mw;
     const uint16_t old_current_ma = ppm->pe_src_max_current_ma;
     ppm->pe_src_max_power_mw = max_power_mw;
@@ -2800,7 +2885,7 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
         ppm->pe_src_max_current_ma = old_current_ma;
         return UcsiPpmStatusInvalidConfig;
     }
-    if(after.count == before.count && memcmp(after.pdos, before.pdos, sizeof(uint32_t) * after.count) == 0) {
+    if(pe_src_partner_has(ppm, &after)) {
         UCSI_LOG_I(ppm, "power level %lu mW / %u mA changes nothing advertised", (unsigned long)max_power_mw, (unsigned)max_current_ma);
         return UcsiPpmStatusOk;
     }
@@ -2821,14 +2906,10 @@ UcsiPpmStatus ucsi_ppm_pe_src_caps_changed(UcsiPpm* ppm) {
         // PE_SRC_Wait_New_Capabilities -> PE_SRC_Send_Capabilities (PD R3.2
         // §9.2.3.13): the new list goes out at once, as the first one did.
         UCSI_LOG_I(ppm, "source caps replaced, %u pdos, advertising again", (unsigned)ppm->config.source_caps.count);
-        ppm->pe_src_caps_acked = false;
-        ppm->pe_caps_counter = 0u;
-        if(!pe_src_send_caps(ppm, true)) {
+        if(!pe_src_advertise_anew(ppm, true)) {
             return UcsiPpmStatusHalError;
         }
-        ppm->pe_caps_counter = 1u;
-        pe_arm_timer(ppm);
-        ucsi_ppm_prl_flush_tx(ppm);
+        ucsi_ppm_prl_send_now(ppm);
         return UcsiPpmStatusOk;
     }
     if(!ppm->tc_role_is_src) {
@@ -2956,7 +3037,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
     }
-    ucsi_ppm_prl_flush_tx(ppm);
+    ucsi_ppm_prl_send_now(ppm);
     return UcsiPpmStatusOk;
 }
 
@@ -3355,12 +3436,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             // No Source_Capabilities right behind PS_RDY: while it serialises
             // (~330 µs) the FUSB302 NACKs the next FIFOS push. The
             // SourceCapability tick sends the first one.
-            ppm->pe_caps_counter = 0u;
-            // A stale flag from before the swap would read the PS_RDY's
-            // GoodCRC as an acknowledged advertisement, and Hard Reset.
-            ppm->pe_src_caps_acked = false;
-            pe_set_state(ppm, (int)UcsiPpmPeSrcSendCapabilities);
-            pe_arm_timer(ppm);
+            pe_src_startup(ppm, true);
             // Told to the OPM with the first contract as a source, not now:
             // the Linux ucsi driver reads the status back at once and takes
             // "no PD contract" for a failed swap.

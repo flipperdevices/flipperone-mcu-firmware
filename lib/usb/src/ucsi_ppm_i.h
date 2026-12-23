@@ -463,6 +463,10 @@ struct UcsiPpm {
     // chip holds, which came before anything PE would send in answer, are
     // delivered.
     bool prl_tx_give_up_pending;
+    // The MessageIDs start over once the frame in the chip, or the one on its
+    // way there, is through (ucsi_ppm_prl_restart_ids).
+    bool prl_ids_restart_due;
+    bool prl_ids_restart_written; // that frame has been given to the chip
     uint16_t prl_tx_give_up_header;
     // The header of the frame the transmit verdict being delivered to PE is
     // about: the one in flight for the chip's verdicts, the one given up on

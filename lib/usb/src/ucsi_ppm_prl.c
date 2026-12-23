@@ -72,6 +72,8 @@ UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm) {
     ppm->prl_tx_retry_pending = false;
     ppm->prl_tx_refused = false;
     ppm->prl_tx_give_up_pending = false;
+    ppm->prl_ids_restart_due = false;
+    ppm->prl_ids_restart_written = false;
     ppm->prl_tx_collisions = 0u;
     ppm->prl_messages_delivered = 0u;
     return UcsiPpmStatusOk;
@@ -168,6 +170,29 @@ static bool prl_tx_busy(UcsiPpm* ppm) {
     return prl_frame_in_flight(ppm) || prl_goodcrc_on_wire(ppm);
 }
 
+static void prl_restart_ids(UcsiPpm* ppm) {
+    ppm->prl_ids_restart_due = false;
+    ppm->prl_ids_restart_written = false;
+    ppm->prl_next_tx_msg_id = 0u;
+    ppm->prl_last_rx_valid = false;
+}
+
+void ucsi_ppm_prl_restart_ids(UcsiPpm* ppm, bool after_tx) {
+    if(after_tx) {
+        ppm->prl_ids_restart_due = true;
+    } else {
+        prl_restart_ids(ppm);
+    }
+}
+
+// The frame the restart waits for is written and not to be repeated after a
+// collision: whatever comes next is numbered anew.
+static void prl_restart_ids_if_through(UcsiPpm* ppm) {
+    if(ppm->prl_ids_restart_due && ppm->prl_ids_restart_written && !ppm->prl_tx_retry_pending && !ppm->prl_tx_give_up_pending) {
+        prl_restart_ids(ppm);
+    }
+}
+
 static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     msg->header = (uint16_t)((msg->header & ~MSG_HDR_MSG_ID_MASK) | ((uint16_t)(ppm->prl_next_tx_msg_id & 0x07u) << MSG_HDR_MSG_ID_SHIFT));
 
@@ -186,6 +211,7 @@ static UcsiPpmStatus prl_transmit(UcsiPpm* ppm, UcsiPpmPhyPdMsg* msg) {
     // is aborted, which advances the counter too (PD R3.2 §7.32.2).
     ppm->prl_next_tx_msg_id = (uint8_t)((ppm->prl_next_tx_msg_id + 1u) % PRL_MSG_ID_WRAP);
 
+    ppm->prl_ids_restart_written = ppm->prl_ids_restart_due;
     // Kept until the verdict: a collision turns this copy into the retry.
     ppm->prl_tx_inflight_msg = *msg;
     ppm->prl_tx_inflight_valid = true;
@@ -373,7 +399,7 @@ uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
 
 static void prl_deliver_give_up(UcsiPpm* ppm);
 
-void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
+static void prl_send_point(UcsiPpm* ppm, bool tell) {
     // INT_N low: the chip has something to report first, and a collision read
     // after our write would be pinned on our frame (docs/protocol.md §5). The
     // flag brings the tick straight back, unless the chip is stuck: then the
@@ -386,7 +412,14 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
     }
     // A collision give-up deferred until the receive FIFO was drained, with
     // nothing in it to drain.
-    prl_deliver_give_up(ppm);
+    if(tell) {
+        prl_deliver_give_up(ppm);
+    } else if(ppm->prl_tx_give_up_pending) {
+        return;
+    }
+    if(!prl_tx_busy(ppm)) {
+        prl_restart_ids_if_through(ppm);
+    }
     if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         if(!prl_tx_busy(ppm)) {
             prl_stage_goodcrc(ppm);
@@ -404,7 +437,9 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
             return;
         }
         if((uint32_t)(now - ppm->prl_tx_refused_at_ms) >= PRL_TX_REFUSED_MAX_MS) {
-            prl_give_up_refused(ppm);
+            if(tell) {
+                prl_give_up_refused(ppm);
+            }
             return;
         }
     }
@@ -440,6 +475,14 @@ void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
             (unsigned)(msg->header & MSG_HDR_MSG_TYPE_MASK),
             (int)s);
     }
+}
+
+void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm) {
+    prl_send_point(ppm, true);
+}
+
+void ucsi_ppm_prl_send_now(UcsiPpm* ppm) {
+    prl_send_point(ppm, false);
 }
 
 // Delivers the TxRetryFail prl_park_inflight_for_retry deferred.
@@ -642,6 +685,11 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
         const bool goodcrc = plain_control && msg_type == PD_MSG_TYPE_GOODCRC;
         const bool soft_reset = plain_control && msg_type == PD_MSG_TYPE_SOFT_RESET;
         const uint8_t rx_id = (uint8_t)((msg.header >> MSG_HDR_MSG_ID_SHIFT) & 0x07u);
+        if(sop && !goodcrc) {
+            // The partner answers our last frame of the old numbering, or
+            // speaks after it.
+            prl_restart_ids_if_through(ppm);
+        }
         if(sop && !goodcrc && !soft_reset && ppm->prl_last_rx_valid && ppm->prl_last_rx_msg_id == rx_id) {
             if(!ppm->tc_role_is_src || (msg_type == PD_MSG_TYPE_REQUEST_DATA && num_obj != 0u)) {
                 prl_observe_spec_rev(ppm, msg.header);
@@ -773,6 +821,9 @@ void ucsi_ppm_prl_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         // that went ahead of it, and the collision count stays with the retry.
         ppm->prl_tx_inflight_valid = false;
         if(!ppm->prl_tx_retry_pending) ppm->prl_tx_collisions = 0u;
+        if(event->kind == UcsiPpmPhyEventTxSuccess) {
+            prl_restart_ids_if_through(ppm);
+        }
         // PE gets the same event next and decides what a failure means. The
         // counters stay: PE resets them itself before its Soft_Reset.
         break;

@@ -21,7 +21,19 @@ UcsiPpmStatus ucsi_ppm_prl_soft_reset(UcsiPpm* ppm);
 // parked retry, on the wire, unless INT_N is low or the chip's one transmit
 // FIFO is busy. With nothing to send it stages the GoodCRC for the partner's
 // next frame.
+// The tick's: an outcome due, a frame given up on, is told to PE here.
 void ucsi_ppm_prl_flush_tx(UcsiPpm* ppm);
+
+// The same for PE's own steps: only writes. An outcome due stays for the
+// tick's send point, and nothing goes out before it.
+void ucsi_ppm_prl_send_now(UcsiPpm* ppm);
+
+// PE_SRC_Startup and PE_SNK_Startup reset the protocol layer (PD R3.2
+// §9.2.3.1, §9.2.4.1): both MessageID counters start over. With `after_tx`
+// that is once the frame queued last is through, which still carries the old
+// numbering: at its GoodCRC, at the partner's next message, or before the
+// next frame of ours.
+void ucsi_ppm_prl_restart_ids(UcsiPpm* ppm, bool after_tx);
 
 // Milliseconds until a held-back frame may go out, UCSI_PPM_NO_TIMEOUT when
 // nothing is queued or parked. The fallback for a verdict interrupt that never
