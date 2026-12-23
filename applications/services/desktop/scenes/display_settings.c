@@ -1,5 +1,6 @@
 #include "../desktop_i.h"
 #include "../scene.h"
+#include "backlight_time.h"
 #include <gui/modules/menu.h>
 #include <led/led.h>
 
@@ -11,15 +12,6 @@ typedef enum {
 } DisplaySettingsItem;
 
 static const uint8_t brightness_values[] = {0, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
-static const struct {
-    const char* text;
-    uint32_t value;
-} backlight_time_values[] = {
-    {"3 sec", 3},
-    {"10 sec", 10},
-    {"1 min", 60},
-    {"Never", 0},
-};
 
 typedef struct {
     Desktop* desktop;
@@ -62,17 +54,11 @@ static void display_brightness_selector_update(DisplaySettingsData* scene_data, 
     furi_string_free(backlight_text);
 }
 
-static void display_time_selector_update(DisplaySettingsData* scene_data, uint32_t* value) {
-    size_t nearest_index = 0;
-    for(size_t i = 1; i < COUNT_OF(backlight_time_values); i++) {
-        if(abs((int)backlight_time_values[i].value - *value) <= abs((int)backlight_time_values[nearest_index].value - *value)) {
-            nearest_index = i;
-        }
-    }
-    uint32_t time = backlight_time_values[nearest_index].value;
-    *value = time;
-
-    menu_item_selector_set_value(scene_data->menu, scene_data->bl_time_item, nearest_index, backlight_time_values[nearest_index].text);
+static void display_time_selector_update(DisplaySettingsData* scene_data, uint32_t timeout_ms) {
+    size_t index = 0;
+    char text[24];
+    backlight_time_selector_text(timeout_ms, &index, text, sizeof(text));
+    menu_item_selector_set_value(scene_data->menu, scene_data->bl_time_item, index, text);
 }
 
 static void display_brightness_selector_callback(MenuItem* item, size_t selector_index, void* context) {
@@ -91,9 +77,9 @@ static void display_time_selector_callback(MenuItem* item, size_t selector_index
     Scene* scene = context;
     DisplaySettingsData* scene_data = scene_get_data(scene);
 
-    uint32_t time = backlight_time_values[selector_index].value;
-    display_time_selector_update(scene_data, &time);
-    led_backlight_set_time(scene_data->led, time * 1000);
+    uint32_t timeout_ms = backlight_time_presets[selector_index].timeout_ms;
+    display_time_selector_update(scene_data, timeout_ms);
+    led_backlight_set_time(scene_data->led, timeout_ms);
 }
 
 static void display_brightness_state_callback(const void* item, void* context) {
@@ -105,10 +91,10 @@ static void display_brightness_state_callback(const void* item, void* context) {
 }
 
 static void display_time_state_callback(const void* item, void* context) {
-    uint32_t time = *(uint32_t*)item / 1000;
+    uint32_t timeout_ms = *(uint32_t*)item;
     furi_check(context);
     DisplaySettingsData* scene_data = context;
-    display_time_selector_update(scene_data, &time);
+    display_time_selector_update(scene_data, timeout_ms);
 }
 
 static void display_settings_on_enter(Scene* scene, void* context) {
@@ -129,7 +115,7 @@ static void display_settings_on_enter(Scene* scene, void* context) {
 
     scene_data->bl_time_item = menu_add_item(scene_data->menu, "Backlight Timeout", DisplaySettingsItemTime, MenuItemSubTypeSelector);
     menu_item_set_help(scene_data->menu, scene_data->bl_time_item, "Energy usage will be higher\nif the Backlight never turns OFF");
-    menu_item_selector_configure(scene_data->menu, scene_data->bl_time_item, COUNT_OF(backlight_time_values), display_time_selector_callback);
+    menu_item_selector_configure(scene_data->menu, scene_data->bl_time_item, COUNT_OF(backlight_time_presets), display_time_selector_callback);
     scene_data->bl_time_state_sub = furi_state_subscribe(led_get_backlight_time_state(scene_data->led), display_time_state_callback, scene_data);
     menu_set_position(scene_data->menu, scene_get_state(scene));
 }
