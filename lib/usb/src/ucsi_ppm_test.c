@@ -18695,6 +18695,95 @@ static bool test_pe_refused_answer_to_source_caps_goes_at_sink_tx_ng(void) {
     return true;
 }
 
+// A Request of the OPM's that the source said Wait to, and a DR_Swap of the
+// OPM's done before it is sent again: the Request is still the OPM's.
+static UcsiPpm* mock_opm_request_waits_past_a_dr_swap(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    (void)send_set_power_level(ppm, false, 1000u);
+    ack_command_completed(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+    g_mock_time_ms += 30;
+    send_set_uor_initiate(ppm, true);
+    ack_command_completed(ppm);
+    ucsi_ppm_tick(ppm);
+    g_mock_time_ms += 2;
+    simulate_tx_success(ppm);
+    simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+    ppm->error_info = 0u;
+    return ppm;
+}
+
+static bool test_pe_waiting_request_keeps_its_owner_past_a_swap(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        const bool reset = k == 0u;
+        UcsiPpm* ppm = mock_opm_request_waits_past_a_dr_swap();
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+        TEST_ASSERT(ppm->pe_data_role_is_dfp);
+        if(reset) mock_ppm_reset(ppm);
+        TestCrossing seen = {0};
+        watch_crossing(ppm, PD_MSG_TYPE_REQUEST_DATA, PD_MSG_TYPE_WAIT, 200u, &seen);
+        TEST_ASSERT(seen.ours == (reset ? 0u : 1u));
+        if(!reset) {
+            simulate_pd_message(ppm, PD_MSG_TYPE_REJECT, NULL, 0);
+            TEST_ASSERT(ppm->error_info == UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The source holds SinkTxNG past tSinkRequest: the waiting Request and a
+// DR_Swap asked for since both wait, with no spinning; the DR_Swap goes first,
+// the Request after it, and nothing is reported lost. At SinkTxNG for good
+// both are.
+static bool test_pe_waiting_request_leaves_the_slot_to_a_later_command(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        const bool for_good = k != 0u;
+        UcsiPpm* ppm = mock_snk_ready();
+        (void)send_set_power_level(ppm, false, 1000u);
+        ack_command_completed(ppm);
+        simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+        simulate_source_rp(ppm, 0b10u);
+        g_mock_time_ms += 30;
+        send_set_uor_initiate(ppm, true);
+        ack_command_completed(ppm);
+        ppm->error_info = 0u;
+        mock_txns_reset();
+        const uint32_t end = g_mock_time_ms + (for_good ? 1500u : 200u);
+        unsigned wakes = 0u;
+        while(g_mock_time_ms < end) {
+            const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+            if(next == UCSI_PPM_NO_TIMEOUT || next > end - g_mock_time_ms) break;
+            wakes++;
+            TEST_ASSERT(wakes < 60u);
+            g_mock_time_ms += next;
+            ucsi_ppm_tick(ppm);
+        }
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_DR_SWAP) < 0);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
+        TEST_ASSERT(ppm->error_info == (for_good ? UCSI_PPM_ERR_CC_COMMUNICATION : 0u));
+        if(for_good) {
+            TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+            TEST_ASSERT(!ppm->pe_snk_request_retry_pending);
+        }
+
+        simulate_source_rp(ppm, 0b11u);
+        TestCrossing seen = {0};
+        watch_crossing(ppm, PD_MSG_TYPE_DR_SWAP, PD_MSG_TYPE_REQUEST_DATA, 20u, &seen);
+        TEST_ASSERT(seen.ours == (for_good ? 0u : 1u));
+        TEST_ASSERT(seen.answers == 0u);
+        if(!for_good) {
+            simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+            seen = (TestCrossing){0};
+            watch_crossing(ppm, PD_MSG_TYPE_REQUEST_DATA, PD_MSG_TYPE_WAIT, 20u, &seen);
+            TEST_ASSERT(seen.ours == 1u);
+            TEST_ASSERT(ppm->error_info == 0u);
+        }
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19615,6 +19704,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_refused_offs_slow_down_between_the_ons),
     TEST_ENTRY(test_pe_refused_first_message_is_not_written_at_sink_tx_ng),
     TEST_ENTRY(test_pe_refused_answer_to_source_caps_goes_at_sink_tx_ng),
+    TEST_ENTRY(test_pe_waiting_request_keeps_its_owner_past_a_swap),
+    TEST_ENTRY(test_pe_waiting_request_leaves_the_slot_to_a_later_command),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
