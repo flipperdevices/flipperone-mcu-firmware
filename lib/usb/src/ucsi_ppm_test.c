@@ -19317,6 +19317,61 @@ static bool test_tick_unread_chip_read_late_is_answered(void) {
     return true;
 }
 
+static uint32_t g_mock_irq_age_us;
+static uint32_t mock_irq_age_us(void* ctx) {
+    (void)ctx;
+    return g_mock_irq_age_us;
+}
+
+// The time our supply has after the partner's PS_RDY runs from when the chip
+// told of it, not from when it was read: VBUS under vSafe0V only 220 ms after
+// it gives no supply, with the read refused at first, slow, or the worker late.
+// With VBUS down in time the swap goes on.
+static bool test_pe_pr_swap_ps_rdy_read_late_gets_no_more_time(void) {
+    for(unsigned how = 0u; how < 4u; how++) {
+        for(unsigned slow = 0u; slow < 2u; slow++) {
+            UcsiPpm* ppm = mock_snk_ready();
+            ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+            ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+            ppm->config.irq_age_us = mock_irq_age_us;
+            g_mock_irq_age_us = 0u;
+            TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+            simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+            mock_adc_lag(ppm, 50u, 2000u);
+            g_mock_vbus_mv = 2000u;
+            g_mock_regs[Fusb302RegStatus0] = 0x03u;
+            g_mock_vbus_source_ons = 0u;
+            const uint32_t start = g_mock_time_ms;
+            const uint32_t late = how == 0u ? 0u : 95u;
+            if(how == 1u) {
+                // The frame's read refused, tried again 95 ms later.
+                g_mock_addr_nack_reg = Fusb302RegFifos;
+                g_mock_addr_nack_count = 1;
+            } else if(how == 2u) {
+                // The same, the refusal itself taking 40 ms of it.
+                g_mock_addr_nack_reg = Fusb302RegFifos;
+                g_mock_addr_nack_count = 1;
+                g_mock_addr_nack_ms = 40u;
+            } else if(how == 3u) {
+                g_mock_time_ms += late;
+                g_mock_irq_age_us = late * 1000u;
+            }
+            mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+            g_mock_irq_age_us = 0u;
+            if(g_mock_time_ms - start < late) g_mock_time_ms = start + late;
+            while(g_mock_time_ms - start < 400u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery) {
+                if(g_mock_time_ms - start >= (slow != 0u ? 220u : 100u)) g_mock_vbus_mv = 600u;
+                mock_txns_reset();
+                mock_step(ppm, 1u);
+            }
+            TEST_ASSERT(g_mock_vbus_source_ons == (slow != 0u ? 0u : 1u));
+            TEST_ASSERT(g_mock_time_ms - start <= 226u);
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -20253,6 +20308,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_no_presumed_accept_with_its_verdict_unread),
     TEST_ENTRY(test_tick_unread_and_lost_corner_cases),
     TEST_ENTRY(test_tick_unread_chip_read_late_is_answered),
+    TEST_ENTRY(test_pe_pr_swap_ps_rdy_read_late_gets_no_more_time),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
     TEST_ENTRY(test_init_refuses_features_without_a_handler),
