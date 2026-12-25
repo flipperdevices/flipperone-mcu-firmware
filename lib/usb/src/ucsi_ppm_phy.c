@@ -58,8 +58,7 @@ static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
         ppm->phy_tx_staged = false;
         ppm->phy_rx_nonempty_hint = false;
         ppm->phy_unread = false;
-        ppm->phy_block_lost = false;
-        ppm->phy_rx_flush_owed = false;
+        ppm->phy_lost = false;
         ppm->phy_toggle_result_pending = false;
     }
     return UcsiPpmStatusOk;
@@ -75,6 +74,19 @@ static UcsiPpmStatus phy_read_regs(UcsiPpm* ppm, uint8_t reg, uint8_t* out, size
     UcsiPpmStatus s = ppm->config.i2c_write(ppm->config.hal_ctx, addr, &reg, 1);
     if(s != UcsiPpmStatusOk) return UcsiPpmStatusBusy; // nothing read
     return ppm->config.i2c_read(ppm->config.hal_ctx, addr, out, n);
+}
+
+// A read that empties what it reads, the interrupt block or the RX FIFO. One
+// that failed before it began left it all there; after any other failure what
+// was there is lost (docs/protocol.md §3).
+static UcsiPpmStatus phy_read_clearing(UcsiPpm* ppm, uint8_t reg, uint8_t* out, size_t n) {
+    const UcsiPpmStatus s = phy_read_regs(ppm, reg, out, n);
+    if(s == UcsiPpmStatusBusy) {
+        ppm->phy_unread = true;
+    } else if(s != UcsiPpmStatusOk) {
+        ppm->phy_lost = true;
+    }
+    return s;
 }
 
 static UcsiPpmStatus phy_rmw_reg(UcsiPpm* ppm, uint8_t reg, uint8_t mask, uint8_t value) {
@@ -396,11 +408,8 @@ UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
     const UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl1, 1u << 2, 1u << 2);
     if(s == UcsiPpmStatusOk) {
         ppm->phy_rx_nonempty_hint = false;
-    }
-    ppm->phy_rx_flush_owed = s != UcsiPpmStatusOk;
-    ppm->phy_unread = ppm->phy_rx_flush_owed;
-    if(ppm->phy_unread) {
-        (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
+    } else {
+        ppm->phy_lost = true;
     }
     return s;
 }
@@ -561,12 +570,6 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
     if(!out || !out_received) return UcsiPpmStatusInvalidArg;
     *out_received = false;
 
-    if(ppm->phy_rx_flush_owed) {
-        return ucsi_ppm_phy_flush_rx(ppm);
-    }
-    // Until the read of the frame begins it is whole in the FIFO.
-    ppm->phy_unread = true;
-
     // A read of an empty FIFO dequeues an undefined byte and misaligns the
     // next frame. The pump's burst may have read RX_EMPTY already.
     UcsiPpmStatus s;
@@ -575,23 +578,17 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
     } else {
         uint8_t status1;
         s = phy_read_reg(ppm, Fusb302RegStatus1, &status1);
-        if(s != UcsiPpmStatusOk) return s;
-        const Fusb302Status1RegBits s1_bits = *((const Fusb302Status1RegBits*)&status1);
-        if(s1_bits.rx_empty) {
-            ppm->phy_unread = false;
-            return UcsiPpmStatusOk;
+        if(s != UcsiPpmStatusOk) {
+            ppm->phy_unread = true;
+            return s;
         }
+        const Fusb302Status1RegBits s1_bits = *((const Fusb302Status1RegBits*)&status1);
+        if(s1_bits.rx_empty) return UcsiPpmStatusOk;
     }
 
     uint8_t head[3];
-    s = phy_read_regs(ppm, Fusb302RegFifos, head, sizeof(head));
-    if(s == UcsiPpmStatusBusy) return s;
-    if(s != UcsiPpmStatusOk) {
-        // Any of the bytes may be gone from the FIFO.
-        (void)ucsi_ppm_phy_flush_rx(ppm);
-        return s;
-    }
-    ppm->phy_unread = false;
+    s = phy_read_clearing(ppm, Fusb302RegFifos, head, sizeof(head));
+    if(s != UcsiPpmStatusOk) return s;
 
     switch(head[0] & FUSB302_RX_TOKEN_SOP_MASK) {
     case FUSB302_RX_TOKEN_SOP:
@@ -624,8 +621,7 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
     const size_t tail_len = (size_t)out->object_count * 4u + RX_CRC_BYTES;
     s = phy_read_regs(ppm, Fusb302RegFifos, tail, tail_len);
     if(s != UcsiPpmStatusOk) {
-        // What is left of the frame would be read as the next one's head.
-        (void)ucsi_ppm_phy_flush_rx(ppm);
+        ppm->phy_lost = true;
         return s;
     }
 
@@ -732,19 +728,13 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     // here is on the path from a frame the chip does not acknowledge to the
     // GoodCRC we owe for it within tReceive.
     uint8_t block[5];
-    UcsiPpmStatus s = phy_read_regs(ppm, Fusb302RegInterruptA, block, sizeof(block));
-    if(s != UcsiPpmStatusOk) {
-        ppm->phy_unread = true;
-        if(s != UcsiPpmStatusBusy) {
-            ppm->phy_block_lost = true;
-        }
-        return s;
-    }
-    uint8_t inta = block[0];
+    UcsiPpmStatus s = phy_read_clearing(ppm, Fusb302RegInterruptA, block, sizeof(block));
+    if(s != UcsiPpmStatusOk) return s;
+    const uint8_t inta = block[0];
     const uint8_t intb = block[1];
     const uint8_t status0 = block[2];
     const uint8_t status1 = block[3];
-    uint8_t intr = block[4];
+    const uint8_t intr = block[4];
 
     // A corrupted burst can come back as success, all ones (docs/protocol.md
     // §3). The chip never produces this: INTERRUPTB bits 7:1 are reserved and
@@ -758,19 +748,10 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
             (unsigned)status0,
             (unsigned)status1,
             (unsigned)intr);
-        ppm->phy_unread = true;
-        ppm->phy_block_lost = true;
+        ppm->phy_lost = true;
         return UcsiPpmStatusHalError;
     }
-    ppm->phy_unread = ppm->phy_rx_flush_owed;
-    if(ppm->phy_block_lost) {
-        // Of what a lost block cleared, the levels and the toggle's result can
-        // still be read; a frame's verdict or a Hard Reset cannot
-        // (docs/protocol.md §3).
-        ppm->phy_block_lost = false;
-        intr |= (1u << 0) | (1u << 5) | (1u << 7); // I_BC_LVL, I_COMP_CHNG, I_VBUSOK
-        inta |= 1u << 6; // I_TOGDONE
-    }
+    ppm->phy_unread = false;
 
     // Lets the receive skip its STATUS1 read. Whatever empties the FIFO
     // before the drain (a reset, an RX flush) clears the hint.
@@ -862,11 +843,7 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     if(rx_pending) {
         emit(sink, sink_ctx, UcsiPpmPhyEventMessageRx);
         ppm->phy_rx_nonempty_hint = false;
-    } else {
-        // Empty: nothing left to read again or to flush.
-        ppm->phy_unread = false;
-        ppm->phy_rx_flush_owed = false;
     }
 
-    return ppm->phy_unread ? UcsiPpmStatusHalError : UcsiPpmStatusOk;
+    return ppm->phy_unread || ppm->phy_lost ? UcsiPpmStatusHalError : UcsiPpmStatusOk;
 }

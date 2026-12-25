@@ -386,10 +386,6 @@ bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms) {
 }
 
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
-    // Held until the chip is read: the pump's timer brings that pass.
-    if(ppm->prl_tx_give_up_pending && ppm->phy_unread) {
-        return UCSI_PPM_NO_TIMEOUT;
-    }
     if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         return UCSI_PPM_NO_TIMEOUT;
     }
@@ -426,20 +422,20 @@ static void prl_deliver_give_up(UcsiPpm* ppm);
 static void prl_send_point(UcsiPpm* ppm, bool tell) {
     // INT_N low: the chip has something to report first, and a collision read
     // after our write would be pinned on our frame (docs/protocol.md §5). The
-    // flag brings the tick straight back, unless the chip is stuck: then the
-    // tick's own timer pumps it.
+    // flag brings the tick straight back. A chip that could not be read is
+    // pumped on the tick's timer.
+    if(ppm->phy_unread || ppm->phy_lost) {
+        return;
+    }
     if(ucsi_ppm_phy_int_asserted(ppm)) {
-        if(ppm->phy_irq_retry_ms == 0u) {
-            (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
-        }
+        (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
         return;
     }
     // A collision give-up deferred until the receive FIFO was drained, with
     // nothing in it to drain.
     if(tell) {
         prl_deliver_give_up(ppm);
-    }
-    if(ppm->prl_tx_give_up_pending) {
+    } else if(ppm->prl_tx_give_up_pending) {
         return;
     }
     if(!prl_tx_busy(ppm)) {
@@ -510,10 +506,9 @@ void ucsi_ppm_prl_send_now(UcsiPpm* ppm) {
     prl_send_point(ppm, false);
 }
 
-// Delivers the TxRetryFail prl_park_inflight_for_retry deferred, not before
-// the frame that may have collided with ours is read.
+// Delivers the TxRetryFail prl_park_inflight_for_retry deferred.
 static void prl_deliver_give_up(UcsiPpm* ppm) {
-    if(!ppm->prl_tx_give_up_pending || ppm->phy_unread) {
+    if(!ppm->prl_tx_give_up_pending) {
         return;
     }
     ppm->prl_tx_give_up_pending = false;
@@ -696,7 +691,7 @@ static void prl_drain_rx_fifo(UcsiPpm* ppm) {
             // Logged: a silent failure looks like "nothing arrived" and hides
             // a stalled receiver.
             UCSI_LOG_W(ppm, "rx failed: %d", (int)s);
-            break;
+            return;
         }
         if(!received) break;
 

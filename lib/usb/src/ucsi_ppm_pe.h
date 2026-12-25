@@ -190,6 +190,9 @@ void ucsi_ppm_pe_on_tx_unsent(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 // answer the state waits for (then the verdict was lost, not the frame).
 bool ucsi_ppm_pe_on_tx_preempted(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
+// Type-C ErrorRecovery, the OPM told of an AMS of its own that ends with it.
+void ucsi_ppm_pe_error_recovery(UcsiPpm* ppm, const char* why);
+
 // Whether a received message is the one the state waits for in answer to the
 // frame in flight: with it in hand that frame was delivered, whatever became
 // of its verdict.

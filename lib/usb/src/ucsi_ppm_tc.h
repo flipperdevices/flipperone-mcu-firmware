@@ -35,6 +35,11 @@ UcsiPpmStatus ucsi_ppm_tc_reset(UcsiPpm* ppm);
 // look at who powers us.
 void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm);
 
+// Something the chip had for us is lost, or it cannot be read
+// (docs/protocol.md §3): a port with a session goes through ErrorRecovery,
+// one without starts its detection over.
+void ucsi_ppm_tc_chip_lost(UcsiPpm* ppm, const char* why);
+
 // SET_CCOM stored a new CC operation mode. In Unattached or Disabled detection
 // restarts in it at once; AttachWait and the attached states read it when
 // detection next starts (docs/type-c.md §1).

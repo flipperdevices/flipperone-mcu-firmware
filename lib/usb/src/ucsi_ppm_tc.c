@@ -453,6 +453,20 @@ void ucsi_ppm_tc_connector_reset(UcsiPpm* ppm) {
     tc_enter_error_recovery(ppm, "connector reset");
 }
 
+void ucsi_ppm_tc_chip_lost(UcsiPpm* ppm, const char* why) {
+    // Without a session, or with the chip to be configured anew anyway,
+    // there is nothing to start over.
+    if(ppm->tc_phy_config_pending || ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery || ppm->tc_state == (int)UcsiPpmTcStateDisabled) {
+        return;
+    }
+    if(ppm->tc_state == (int)UcsiPpmTcStateUnattached) {
+        // The toggle's result may be what was lost.
+        tc_enter_unattached(ppm, why);
+        return;
+    }
+    ucsi_ppm_pe_error_recovery(ppm, why);
+}
+
 static void tc_snk_vbus_lost(UcsiPpm* ppm) {
     if(ppm->tc_vbus_lost) {
         return;

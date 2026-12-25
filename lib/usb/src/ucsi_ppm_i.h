@@ -85,11 +85,12 @@ typedef struct {
 // Register file layout (UCSI 3.0 Table 4-1).
 #define UCSI_PPM_REGFILE_SIZE 528u
 
-#define UCSI_PPM_PHY_IRQ_STUCK_TICKS    2u
-#define UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS 100u
-// A failed pump that took this long waited for the bus's timeout, not for its
-// turn on the bus.
-#define UCSI_PPM_PHY_BUS_HUNG_MS        50u
+// A chip that could not be read to the end is tried again this often, for so
+// long; then the port starts over, and a chip still silent is tried at the
+// slow pace (docs/protocol.md §3).
+#define UCSI_PPM_PHY_UNREAD_RETRY_MS 1u
+#define UCSI_PPM_PHY_UNREAD_MAX_MS   50u
+#define UCSI_PPM_PHY_STUCK_RETRY_MS  100u
 
 #define UCSI_PPM_OFFSET_VERSION     0u
 #define UCSI_PPM_SIZE_VERSION       3u
@@ -270,12 +271,14 @@ struct UcsiPpm {
     // interrupt meanwhile is kept (docs/integration.md §2).
     volatile uint32_t pending_flags;
 
-    // Ticks in a row that left INT_N low after all their pumps, when the
-    // last tick that left it low ended, and how long after it the chip is
-    // pumped again, 0 for at once (docs/protocol.md §3).
-    uint8_t phy_irq_undrained_ticks;
-    uint32_t phy_irq_undrained_at_ms;
-    uint32_t phy_irq_retry_ms;
+    // The chip may hold interrupts or a frame we have not read, or some of
+    // them may be lost to a failed read (docs/protocol.md §3). Until it is
+    // read PRL and PE stand still; _since: when that began, _pumped_at: the
+    // last try.
+    bool phy_unread;
+    bool phy_lost;
+    uint32_t phy_unread_since_ms;
+    uint32_t phy_pumped_at_ms;
 
     // CONTROL0 as last written, without its self-clearing bits. TX_FLUSH and
     // TX_START are written on top of it, not read-modify-written: they sit on
@@ -284,14 +287,6 @@ struct UcsiPpm {
     // The pump's burst saw STATUS1.RX_EMPTY clear, so the next receive skips
     // its own read. Cleared by anything that empties the FIFO in between.
     bool phy_rx_nonempty_hint;
-    // The bus failed a read of what the chip holds for us: it is pumped again
-    // whatever INT_N says, and no AMS of ours begins before
-    // (docs/protocol.md §3). _flush_owed: the RX FIFO is out of step and
-    // flushed first (§4). _block_lost: the interrupt block may have been
-    // cleared unread.
-    bool phy_unread;
-    bool phy_rx_flush_owed;
-    bool phy_block_lost;
     // The toggle finished but its result could not be read; TC reads it
     // again from the tick (docs/protocol.md §2).
     bool phy_toggle_result_pending;
