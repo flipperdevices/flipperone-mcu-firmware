@@ -3,6 +3,7 @@
 #include <host/host.h>
 #include <i2c_negotiator/i2c_negotiator.h>
 #include <updater/updater.h>
+#include <furi_usb_config.h>
 const char* FLIPPER_AUTORUN_APP_NAME = "";
 
 // services
@@ -23,6 +24,9 @@ extern int32_t cli_uart_srv(void* p);
 extern int32_t cli_vcp_srv(void* p);
 extern int32_t updater_srv(void* p);
 extern int32_t host_srv(void* p);
+#ifdef USB_DISPLAY_CDC_ITF
+extern int32_t usb_display_srv(void* p);
+#endif
 
 // applications
 extern int32_t keypad_test_app(void* p);
@@ -176,6 +180,15 @@ const FlipperInternalApplication FLIPPER_SERVICES[] = {
         .stack_size = 1024 * 2,
         .flags = FlipperInternalApplicationFlagDefault,
     },
+#ifdef USB_DISPLAY_CDC_ITF
+    {
+        .app = usb_display_srv,
+        .name = "UsbDisplaySrv",
+        .appid = "usb_display_srv",
+        .stack_size = 1024 * 2,
+        .flags = FlipperInternalApplicationFlagDefault,
+    },
+#endif
 };
 const size_t FLIPPER_SERVICES_COUNT = COUNT_OF(FLIPPER_SERVICES);
 
