@@ -275,8 +275,8 @@ static void pd_queue_apply_input_limits(Pd* instance) {
 // limit, and it and VINDPM find what the source can give. Without ICO nothing
 // says the source gives more than its Rp does (pd_apply_input_limits).
 // A PC port good for 500 mA gets the same 3 A ceiling, on purpose: ICO is
-// expected to settle at what the port gives. Lowered only if ports are seen to
-// trip on it (lib/usb/docs/type-c.md §3).
+// expected to settle at what the port gives. What to do should ports be seen
+// to trip on it: lib/usb/docs/type-c.md §3.
 // VINDPM follows the voltage the limit is for: left at vSafe5V's under a
 // higher contract the charger would not back off a collapsing source; left at
 // a high contract's after a drop to 5 V it would cut the input to nothing.
