@@ -18649,6 +18649,52 @@ static bool test_pwr_refused_offs_slow_down_between_the_ons(void) {
     return true;
 }
 
+// The chip refuses our first message and is ready for it again when the source
+// goes to SinkTxNG: nothing is written until SinkTxOk, then it goes once.
+static bool test_pe_refused_first_message_is_not_written_at_sink_tx_ng(void) {
+    for(unsigned which = 0u; which <= TestOursRequest; which++) {
+        for(uint32_t gap_ms = 3u; gap_ms <= 7u; gap_ms++) {
+            uint8_t ours;
+            UcsiPpm* ppm = mock_our_ams_begun((TestOurs)which, true, &ours);
+            g_mock_fifos_nack_count = 0;
+            g_mock_time_ms += gap_ms;
+            simulate_source_rp(ppm, 0b10u);
+            TestCrossing seen = {0};
+            watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 150u, &seen);
+            TEST_ASSERT(seen.ours == 0u);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+
+            simulate_source_rp(ppm, 0b11u);
+            watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 150u, &seen);
+            TEST_ASSERT(seen.ours == 1u);
+            TEST_ASSERT(ppm->pe_ams_started);
+            TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// The Request that answers an advertisement is inside the source's AMS, which
+// runs at SinkTxNG: refused by the chip, it is retried there, not taken back.
+static bool test_pe_refused_answer_to_source_caps_goes_at_sink_tx_ng(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    g_mock_time_ms += 30;
+    simulate_source_rp(ppm, 0b10u);
+    const uint32_t caps = ucsi_ppm_pdo_fixed_source(5000, 3000, false, false, false, false);
+    g_mock_fifos_nack_count = 1000;
+    simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &caps, 1);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    g_mock_fifos_nack_count = 0;
+    mock_txns_reset();
+    TestCrossing seen = {0};
+    watch_crossing(ppm, PD_MSG_TYPE_REQUEST_DATA, PD_MSG_TYPE_WAIT, 15u, &seen);
+    TEST_ASSERT(seen.ours == 1u);
+    TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19567,6 +19613,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_pr_swap_supply_prepared_too_long_gets_none),
     TEST_ENTRY(test_pe_src_recover_supply_prepared_too_long_gets_none),
     TEST_ENTRY(test_pwr_refused_offs_slow_down_between_the_ons),
+    TEST_ENTRY(test_pe_refused_first_message_is_not_written_at_sink_tx_ng),
+    TEST_ENTRY(test_pe_refused_answer_to_source_caps_goes_at_sink_tx_ng),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
