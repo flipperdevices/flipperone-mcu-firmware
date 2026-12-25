@@ -188,6 +188,7 @@ void ucsi_ppm_phy_log_config(UcsiPpm* ppm, const char* when);
 UcsiPpmStatus ucsi_ppm_phy_send_hard_reset(UcsiPpm* ppm);
 
 // Set the self-clearing flush bit and return without waiting.
+// An RX flush that fails stays owed to the next receive.
 UcsiPpmStatus ucsi_ppm_phy_flush_tx(UcsiPpm* ppm);
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm);
 

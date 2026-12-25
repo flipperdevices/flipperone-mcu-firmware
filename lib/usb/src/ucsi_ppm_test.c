@@ -18975,6 +18975,33 @@ static bool test_prl_receive_cut_by_the_bus_recovers(void) {
     return true;
 }
 
+// The receive FIFO unreadable for long, INT_N high: one try a tick, at the
+// pump's growing intervals, and the protocol layer's own deadlines stand.
+static bool test_prl_unreadable_fifo_is_tried_on_a_timer(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+    g_mock_time_ms += 30;
+    g_mock_read_fail_reg = Fusb302RegFifos;
+    g_mock_read_fail_count = 1000;
+    simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    TEST_ASSERT(g_mock_read_fail_count == 999u);
+    for(unsigned i = 0u; i < 6u; i++) {
+        TEST_ASSERT(ppm->phy_irq_retry_ms == 1u << i);
+        g_mock_time_ms += ppm->phy_irq_retry_ms;
+        mock_txns_reset();
+        (ucsi_ppm_tick)(ppm);
+        TEST_ASSERT(g_mock_read_fail_count == 998u - i);
+    }
+    ppm->prl_tx_retry_pending = true;
+    ppm->prl_tx_inflight_valid = true;
+    ppm->prl_tx_inflight_at_ms = g_mock_time_ms - 100u;
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+    ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_inflight_valid = false;
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19901,6 +19928,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_our_ams_waits_for_the_answer_to_a_chunk),
     TEST_ENTRY(test_tick_retries_a_failed_pump_soon),
     TEST_ENTRY(test_prl_receive_cut_by_the_bus_recovers),
+    TEST_ENTRY(test_prl_unreadable_fifo_is_tried_on_a_timer),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),

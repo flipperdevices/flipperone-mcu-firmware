@@ -244,7 +244,8 @@ static uint32_t phy_irq_retry_left_ms(const UcsiPpm* ppm) {
     return waited >= ppm->phy_irq_retry_ms ? 0u : ppm->phy_irq_retry_ms - waited;
 }
 
-// The tick's pumping left INT_N low: when to pump next (docs/protocol.md §3).
+// The tick's pumping left INT_N low, or a frame unread: when to pump next
+// (docs/protocol.md §3).
 static void phy_irq_not_drained(UcsiPpm* ppm, bool fault, uint32_t pump_ms) {
     const uint32_t before = ppm->phy_irq_retry_ms;
     uint32_t retry;
@@ -264,7 +265,7 @@ static void phy_irq_not_drained(UcsiPpm* ppm, bool fault, uint32_t pump_ms) {
         retry = ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS ? 0u : UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS;
     }
     if(before != UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS) {
-        UCSI_LOG_W(ppm, "int still asserted, %s, next pump in %u ms", fault ? "the pump failed" : "all pumps used", (unsigned)retry);
+        UCSI_LOG_W(ppm, "chip not drained, %s, next pump in %u ms", fault ? "the pump failed" : "all pumps used", (unsigned)retry);
     }
     ppm->phy_irq_retry_ms = retry;
     ppm->phy_irq_undrained_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -303,7 +304,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
             pump_ms = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - start);
             ucsi_ppm_prl_flush_tx(ppm);
             // Without an INT_N pin this reads false: one pump per tick.
-            drained = !ucsi_ppm_phy_int_asserted(ppm);
+            drained = !ucsi_ppm_phy_int_asserted(ppm) && !ppm->phy_rx_again;
         }
         if(drained) {
             ppm->phy_irq_undrained_ticks = 0u;
@@ -354,12 +355,13 @@ uint32_t ucsi_ppm_next_timeout_ms(const UcsiPpm* ppm) {
     if(cmp < next) {
         next = cmp;
     }
-    if(ppm->phy_irq_retry_ms == 0u) {
+    if(ppm->phy_irq_retry_ms == 0u || !ucsi_ppm_phy_int_asserted(ppm)) {
         const uint32_t prl = ucsi_ppm_prl_next_timeout_ms(ppm);
         if(prl < next) {
             next = prl;
         }
-    } else {
+    }
+    if(ppm->phy_irq_retry_ms != 0u) {
         // The send point does nothing while INT_N is low, so the protocol
         // layer's deadlines, once due, would ask for a tick every time.
         const uint32_t retry = phy_irq_retry_left_ms(ppm);

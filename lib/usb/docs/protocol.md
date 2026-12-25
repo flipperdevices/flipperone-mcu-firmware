@@ -61,7 +61,7 @@ The receive FIFO is drained on I_CRC_CHK or I_GCRCSENT, and also whenever STATUS
 
 ## 4. Receiving
 
-A frame in the FIFO is one SOP token, two header bytes, four bytes per data object, and the four CRC bytes the chip has already checked. A token that is not SOP, SOP' or SOP'' means the FIFO is out of step with us: with the frame length unknown there is no skipping forward, so the FIFO is flushed and the receive fails. SOP' and SOP'' are never enabled in the chip; one that arrives anyway goes up undeduplicated and the policy engine drops it.
+A frame in the FIFO is one SOP token, two header bytes, four bytes per data object, and the four CRC bytes the chip has already checked. A token that is not SOP, SOP' or SOP'' means the FIFO is out of step with us: with the frame length unknown there is no skipping forward, so the FIFO is flushed and the receive fails. A bus that fails between a frame's head and its rest leaves the FIFO in the same state, with the same flush; one that fails before the head is in leaves the frame whole, to be read again. Either retry, a flush that did not take included, is the pump's (§3), INT_N low or not, and no frame is read before the flush has taken. SOP' and SOP'' are never enabled in the chip; one that arrives anyway goes up undeduplicated and the policy engine drops it.
 
 The drain reads frames until the FIFO is empty. For each, in order:
 

@@ -284,6 +284,11 @@ struct UcsiPpm {
     // The pump's burst saw STATUS1.RX_EMPTY clear, so the next receive skips
     // its own read. Cleared by anything that empties the FIFO in between.
     bool phy_rx_nonempty_hint;
+    // The bus failed a receive: the RX FIFO is to be looked at again with no
+    // interrupt to say so, and flushed first where it is out of step
+    // (docs/protocol.md §4).
+    bool phy_rx_again;
+    bool phy_rx_flush_owed;
     // The toggle finished but its result could not be read; TC reads it
     // again from the tick (docs/protocol.md §2).
     bool phy_toggle_result_pending;

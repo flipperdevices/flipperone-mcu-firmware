@@ -57,6 +57,8 @@ static UcsiPpmStatus phy_write_reg(UcsiPpm* ppm, uint8_t reg, uint8_t value) {
         }
         ppm->phy_tx_staged = false;
         ppm->phy_rx_nonempty_hint = false;
+        ppm->phy_rx_again = false;
+        ppm->phy_rx_flush_owed = false;
         ppm->phy_toggle_result_pending = false;
     }
     return UcsiPpmStatusOk;
@@ -391,7 +393,14 @@ UcsiPpmStatus ucsi_ppm_phy_tx_start(UcsiPpm* ppm) {
 UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
     // CONTROL1.RX_FLUSH, self-clearing.
     const UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl1, 1u << 2, 1u << 2);
-    if(s == UcsiPpmStatusOk) ppm->phy_rx_nonempty_hint = false;
+    if(s == UcsiPpmStatusOk) {
+        ppm->phy_rx_nonempty_hint = false;
+    }
+    ppm->phy_rx_flush_owed = s != UcsiPpmStatusOk;
+    ppm->phy_rx_again = ppm->phy_rx_flush_owed;
+    if(ppm->phy_rx_again) {
+        (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
+    }
     return s;
 }
 
@@ -551,6 +560,12 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
     if(!out || !out_received) return UcsiPpmStatusInvalidArg;
     *out_received = false;
 
+    if(ppm->phy_rx_flush_owed) {
+        return ucsi_ppm_phy_flush_rx(ppm);
+    }
+    // Until the frame's head is in, a failure leaves it whole in the FIFO.
+    ppm->phy_rx_again = true;
+
     // A read of an empty FIFO dequeues an undefined byte and misaligns the
     // next frame. The pump's burst may have read RX_EMPTY already.
     UcsiPpmStatus s;
@@ -561,12 +576,16 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
         s = phy_read_reg(ppm, Fusb302RegStatus1, &status1);
         if(s != UcsiPpmStatusOk) return s;
         const Fusb302Status1RegBits s1_bits = *((const Fusb302Status1RegBits*)&status1);
-        if(s1_bits.rx_empty) return UcsiPpmStatusOk;
+        if(s1_bits.rx_empty) {
+            ppm->phy_rx_again = false;
+            return UcsiPpmStatusOk;
+        }
     }
 
     uint8_t head[3];
     s = phy_read_regs(ppm, Fusb302RegFifos, head, sizeof(head));
     if(s != UcsiPpmStatusOk) return s;
+    ppm->phy_rx_again = false;
 
     switch(head[0] & FUSB302_RX_TOKEN_SOP_MASK) {
     case FUSB302_RX_TOKEN_SOP:
@@ -598,7 +617,11 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
     uint8_t tail[UCSI_PPM_PHY_MAX_OBJECTS * 4u + RX_CRC_BYTES];
     const size_t tail_len = (size_t)out->object_count * 4u + RX_CRC_BYTES;
     s = phy_read_regs(ppm, Fusb302RegFifos, tail, tail_len);
-    if(s != UcsiPpmStatusOk) return s;
+    if(s != UcsiPpmStatusOk) {
+        // What is left of the frame would be read as the next one's head.
+        (void)ucsi_ppm_phy_flush_rx(ppm);
+        return s;
+    }
 
     for(uint8_t i = 0; i < out->object_count; ++i) {
         const size_t base = (size_t)i * 4u;
@@ -816,7 +839,11 @@ UcsiPpmStatus ucsi_ppm_phy_pump(UcsiPpm* ppm, UcsiPpmPhyEventSink sink, void* si
     if(rx_pending) {
         emit(sink, sink_ctx, UcsiPpmPhyEventMessageRx);
         ppm->phy_rx_nonempty_hint = false;
+    } else {
+        // Empty: nothing left to read again or to flush.
+        ppm->phy_rx_again = false;
+        ppm->phy_rx_flush_owed = false;
     }
 
-    return UcsiPpmStatusOk;
+    return ppm->phy_rx_again ? UcsiPpmStatusHalError : UcsiPpmStatusOk;
 }
