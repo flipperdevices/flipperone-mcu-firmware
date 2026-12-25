@@ -168,7 +168,8 @@ void ucsi_ppm_pe_on_tx_retried(UcsiPpm* ppm);
 
 // PRL is about to write a frame of ours, first try or retry: false holds it
 // in the queue, to be asked again at the next send point. A source's PS_RDY
-// is held until VBUS has been read in the window in this worker pass.
+// is held until VBUS has been read in the window in this worker pass. A
+// first message of ours is held at SinkTxNG.
 bool ucsi_ppm_pe_tx_may_write(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg);
 
 // The end of a worker pass, after its last send point.

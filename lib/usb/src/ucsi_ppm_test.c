@@ -221,14 +221,15 @@ static uint32_t g_mock_psu_rail_delay_ms = 0;
 static bool g_mock_rail_moving = false;
 static uint32_t g_mock_rail_set_at_ms = 0;
 static bool g_mock_psu_refuses = false;
-static UcsiPpmStatus
-    mock_power_supply_set(void* ctx, uint16_t voltage_mv, uint16_t current_limit_ma) {
+static UcsiPpmStatus mock_power_supply_set(void* ctx, uint16_t voltage_mv, uint16_t current_limit_ma) {
     (void)ctx;
     g_mock_psu_calls++;
     g_mock_psu_at_ms = g_mock_time_ms;
     g_mock_psu_last_voltage_mv = voltage_mv;
     g_mock_psu_last_current_ma = current_limit_ma;
-    if(g_mock_psu_refuses) return UcsiPpmStatusHalError;
+    if(g_mock_psu_refuses) {
+        return UcsiPpmStatusHalError;
+    }
     g_mock_rail_target_mv = voltage_mv;
     if(g_mock_psu_rail_delay_ms != 0u) {
         g_mock_rail_moving = true;
@@ -259,7 +260,9 @@ static size_t g_mock_fifo_len;
 static size_t g_mock_fifo_pos;
 
 static void mock_fifo_load(const uint8_t* bytes, size_t n) {
-    if(n > MOCK_FIFO_MAX) n = MOCK_FIFO_MAX;
+    if(n > MOCK_FIFO_MAX) {
+        n = MOCK_FIFO_MAX;
+    }
     memcpy(g_mock_fifo, bytes, n);
     g_mock_fifo_len = n;
     g_mock_fifo_pos = 0;
@@ -578,7 +581,9 @@ static void mock_during_discharge_off(void) {
 static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* data, size_t len) {
     (void)ctx;
     sweep_txns_wrap();
-    if(g_mock_txn_count >= MOCK_I2C_MAX_TXNS) return UcsiPpmStatusInternal;
+    if(g_mock_txn_count >= MOCK_I2C_MAX_TXNS) {
+        return UcsiPpmStatusInternal;
+    }
     if(sweep_txn_fails()) {
         return UcsiPpmStatusHalError;
     }
@@ -628,9 +633,13 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
 
 static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
     (void)ctx;
-    if(g_mock_txn_count == 0u) return UcsiPpmStatusInternal;
+    if(g_mock_txn_count == 0u) {
+        return UcsiPpmStatusInternal;
+    }
     const MockI2cTxn* last = &g_mock_txns[g_mock_txn_count - 1u];
-    if(!last->is_write || last->len < 1u) return UcsiPpmStatusInternal;
+    if(!last->is_write || last->len < 1u) {
+        return UcsiPpmStatusInternal;
+    }
     const uint8_t reg = last->data[0];
     mock_rail_follow();
     if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
@@ -659,7 +668,8 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
             // STATUS0.COMP (bit 5) with the comparator on VBUS: 420 mV per MDAC
             // step (datasheet vMDACstepVBUS). On CC it stays what the test wrote.
             // Unsettled, it answers for the MEASURE before the last write.
-            const uint8_t measure = (uint32_t)(g_mock_time_ms - g_mock_measure_at_ms) < g_mock_comp_settle_ms ? g_mock_measure_before : g_mock_regs[Fusb302RegMeasure];
+            const uint8_t measure = (uint32_t)(g_mock_time_ms - g_mock_measure_at_ms) < g_mock_comp_settle_ms ? g_mock_measure_before :
+                                                                                                                g_mock_regs[Fusb302RegMeasure];
             if(cur_reg == Fusb302RegStatus0 && (measure & (1u << 6))) {
                 const uint32_t threshold_mv = ((uint32_t)(measure & 0x3Fu) + 1u) * 420u;
                 if(g_mock_vbus_mv > threshold_mv) {
@@ -718,7 +728,9 @@ static bool mock_any_write_with_bits(uint8_t reg, uint8_t mask) {
 static UcsiPpm* mock_make_ppm(void) {
     mock_i2c_reset();
     UcsiPpm* ppm = ucsi_ppm_alloc();
-    if(!ppm) return NULL;
+    if(!ppm) {
+        return NULL;
+    }
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
     cfg.i2c_read = mock_i2c_read_fn;
@@ -1091,12 +1103,14 @@ static bool test_register_read_zeros(void) {
     uint8_t buf[8];
 
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_CCI, 4, buf) == UcsiPpmStatusOk);
-    for(int i = 0; i < 4; i++)
+    for(int i = 0; i < 4; i++) {
         TEST_ASSERT(buf[i] == 0);
+    }
 
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_CONTROL, 8, buf) == UcsiPpmStatusOk);
-    for(int i = 0; i < 8; i++)
+    for(int i = 0; i < 8; i++) {
         TEST_ASSERT(buf[i] == 0);
+    }
 
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_RESERVED1, 1, buf) == UcsiPpmStatusOk);
     TEST_ASSERT(buf[0] == 0);
@@ -1219,14 +1233,16 @@ static bool test_register_write_msg_out(void) {
     ucsi_ppm_init(ppm, &cfg);
 
     uint8_t pattern[16];
-    for(int i = 0; i < 16; i++)
+    for(int i = 0; i < 16; i++) {
         pattern[i] = (uint8_t)i;
+    }
     TEST_ASSERT(ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_MESSAGE_OUT, 16, pattern) == UcsiPpmStatusOk);
 
     uint8_t got[16];
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_OUT, 16, got) == UcsiPpmStatusOk);
-    for(int i = 0; i < 16; i++)
+    for(int i = 0; i < 16; i++) {
         TEST_ASSERT(got[i] == pattern[i]);
+    }
 
     ucsi_ppm_free(ppm);
     return true;
@@ -1246,11 +1262,13 @@ static bool test_reset_clears_regfile(void) {
 
     uint8_t got[8];
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_OUT, 8, got) == UcsiPpmStatusOk);
-    for(int i = 0; i < 8; i++)
+    for(int i = 0; i < 8; i++) {
         TEST_ASSERT(got[i] == 0);
+    }
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_CONTROL, 8, got) == UcsiPpmStatusOk);
-    for(int i = 0; i < 8; i++)
+    for(int i = 0; i < 8; i++) {
         TEST_ASSERT(got[i] == 0);
+    }
 
     // VERSION is restored, not erased.
     TEST_ASSERT(ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_VERSION, 3, got) == UcsiPpmStatusOk);
@@ -1966,8 +1984,9 @@ static bool test_cmd_get_connector_status(void) {
     // Nothing attached: every field is 0.
     uint8_t buf[19];
     ucsi_ppm_register_read(ppm, UCSI_PPM_OFFSET_MESSAGE_IN, 19, buf);
-    for(int i = 0; i < 19; i++)
+    for(int i = 0; i < 19; i++) {
         TEST_ASSERT(buf[i] == 0u);
+    }
 
     ucsi_ppm_free(ppm);
     return true;
@@ -2082,7 +2101,9 @@ typedef struct {
 
 static void collect_event(void* ctx, const UcsiPpmPhyEvent* event) {
     Collected* c = (Collected*)ctx;
-    if(c->count >= COLLECTED_MAX) return;
+    if(c->count >= COLLECTED_MAX) {
+        return;
+    }
     c->events[c->count++] = *event;
 }
 
@@ -2412,8 +2433,12 @@ static bool test_phy_pump_multiple_events(void) {
             saw_vbus = true;
             TEST_ASSERT(c.events[i].u.vbus_ok == true);
         }
-        if(c.events[i].kind == UcsiPpmPhyEventTxSuccess) saw_tx = true;
-        if(c.events[i].kind == UcsiPpmPhyEventMessageRx) saw_rx = true;
+        if(c.events[i].kind == UcsiPpmPhyEventTxSuccess) {
+            saw_tx = true;
+        }
+        if(c.events[i].kind == UcsiPpmPhyEventMessageRx) {
+            saw_rx = true;
+        }
     }
     TEST_ASSERT(saw_bc && saw_vbus && saw_tx && saw_rx);
 
@@ -2612,7 +2637,9 @@ static bool check_sop_tokens(const uint8_t* fifo, UcsiPpmPhySopType type) {
 }
 
 static bool check_trailer(const uint8_t* fifo, size_t len) {
-    if(len < 4u) return false;
+    if(len < 4u) {
+        return false;
+    }
     return fifo[len - 4u] == FUSB302_TX_TOKEN_JAMCRC && fifo[len - 3u] == FUSB302_TX_TOKEN_EOP && fifo[len - 2u] == FUSB302_TX_TOKEN_TXOFF &&
            fifo[len - 1u] == FUSB302_TX_TOKEN_TXON;
 }
@@ -3210,7 +3237,9 @@ static bool test_wireup_tick_idle_no_i2c(void) {
 static UcsiPpm* mock_make_ppm_with_mode(UcsiPpmCcOperationMode mode, bool supports_disabled) {
     mock_i2c_reset();
     UcsiPpm* ppm = ucsi_ppm_alloc();
-    if(!ppm) return NULL;
+    if(!ppm) {
+        return NULL;
+    }
     UcsiPpmConfig cfg;
     make_valid_config(&cfg);
     cfg.i2c_read = mock_i2c_read_fn;
@@ -3222,7 +3251,9 @@ static UcsiPpm* mock_make_ppm_with_mode(UcsiPpmCcOperationMode mode, bool suppor
     cfg.power_supply_set = mock_power_supply_set;
     cfg.alert = mock_alert;
     cfg.initial_cc_operation_mode = mode;
-    if(supports_disabled) cfg.supports_disabled_state = true;
+    if(supports_disabled) {
+        cfg.supports_disabled_state = true;
+    }
     if(ucsi_ppm_init(ppm, &cfg) != UcsiPpmStatusOk) {
         ucsi_ppm_free(ppm);
         return NULL;
@@ -3242,8 +3273,7 @@ static void simulate_toggle_done(UcsiPpm* ppm, uint8_t togss) {
     // A source TOGSS gets BC_LVL 0b10, an Rd tc_try_commit_attached accepts.
     // Tests of a bad settle overwrite STATUS0 after this call.
     if(togss == FUSB302_STATUS1A_TOGSS_SRCON_CC1 || togss == FUSB302_STATUS1A_TOGSS_SRCON_CC2) {
-        Fusb302Status0RegBits s0 =
-            *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
+        Fusb302Status0RegBits s0 = *((const Fusb302Status0RegBits*)&g_mock_regs[Fusb302RegStatus0]);
         s0.bc_lvl = 0b10u;
         g_mock_regs[Fusb302RegStatus0] = *(const uint8_t*)&s0;
     }
@@ -4142,7 +4172,9 @@ static bool test_prl_init_zero_state(void) {
 
 static uint8_t tx_msg_id_from_last_burst(void) {
     const int idx = mock_find_fifo_burst();
-    if(idx < 0) return 0xFFu;
+    if(idx < 0) {
+        return 0xFFu;
+    }
     // The header follows the four SOP tokens and PACKSYM.
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
     const uint16_t header = (uint16_t)(fifo[5] | ((uint16_t)fifo[6] << 8));
@@ -4263,8 +4295,7 @@ static bool test_prl_recv_first_message_delivered(void) {
     mock_i2c_reset();
 
     uint8_t stream[16];
-    const size_t n = build_rx_stream(
-        stream, FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0x0003u, 3u), NULL, 0);
+    const size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0x0003u, 3u), NULL, 0);
     mock_fifo_load(stream, n);
     simulate_message_rx_event(ppm);
 
@@ -4283,12 +4314,8 @@ static bool test_prl_recv_duplicate_dropped(void) {
     // The same MessageID twice: the second is a retransmission.
     uint8_t stream[32];
     size_t pos = 0;
-    pos += build_rx_stream(
-        &stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0x0003u, 5u),
-        NULL, 0);
-    pos += build_rx_stream(
-        &stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0x0042u, 5u),
-        NULL, 0);
+    pos += build_rx_stream(&stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0x0003u, 5u), NULL, 0);
+    pos += build_rx_stream(&stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0x0042u, 5u), NULL, 0);
     mock_fifo_load(stream, pos);
     simulate_message_rx_event(ppm);
 
@@ -4305,12 +4332,9 @@ static bool test_prl_recv_different_ids_all_delivered(void) {
 
     uint8_t stream[48];
     size_t pos = 0;
-    pos += build_rx_stream(
-        &stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0u, 0u), NULL, 0);
-    pos += build_rx_stream(
-        &stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0u, 1u), NULL, 0);
-    pos += build_rx_stream(
-        &stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0u, 2u), NULL, 0);
+    pos += build_rx_stream(&stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0u, 0u), NULL, 0);
+    pos += build_rx_stream(&stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0u, 1u), NULL, 0);
+    pos += build_rx_stream(&stream[pos], FUSB302_RX_TOKEN_SOP, make_header_with_msg_id(0u, 2u), NULL, 0);
     mock_fifo_load(stream, pos);
     simulate_message_rx_event(ppm);
 
@@ -4360,11 +4384,7 @@ static bool test_prl_hard_reset_event_resets_counter(void) {
 
 // Callers advance msg_id so the PRL does not drop a run of partner messages as
 // retries.
-static uint16_t make_partner_header_rev(
-    uint8_t msg_type,
-    uint8_t num_objects,
-    uint8_t msg_id,
-    uint8_t spec_rev) {
+static uint16_t make_partner_header_rev(uint8_t msg_type, uint8_t num_objects, uint8_t msg_id, uint8_t spec_rev) {
     uint16_t hdr = (uint16_t)(msg_type & 0x1Fu);
     hdr |= (uint16_t)(((uint32_t)spec_rev & 0x3u) << 6);
     hdr |= (uint16_t)(1u << 8); // partner is Source
@@ -4373,28 +4393,17 @@ static uint16_t make_partner_header_rev(
     return hdr;
 }
 
-static void simulate_pd_message_rev(
-    UcsiPpm* ppm,
-    uint8_t msg_type,
-    const uint32_t* objects,
-    uint8_t obj_count,
-    uint8_t spec_rev) {
-    const uint16_t header =
-        make_partner_header_rev(msg_type, obj_count, g_test_partner_msg_id, spec_rev);
+static void simulate_pd_message_rev(UcsiPpm* ppm, uint8_t msg_type, const uint32_t* objects, uint8_t obj_count, uint8_t spec_rev) {
+    const uint16_t header = make_partner_header_rev(msg_type, obj_count, g_test_partner_msg_id, spec_rev);
     g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
     uint8_t stream[64];
-    const size_t n =
-        build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, header, objects, obj_count);
+    const size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, header, objects, obj_count);
     mock_snk_on_partner_msg(ppm->tc_role_is_src, msg_type, objects, obj_count);
     mock_fifo_load(stream, n);
     simulate_message_rx_event(ppm);
 }
 
-static void simulate_pd_message(
-    UcsiPpm* ppm,
-    uint8_t msg_type,
-    const uint32_t* objects,
-    uint8_t obj_count) {
+static void simulate_pd_message(UcsiPpm* ppm, uint8_t msg_type, const uint32_t* objects, uint8_t obj_count) {
     simulate_pd_message_rev(ppm, msg_type, objects, obj_count, UCSI_PPM_SPEC_REV_3_0);
 }
 
@@ -4446,8 +4455,7 @@ static bool test_pe_snk_recv_source_caps_sends_request(void) {
     TEST_ASSERT(((hdr >> 12) & 0x07u) == 1u); // NDO=1
     TEST_ASSERT((hdr & (1u << 8)) == 0u); // Sink power role
 
-    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
-                         ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
+    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) | ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
     TEST_ASSERT(((rdo >> 28) & 0x07u) == 1u); // PDO #1 selected
     // Operating current in 10 mA units: the advertised 1500 mA.
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u);
@@ -4462,7 +4470,9 @@ static int find_fifo_burst_by_msg_type(uint8_t want_type) {
         const MockI2cTxn* t = &g_mock_txns[i];
         if(mock_txn_is_tx_frame(t) && t->len > 7u) {
             const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
-            if((hdr & 0x1Fu) == (uint16_t)want_type) return (int)i;
+            if((hdr & 0x1Fu) == (uint16_t)want_type) {
+                return (int)i;
+            }
         }
     }
     return -1;
@@ -4470,21 +4480,19 @@ static int find_fifo_burst_by_msg_type(uint8_t want_type) {
 
 // The default mock config publishes 5 V only: nothing to choose between.
 static void mock_widen_sink_caps(UcsiPpm* ppm) {
-    ppm->config.sink_caps.pdos[0] =
-        ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
-    ppm->config.sink_caps.pdos[1] =
-        ucsi_ppm_pdo_fixed_sink(9000, 3000, true, false, false, true, true);
-    ppm->config.sink_caps.pdos[2] =
-        ucsi_ppm_pdo_fixed_sink(12000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[2] = ucsi_ppm_pdo_fixed_sink(12000, 3000, true, false, false, true, true);
     ppm->config.sink_caps.count = 3;
 }
 
 static uint32_t sent_request_rdo(void) {
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
-    if(idx < 0) return 0u;
+    if(idx < 0) {
+        return 0u;
+    }
     const MockI2cTxn* t = &g_mock_txns[idx];
-    return (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
-           ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
+    return (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) | ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
 }
 
 static bool test_pe_snk_selects_highest_power_pdo(void) {
@@ -4570,10 +4578,8 @@ static bool test_pe_snk_ignores_voltage_absent_from_our_sink_caps(void) {
 
 static bool test_pe_snk_clamps_request_to_our_sink_capability(void) {
     UcsiPpm* ppm = mock_attach(false);
-    ppm->config.sink_caps.pdos[0] =
-        ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
-    ppm->config.sink_caps.pdos[1] =
-        ucsi_ppm_pdo_fixed_sink(9000, 2000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[0] = ucsi_ppm_pdo_fixed_sink(5000, 3000, true, false, false, true, true);
+    ppm->config.sink_caps.pdos[1] = ucsi_ppm_pdo_fixed_sink(9000, 2000, true, false, false, true, true);
     ppm->config.sink_caps.count = 2;
 
     // 9 V at our 2 A still beats 5 V at 3 A: position 2 wins, at our current.
@@ -4610,13 +4616,8 @@ static bool test_pe_snk_skips_non_fixed_pdos(void) {
     return true;
 }
 
-static void simulate_pd_message_extended(
-    UcsiPpm* ppm,
-    uint8_t ext_type,
-    const uint32_t* objects,
-    uint8_t obj_count) {
-    uint16_t header =
-        make_partner_header_rev(ext_type, obj_count, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0);
+static void simulate_pd_message_extended(UcsiPpm* ppm, uint8_t ext_type, const uint32_t* objects, uint8_t obj_count) {
+    uint16_t header = make_partner_header_rev(ext_type, obj_count, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0);
     header |= (uint16_t)(1u << 15); // Extended
     g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
     uint8_t stream[64];
@@ -4651,10 +4652,16 @@ static bool test_pe_extended_message_refused_not_misparsed(void) {
 static int find_extended_fifo_burst(uint8_t ext_type) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
-        if(!mock_txn_is_tx_frame(t) || t->len <= 7u) continue;
+        if(!mock_txn_is_tx_frame(t) || t->len <= 7u) {
+            continue;
+        }
         const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
-        if(!(hdr & (1u << 15))) continue;
-        if((hdr & 0x1Fu) == (uint16_t)ext_type) return (int)i;
+        if(!(hdr & (1u << 15))) {
+            continue;
+        }
+        if((hdr & 0x1Fu) == (uint16_t)ext_type) {
+            return (int)i;
+        }
     }
     return -1;
 }
@@ -4664,20 +4671,36 @@ static int find_extended_fifo_burst(uint8_t ext_type) {
 static bool extended_tx_payload(uint8_t ext_type, uint8_t* out, size_t out_len, uint16_t* out_size) {
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
-        if(!mock_txn_is_tx_frame(t) || t->len <= 7u) continue;
+        if(!mock_txn_is_tx_frame(t) || t->len <= 7u) {
+            continue;
+        }
         const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
-        if(!(hdr & (1u << 15))) continue; // not Extended
-        if((hdr & 0x1Fu) != ext_type) continue;
+        if(!(hdr & (1u << 15))) {
+            continue; // not Extended
+        }
+        if((hdr & 0x1Fu) != ext_type) {
+            continue;
+        }
 
         const uint16_t ext_hdr = (uint16_t)(t->data[8] | ((uint16_t)t->data[9] << 8));
-        if(!(ext_hdr & (1u << 15))) return false; // Chunked must be set
-        if(ext_hdr & (1u << 10)) return false; // Request Chunk must be clear
-        if(((ext_hdr >> 11) & 0x0Fu) != 0u) return false; // chunk 0
+        if(!(ext_hdr & (1u << 15))) {
+            return false; // Chunked must be set
+        }
+        if(ext_hdr & (1u << 10)) {
+            return false; // Request Chunk must be clear
+        }
+        if(((ext_hdr >> 11) & 0x0Fu) != 0u) {
+            return false; // chunk 0
+        }
         *out_size = (uint16_t)(ext_hdr & 0x01FFu);
-        if(*out_size > out_len) return false;
+        if(*out_size > out_len) {
+            return false;
+        }
         // Number of Data Objects covers extended header + payload, padded.
         const uint8_t ndo = (uint8_t)((hdr >> 12) & 0x07u);
-        if(ndo != (uint8_t)((2u + *out_size + 3u) / 4u)) return false;
+        if(ndo != (uint8_t)((2u + *out_size + 3u) / 4u)) {
+            return false;
+        }
         for(uint16_t j = 0; j < *out_size; ++j) {
             out[j] = t->data[10u + j];
         }
@@ -5007,7 +5030,9 @@ static int count_fifo_bursts(void) {
     int n = 0;
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
-        if(mock_txn_is_tx_frame(t)) n++;
+        if(mock_txn_is_tx_frame(t)) {
+            n++;
+        }
     }
     return n;
 }
@@ -5031,8 +5056,7 @@ static bool test_pe_src_attach_sends_source_caps(void) {
     TEST_ASSERT((hdr & (1u << 8)) != 0u); // power role = Source
     TEST_ASSERT(((hdr >> 12) & 0x07u) == ppm->config.source_caps.count);
 
-    const uint32_t pdo0 = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
-                          ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
+    const uint32_t pdo0 = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) | ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
     TEST_ASSERT(pdo0 == ppm->config.source_caps.pdos[0]);
 
     ucsi_ppm_free(ppm);
@@ -5914,7 +5938,9 @@ static uint64_t read_packed_field(const uint8_t* buf, uint32_t bit_offset, uint3
         const uint32_t bit = bit_offset + i;
         const uint32_t byte_idx = bit / 8u;
         const uint8_t bit_mask = (uint8_t)(1u << (bit % 8u));
-        if(buf[byte_idx] & bit_mask) value |= ((uint64_t)1u << i);
+        if(buf[byte_idx] & bit_mask) {
+            value |= ((uint64_t)1u << i);
+        }
     }
     return value;
 }
@@ -5936,8 +5962,7 @@ static uint32_t send_get_connector_status(UcsiPpm* ppm, uint8_t* out_payload) {
 
 // After mock_attach(false): a contract on one 5 V PDO at advertised_ma.
 static void drive_sink_contract(UcsiPpm* ppm, uint16_t advertised_ma) {
-    const uint32_t pdo =
-        ucsi_ppm_pdo_fixed_source(5000, advertised_ma, true, false, true, true);
+    const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, advertised_ma, true, false, true, true);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
@@ -6154,8 +6179,7 @@ static bool test_cs_detach_sets_connect_change(void) {
     // Drain attach notification.
     uint8_t resp[19];
     send_get_connector_status(ppm, resp);
-    uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK |
-                       UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK;
+    uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK | UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
     uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
@@ -6608,13 +6632,12 @@ static bool test_pe_snk_typec_only_withdrawn_restarts_the_wait(void) {
 
 // SET_POWER_LEVEL CONTROL bytes 1..7: Source/Sink at bit 23, Operating Current
 // in 50 mA units at bits 36..42.
-static void build_set_power_level_payload(
-    uint8_t* payload,
-    bool is_source,
-    uint16_t op_current_ma) {
+static void build_set_power_level_payload(uint8_t* payload, bool is_source, uint16_t op_current_ma) {
     memset(payload, 0, 7);
     payload[1] = 1u; // connector 1
-    if(is_source) payload[1] |= (uint8_t)(1u << 7);
+    if(is_source) {
+        payload[1] |= (uint8_t)(1u << 7);
+    }
     const uint8_t op_units = (uint8_t)(op_current_ma / 50u);
     payload[3] |= (uint8_t)((op_units & 0x0Fu) << 4); // bits 36..39
     payload[4] |= (uint8_t)((op_units >> 4) & 0x07u); // bits 40..42
@@ -6645,8 +6668,7 @@ static bool test_set_power_level_renegotiates_sink_contract(void) {
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     TEST_ASSERT(idx >= 0);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
-    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
-                         ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
+    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) | ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
     TEST_ASSERT(((rdo >> 28) & 0x07u) == 1u);
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u);
 
@@ -6667,8 +6689,7 @@ static bool test_set_power_level_zero_uses_advertised_max(void) {
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
-    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
-                         ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
+    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) | ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 250u);
 
     ucsi_ppm_free(ppm);
@@ -6723,8 +6744,7 @@ static bool test_set_power_level_clamps_to_advertised_max(void) {
     TEST_ASSERT(send_set_power_level(ppm, false, 5000u) == UcsiPpmStatusOk);
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
-    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
-                         ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
+    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) | ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u);
 
     ucsi_ppm_free(ppm);
@@ -7686,10 +7706,8 @@ static bool test_get_pdos_partner_returns_cached_caps(void) {
     TEST_ASSERT(!(cci & UCSI_PPM_CCI_ERROR));
     TEST_ASSERT(((cci >> UCSI_PPM_CCI_DATA_LENGTH_SHIFT) & 0xFFu) == 8u);
 
-    const uint32_t pdo0 = (uint32_t)resp[0] | ((uint32_t)resp[1] << 8) |
-                          ((uint32_t)resp[2] << 16) | ((uint32_t)resp[3] << 24);
-    const uint32_t pdo1 = (uint32_t)resp[4] | ((uint32_t)resp[5] << 8) |
-                          ((uint32_t)resp[6] << 16) | ((uint32_t)resp[7] << 24);
+    const uint32_t pdo0 = (uint32_t)resp[0] | ((uint32_t)resp[1] << 8) | ((uint32_t)resp[2] << 16) | ((uint32_t)resp[3] << 24);
+    const uint32_t pdo1 = (uint32_t)resp[4] | ((uint32_t)resp[5] << 8) | ((uint32_t)resp[6] << 16) | ((uint32_t)resp[7] << 24);
     TEST_ASSERT(pdo0 == partner_pdos[0]);
     TEST_ASSERT(pdo1 == partner_pdos[1]);
 
@@ -8380,12 +8398,16 @@ static bool test_prl_software_goodcrc_precedes_the_answer(void) {
             is_ack = true;
         } else if(mock_txn_is_tx_frame(t) && t->len > 7u) {
             const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
-            if((hdr & 0x1Fu) != 0x01u) continue;
+            if((hdr & 0x1Fu) != 0x01u) {
+                continue;
+            }
             is_ack = ((hdr & (1u << 15)) == 0u) && (((hdr >> 12) & 0x07u) == 0u);
         } else {
             continue;
         }
-        if(seen == 0) ack_first = is_ack;
+        if(seen == 0) {
+            ack_first = is_ack;
+        }
         seen++;
     }
     TEST_ASSERT(seen == 2); // the acknowledgement and the SCEDB
@@ -8399,9 +8421,13 @@ static int find_last_staged_goodcrc(void) {
     int idx = -1;
     for(size_t i = 0; i < g_mock_txn_count; ++i) {
         const MockI2cTxn* t = &g_mock_txns[i];
-        if(!mock_txn_is_staged_frame(t)) continue;
+        if(!mock_txn_is_staged_frame(t)) {
+            continue;
+        }
         const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
-        if((hdr & 0x1Fu) == 0x01u && (hdr & (1u << 15)) == 0u) idx = (int)i;
+        if((hdr & 0x1Fu) == 0x01u && (hdr & (1u << 15)) == 0u) {
+            idx = (int)i;
+        }
     }
     return idx;
 }
@@ -9392,8 +9418,7 @@ static bool test_pe_structured_vdm_gets_nak(void) {
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
     TEST_ASSERT(((hdr >> 12) & 0x07u) == 1u); // NDO=1, header only
-    const uint32_t reply = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
-                           ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
+    const uint32_t reply = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) | ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
 
     TEST_ASSERT(((reply >> 6) & 0x3u) == 0x2u); // Command Type = NAK
     // Everything the initiator matches on comes back untouched.
@@ -9443,8 +9468,7 @@ static bool test_pe_get_sink_cap_answered_with_sink_caps(void) {
     const MockI2cTxn* t = &g_mock_txns[idx];
     const uint16_t hdr = (uint16_t)(t->data[6] | ((uint16_t)t->data[7] << 8));
     TEST_ASSERT(((hdr >> 12) & 0x07u) == ppm->config.sink_caps.count);
-    const uint32_t pdo0 = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
-                          ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
+    const uint32_t pdo0 = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) | ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
     TEST_ASSERT(pdo0 == ppm->config.sink_caps.pdos[0]);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
 
@@ -9487,8 +9511,7 @@ static bool test_pe_snk_ready_recv_source_caps_renegotiates(void) {
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     TEST_ASSERT(idx >= 0);
     const MockI2cTxn* t = &g_mock_txns[idx];
-    const uint32_t rdo = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) |
-                         ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
+    const uint32_t rdo = (uint32_t)t->data[8] | ((uint32_t)t->data[9] << 8) | ((uint32_t)t->data[10] << 16) | ((uint32_t)t->data[11] << 24);
     // The advertised 2 A, not the old contract's 3 A.
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 200u);
 
@@ -10104,8 +10127,7 @@ static bool test_pe_sink_tx_ok_releases_deferred_ams(void) {
     const int idx = find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA);
     TEST_ASSERT(idx >= 0);
     const uint8_t* fifo = &g_mock_txns[idx].data[1];
-    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) |
-                         ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
+    const uint32_t rdo = (uint32_t)fifo[7] | ((uint32_t)fifo[8] << 8) | ((uint32_t)fifo[9] << 16) | ((uint32_t)fifo[10] << 24);
     // The parked request keeps its arguments.
     TEST_ASSERT(((rdo >> 10) & 0x3FFu) == 150u); // 10 mA units
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
@@ -12801,8 +12823,7 @@ static bool test_cs_partner_type_reflects_data_role_after_dr_swap(void) {
     TEST_ASSERT(read_packed_field(resp, 29u, 3u) == 1u);
 
     // Drain the change bitmap before the swap.
-    uint8_t ack_byte =
-        UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK | UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK;
+    uint8_t ack_byte = UCSI_PPM_ACK_CC_CI_COMMAND_COMPLETED_ACK | UCSI_PPM_ACK_CC_CI_CONNECTOR_CHANGE_ACK;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL + 2, 1, &ack_byte);
     uint8_t ack_op = UCSI_PPM_OPCODE_ACK_CC_CI;
     ucsi_ppm_register_write(ppm, UCSI_PPM_OFFSET_CONTROL, 1, &ack_op);
@@ -12939,12 +12960,9 @@ static bool test_notify_mask_blocks_mismatched_bit(void) {
     TEST_ASSERT(g_mock_alert_calls == 0);
     TEST_ASSERT(ppm->connector_status_change == UCSI_PPM_CSC_CONNECT_CHANGE);
 
-    ucsi_ppm_notify_connector_change(
-        ppm, (uint16_t)(UCSI_PPM_CSC_ATTENTION | UCSI_PPM_CSC_PD_RESET_COMPLETE));
+    ucsi_ppm_notify_connector_change(ppm, (uint16_t)(UCSI_PPM_CSC_ATTENTION | UCSI_PPM_CSC_PD_RESET_COMPLETE));
     TEST_ASSERT(g_mock_alert_calls == 1);
-    TEST_ASSERT(
-        ppm->connector_status_change ==
-        (UCSI_PPM_CSC_CONNECT_CHANGE | UCSI_PPM_CSC_ATTENTION | UCSI_PPM_CSC_PD_RESET_COMPLETE));
+    TEST_ASSERT(ppm->connector_status_change == (UCSI_PPM_CSC_CONNECT_CHANGE | UCSI_PPM_CSC_ATTENTION | UCSI_PPM_CSC_PD_RESET_COMPLETE));
 
     ucsi_ppm_free(ppm);
     return true;
@@ -13094,13 +13112,8 @@ static bool test_notify_mask_set_via_command_takes_effect(void) {
 // FUSB302 aborts our transmit, receives the partner's frame and raises
 // I_COLLISION next to I_GCRCSENT, both seen by one pump. The retry is ours.
 
-static void simulate_collision_with_message(
-    UcsiPpm* ppm,
-    uint8_t msg_type,
-    const uint32_t* objects,
-    uint8_t obj_count) {
-    const uint16_t header = make_partner_header_rev(
-        msg_type, obj_count, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0);
+static void simulate_collision_with_message(UcsiPpm* ppm, uint8_t msg_type, const uint32_t* objects, uint8_t obj_count) {
+    const uint16_t header = make_partner_header_rev(msg_type, obj_count, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0);
     g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
     uint8_t stream[64];
     const size_t n = build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, header, objects, obj_count);
@@ -17039,8 +17052,7 @@ static bool test_pe_pr_swap_to_source_vbus_up_within_tnewsrc(void) {
 // with our VBUS rising meanwhile; set per case.
 static bool g_t48_fail_status0, g_t48_slow_status0;
 static UcsiPpmStatus t48_read(void* ctx, uint8_t addr, uint8_t* data, size_t len) {
-    const bool status0 = len == 1u && g_mock_txn_count != 0u &&
-                         g_mock_txns[g_mock_txn_count - 1u].data[0] == Fusb302RegStatus0;
+    const bool status0 = len == 1u && g_mock_txn_count != 0u && g_mock_txns[g_mock_txn_count - 1u].data[0] == Fusb302RegStatus0;
     if(status0 && g_t48_fail_status0) {
         g_t48_fail_status0 = false;
         return UcsiPpmStatusHalError;
@@ -17062,7 +17074,16 @@ static UcsiPpmStatus t48_read(void* ctx, uint8_t addr, uint8_t* data, size_t len
 // read after. Up at 210 ms, down at 220 ms and back at 300 ms, with or
 // without an interrupt for the fall, Error Recovery without our PS_RDY.
 static bool test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc(void) {
-    enum { AtLimit, Late1, Late25, SlowRead, IrqThenNack, Lost, LostIrq, Cases };
+    enum {
+        AtLimit,
+        Late1,
+        Late25,
+        SlowRead,
+        IrqThenNack,
+        Lost,
+        LostIrq,
+        Cases
+    };
     for(unsigned c = 0u; c < (unsigned)Cases; c++) {
         UcsiPpm* ppm = mock_snk_ready();
         ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
@@ -17121,9 +17142,7 @@ static bool test_pe_pr_swap_to_source_vbus_first_seen_by_tnewsrc(void) {
             }
             break;
         }
-        for(unsigned i = 0u; i < 100u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery &&
-                             find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0;
-            i++) {
+        for(unsigned i = 0u; i < 100u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && find_fifo_burst_by_msg_type(PD_MSG_TYPE_PS_RDY) < 0; i++) {
             mock_step(ppm, 1u);
         }
         g_t48_fail_status0 = g_t48_slow_status0 = false;
@@ -17270,7 +17289,14 @@ static UcsiPpmStatus t59_write(void* ctx, uint8_t addr, const uint8_t* data, siz
 // - A TX_FLUSH that holds the bus past that: no PS_RDY follows it.
 // - The worker back only at 331 ms: the supply is not told to move.
 static bool test_pe_src_ps_rdy_ends_with_its_transition(void) {
-    enum { SpentNack, SpentCollision, LateAckNacks, SlowFlush, LateWorker, Cases };
+    enum {
+        SpentNack,
+        SpentCollision,
+        LateAckNacks,
+        SlowFlush,
+        LateWorker,
+        Cases
+    };
     for(unsigned c = 0u; c < (unsigned)Cases; c++) {
         UcsiPpm* ppm;
         if(c == SpentNack || c == SpentCollision) {
@@ -17401,7 +17427,20 @@ static UcsiPpmStatus t64_write_by(void* ctx, uint8_t addr, const uint8_t* data, 
 //   served at 240 ms, the port asks to be woken at 251 ms, not after
 //   tSrcTransition, and Hard Resets then.
 static bool test_pe_src_ps_rdy_goes_out_on_a_fresh_window(void) {
-    enum { StaleTo9, StaleTo5, SlowFlushOnce, BusWait25, BusWait3, Ack255, Ack304, Ack240, Late250, Late251, Late254, Cases };
+    enum {
+        StaleTo9,
+        StaleTo5,
+        SlowFlushOnce,
+        BusWait25,
+        BusWait3,
+        Ack255,
+        Ack304,
+        Ack240,
+        Late250,
+        Late251,
+        Late254,
+        Cases
+    };
     for(unsigned c = 0u; c < (unsigned)Cases; c++) {
         const bool to_5v = c == StaleTo5;
         UcsiPpm* ppm = to_5v ? mock_src_ready_at_9v() : mock_src_ready_two_pdos();
@@ -17803,12 +17842,18 @@ static void run_wakeups(UcsiPpm* ppm, uint32_t ms) {
     const uint32_t end = g_mock_time_ms + ms;
     for(unsigned guard = 0u; guard < 1000u; guard++) {
         const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
-        if(next == UCSI_PPM_NO_TIMEOUT || next > end - g_mock_time_ms) break;
+        if(next == UCSI_PPM_NO_TIMEOUT || next > end - g_mock_time_ms) {
+            break;
+        }
         g_mock_time_ms += next != 0u ? next : 1u;
         ucsi_ppm_tick(ppm);
-        if(g_mock_time_ms >= end) break;
+        if(g_mock_time_ms >= end) {
+            break;
+        }
     }
-    if(g_mock_time_ms < end) g_mock_time_ms = end;
+    if(g_mock_time_ms < end) {
+        g_mock_time_ms = end;
+    }
 }
 
 // Attached.SNK whose first look at CC finds `bc_lvl`, busy or not.
@@ -18304,7 +18349,9 @@ static UcsiPpm* mock_our_ams_begun(TestOurs which, bool refused, uint8_t* type) 
     ppm->accept_dr_swap = true;
     ppm->accept_pr_swap = true;
     g_mock_time_ms += 30; // nothing of the last exchange still in flight
-    if(refused) g_mock_fifos_nack_count = 1000;
+    if(refused) {
+        g_mock_fifos_nack_count = 1000;
+    }
     mock_txns_reset();
     switch(which) {
     case TestOursDrSwap:
@@ -18331,7 +18378,9 @@ static UcsiPpm* mock_our_ams_begun(TestOurs which, bool refused, uint8_t* type) 
         ucsi_ppm_tick(ppm);
         g_mock_time_ms += 25; // tSinkTx
     }
-    if(ppm->tc_role_is_src) ucsi_ppm_tick(ppm);
+    if(ppm->tc_role_is_src) {
+        ucsi_ppm_tick(ppm);
+    }
     return ppm;
 }
 
@@ -18350,10 +18399,16 @@ static void watch_crossing(UcsiPpm* ppm, uint8_t ours, uint8_t answer, uint32_t 
         const int a = find_fifo_burst_by_msg_type(answer);
         if(o >= 0) {
             seen->ours++;
-            if(seen->answers == 0u && (a < 0 || o < a)) seen->ours_before_answer = true;
-            if(left > 5u) left = 5u;
+            if(seen->answers == 0u && (a < 0 || o < a)) {
+                seen->ours_before_answer = true;
+            }
+            if(left > 5u) {
+                left = 5u;
+            }
         }
-        if(a >= 0) seen->answers++;
+        if(a >= 0) {
+            seen->answers++;
+        }
         mock_txns_reset();
         g_mock_time_ms++;
         if(o >= 0 || a >= 0) {
@@ -18563,8 +18618,12 @@ static bool test_pe_pr_swap_supply_prepared_too_long_gets_none(void) {
             const uint32_t start = g_mock_time_ms;
             mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
             for(unsigned i = 1u; i < 400u && g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery; i++) {
-                if(i == 145u) g_mock_vbus_mv = 600u;
-                if(i == 198u) g_mock_time_ms += late_ms;
+                if(i == 145u) {
+                    g_mock_vbus_mv = 600u;
+                }
+                if(i == 198u) {
+                    g_mock_time_ms += late_ms;
+                }
                 mock_txns_reset();
                 mock_step(ppm, 1u);
             }

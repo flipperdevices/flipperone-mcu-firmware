@@ -8,12 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
-
 #define TAG "UcsiPe"
 
 // Extended Message Header (PD R3.2 Table 6.48).
-#define PD_EXT_HDR_CHUNKED_BIT     (1u << 15)
-#define PD_EXT_HDR_DATA_SIZE_MASK  0x01FFu
+#define PD_EXT_HDR_CHUNKED_BIT    (1u << 15)
+#define PD_EXT_HDR_DATA_SIZE_MASK 0x01FFu
 
 // MaxExtendedMsgChunkLen (PD R3.2 Table 6.65).
 #define PD_EXT_MAX_CHUNK_LEN 26u
@@ -26,8 +25,8 @@
 #define PD_HDR_NUM_OBJ_SHIFT  12u
 #define PD_HDR_NUM_OBJ_MASK   (0x07u << PD_HDR_NUM_OBJ_SHIFT)
 
-#define PDO_FIXED_CURRENT_MASK    0x3FFu
-#define PDO_FIXED_CURRENT_UNIT_MA 10u
+#define PDO_FIXED_CURRENT_MASK             0x3FFu
+#define PDO_FIXED_CURRENT_UNIT_MA          10u
 // Fixed 5V Sink PDO (PD R3.2 Table 6.9).
 #define PDO_SINK_FIXED_DUAL_ROLE_POWER_BIT (1u << 29)
 
@@ -46,40 +45,40 @@
 #define PE_SNK_STANDBY_MA      500u
 #define PE_SNK_STANDBY_MS      15u
 
-#define UCSI_PPM_PE_SINK_WAIT_CAP_MS   465u // tTypeCSinkWaitCap nominal
+#define UCSI_PPM_PE_SINK_WAIT_CAP_MS       465u // tTypeCSinkWaitCap nominal
 // tSenderResponse (PD R3.2 Table 7.9), from the GoodCRC to our frame.
 // The partner answers within tReceiverResponse (15 ms), so no slack on top.
-#define UCSI_PPM_PE_SENDER_RESPONSE_MS 30u
-#define UCSI_PPM_PE_PS_TRANSITION_MS   500u // tPSTransition SPR nominal
+#define UCSI_PPM_PE_SENDER_RESPONSE_MS     30u
+#define UCSI_PPM_PE_PS_TRANSITION_MS       500u // tPSTransition SPR nominal
 // tSrcTransReq (PD R3.2 §7.3, Table 7.23), a maximum: a source's PS_RDY starts
 // within it of the Accept's GoodCRC. Ours is written no later than a write's
 // way to the wire before it.
-#define UCSI_PPM_PE_SRC_TRANS_REQ_MS   325u
+#define UCSI_PPM_PE_SRC_TRANS_REQ_MS       325u
 // What the write may take after the last look at the clock: the wait for
 // the bus the chip shares, 17 ms at the longest measured, and the frame's
 // start on the wire.
-#define UCSI_PPM_PE_TX_WIRE_MS         20u
-#define UCSI_PPM_PE_SOURCE_CAP_MS      150u // tTypeCSendSourceCap nominal
+#define UCSI_PPM_PE_TX_WIRE_MS             20u
+#define UCSI_PPM_PE_SOURCE_CAP_MS          150u // tTypeCSendSourceCap nominal
 // tSinkRequest (PD R3.2 §7.31.4.1), a minimum.
-#define UCSI_PPM_PE_SINK_REQUEST_MS    100u
-#define UCSI_PPM_PE_CAPS_COUNT_MAX     50u // nCapsCount
+#define UCSI_PPM_PE_SINK_REQUEST_MS        100u
+#define UCSI_PPM_PE_CAPS_COUNT_MAX         50u // nCapsCount
 #define UCSI_PPM_PE_HARD_RESET_MAX         2u // nHardResetCount (PD R3.2 Table 7.11)
 // Bound on the wait for I_HARDSENT: tHardResetComplete (PD R3.2 Table 7.9)
 // plus tick latency. After failed I2C transactions the chip may never report
 // it, and an unbounded wait leaves a port that a replug does not revive.
 #define UCSI_PPM_PE_HARD_RESET_COMPLETE_MS 20u
-#define UCSI_PPM_PE_PS_SOURCE_OFF_MS   800u // tPSSourceOff, 750..920 ms from the Accept's GoodCRC
-#define UCSI_PPM_PE_PS_SOURCE_ON_MS    480u // tPSSourceOn
+#define UCSI_PPM_PE_PS_SOURCE_OFF_MS       800u // tPSSourceOff, 750..920 ms from the Accept's GoodCRC
+#define UCSI_PPM_PE_PS_SOURCE_ON_MS        480u // tPSSourceOn
 // Empirical: right after a termination flip (SWITCHES0) the FUSB302 NACKs
 // FIFOS writes, and a PD_RESET does not cure it. The spec has no value.
-#define UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS 50u
+#define UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS  50u
 
 #define UCSI_PPM_PE_SOURCE_ON_POLL_MS 10u
 
 // tSafe0V (PD R3.2 Table 4.8). In a PR_Swap the drain plus the settle must
 // stay inside the partner's tPSSourceOff.
-#define UCSI_PPM_PE_SAFE0V_MS          650u
-#define UCSI_PPM_PE_SOURCE_OFF_POLL_MS 10u
+#define UCSI_PPM_PE_SAFE0V_MS                 650u
+#define UCSI_PPM_PE_SOURCE_OFF_POLL_MS        10u
 // How long the partner's VBUS may stay above vSafe0V after its PS_RDY said it
 // was off. Inside tNewSRC (275 ms), which also has to hold our supply's start.
 #define UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS       150u
@@ -92,7 +91,7 @@
 // tNewSRC less 50 ms taken for our supply to rise: the latest it may go on.
 #define UCSI_PPM_PE_PR_SWAP_ON_BUDGET_MS      (UCSI_PPM_PE_NEW_SRC_MS - 50u)
 // tSrcRecover (PD R3.2 Table 4.6), from vSafe0V to VBUS back on.
-#define UCSI_PPM_PE_SRC_RECOVER_MS 760u
+#define UCSI_PPM_PE_SRC_RECOVER_MS            760u
 // tSrcRecover's maximum: the switch-on's checks after it, start-overs and
 // all, end by then.
 #define UCSI_PPM_PE_SRC_RECOVER_MAX_MS        1000u
@@ -162,9 +161,13 @@ static uint8_t pe_partner_query_next(const UcsiPpm* ppm);
 
 static uint16_t pe_build_header(uint8_t msg_type, uint8_t num_objects, bool power_role_src, bool data_role_dfp, uint8_t spec_rev) {
     uint16_t hdr = (uint16_t)(msg_type & PD_HDR_MSG_TYPE_MASK);
-    if(data_role_dfp) hdr |= PD_HDR_DATA_ROLE_BIT;
+    if(data_role_dfp) {
+        hdr |= PD_HDR_DATA_ROLE_BIT;
+    }
     hdr |= (uint16_t)((uint32_t)(spec_rev & 0x3u) << PD_HDR_SPEC_REV_SHIFT);
-    if(power_role_src) hdr |= PD_HDR_POWER_ROLE_BIT;
+    if(power_role_src) {
+        hdr |= PD_HDR_POWER_ROLE_BIT;
+    }
     hdr |= (uint16_t)(((uint32_t)num_objects & 0x07u) << PD_HDR_NUM_OBJ_SHIFT);
     return hdr;
 }
@@ -175,7 +178,9 @@ static uint16_t pe_build_header(uint8_t msg_type, uint8_t num_objects, bool powe
 static uint32_t pe_build_rdo(const UcsiPpm* ppm, uint8_t obj_position, uint16_t operating_current_ma, bool usb_comms) {
     uint32_t rdo = 0u;
     rdo |= ((uint32_t)(obj_position & 0x07u) << RDO_OBJ_POSITION_SHIFT);
-    if(usb_comms) rdo |= RDO_USB_COMMS_BIT;
+    if(usb_comms) {
+        rdo |= RDO_USB_COMMS_BIT;
+    }
     rdo |= RDO_NO_USB_SUSPEND_BIT; // PD-managed devices typically refuse USB suspend
     rdo |= ((uint32_t)((operating_current_ma / 10u) & 0x3FFu) << RDO_OP_CURRENT_SHIFT);
     uint16_t max_current_ma = operating_current_ma;
@@ -189,38 +194,61 @@ static uint32_t pe_build_rdo(const UcsiPpm* ppm, uint8_t obj_position, uint16_t 
 
 static const char* pe_state_str(int state) {
     switch((UcsiPpmPeState)state) {
-    case UcsiPpmPeStateIdle: return "Idle";
-    case UcsiPpmPeSnkWaitForCapabilities: return "SnkWaitForCaps";
-    case UcsiPpmPeSnkWaitForAccept: return "SnkWaitForAccept";
-    case UcsiPpmPeSnkWaitForPsRdy: return "SnkWaitForPsRdy";
-    case UcsiPpmPeSnkReady: return "SnkReady";
-    case UcsiPpmPeSrcSendCapabilities: return "SrcSendCaps";
-    case UcsiPpmPeSrcTransitionSupply: return "SrcTransitionSupply";
-    case UcsiPpmPeSrcReady: return "SrcReady";
-    case UcsiPpmPeSrcReadvertise: return "SrcReadvertise";
-    case UcsiPpmPeSrcRecover: return "SrcRecover";
-    case UcsiPpmPePendingHardResetSent: return "PendingHardResetSent";
-    case UcsiPpmPeWaitForSoftResetAccept: return "WaitForSoftResetAccept";
-    case UcsiPpmPeWaitForDrSwapResponse: return "WaitForDrSwapResponse";
+    case UcsiPpmPeStateIdle:
+        return "Idle";
+    case UcsiPpmPeSnkWaitForCapabilities:
+        return "SnkWaitForCaps";
+    case UcsiPpmPeSnkWaitForAccept:
+        return "SnkWaitForAccept";
+    case UcsiPpmPeSnkWaitForPsRdy:
+        return "SnkWaitForPsRdy";
+    case UcsiPpmPeSnkReady:
+        return "SnkReady";
+    case UcsiPpmPeSrcSendCapabilities:
+        return "SrcSendCaps";
+    case UcsiPpmPeSrcTransitionSupply:
+        return "SrcTransitionSupply";
+    case UcsiPpmPeSrcReady:
+        return "SrcReady";
+    case UcsiPpmPeSrcReadvertise:
+        return "SrcReadvertise";
+    case UcsiPpmPeSrcRecover:
+        return "SrcRecover";
+    case UcsiPpmPePendingHardResetSent:
+        return "PendingHardResetSent";
+    case UcsiPpmPeWaitForSoftResetAccept:
+        return "WaitForSoftResetAccept";
+    case UcsiPpmPeWaitForDrSwapResponse:
+        return "WaitForDrSwapResponse";
     case UcsiPpmPeWaitForPartnerSinkCaps:
         return "WaitForPartnerSinkCaps";
     case UcsiPpmPeWaitForPartnerSourceCaps:
         return "WaitForPartnerSourceCaps";
-    case UcsiPpmPePrSwapSnkSendSwap: return "PrSwapSnkSendSwap";
-    case UcsiPpmPePrSwapSnkWaitForSourceOff: return "PrSwapSnkWaitSourceOff";
-    case UcsiPpmPePrSwapSnkSourceOn: return "PrSwapSnkSourceOn";
-    case UcsiPpmPePrSwapSrcSendSwap: return "PrSwapSrcSendSwap";
-    case UcsiPpmPePrSwapSrcTransitionToOff: return "PrSwapSrcTransitionToOff";
-    case UcsiPpmPePrSwapSrcAssertRd: return "PrSwapSrcAssertRd";
-    case UcsiPpmPePrSwapSrcWaitSourceOn: return "PrSwapSrcWaitSourceOn";
-    case UcsiPpmPeStateError: return "Error";
+    case UcsiPpmPePrSwapSnkSendSwap:
+        return "PrSwapSnkSendSwap";
+    case UcsiPpmPePrSwapSnkWaitForSourceOff:
+        return "PrSwapSnkWaitSourceOff";
+    case UcsiPpmPePrSwapSnkSourceOn:
+        return "PrSwapSnkSourceOn";
+    case UcsiPpmPePrSwapSrcSendSwap:
+        return "PrSwapSrcSendSwap";
+    case UcsiPpmPePrSwapSrcTransitionToOff:
+        return "PrSwapSrcTransitionToOff";
+    case UcsiPpmPePrSwapSrcAssertRd:
+        return "PrSwapSrcAssertRd";
+    case UcsiPpmPePrSwapSrcWaitSourceOn:
+        return "PrSwapSrcWaitSourceOn";
+    case UcsiPpmPeStateError:
+        return "Error";
     }
     return "?";
 }
 
 // The only place pe_state is written: the per-state flags reset here.
 static void pe_set_state(UcsiPpm* ppm, int new_state) {
-    if(ppm->pe_state == new_state) return;
+    if(ppm->pe_state == new_state) {
+        return;
+    }
     UCSI_LOG_I(ppm, "%s -> %s", pe_state_str(ppm->pe_state), pe_state_str(new_state));
     if(ppm->pe_state == (int)UcsiPpmPeSrcTransitionSupply && ppm->pe_src_ps_rdy_sent && !ppm->pe_src_ps_rdy_written) {
         // The transition's PS_RDY the chip has not taken ends with it,
@@ -295,7 +323,9 @@ static uint32_t pe_timer_remaining_ms(const UcsiPpm* ppm, uint32_t timeout_ms) {
 // Connector Status Change bits a finished PR_Swap still owes the OPM, sent
 // with the first contract in the new role (docs/policy-engine.md §5).
 static uint16_t pe_take_pr_swap_notify_bits(UcsiPpm* ppm) {
-    if(!ppm->pe_pr_swap_notify_pending) return 0u;
+    if(!ppm->pe_pr_swap_notify_pending) {
+        return 0u;
+    }
     ppm->pe_pr_swap_notify_pending = false;
     return UCSI_PPM_CSC_POWER_DIRECTION_CHANGED | UCSI_PPM_CSC_PARTNER_CHANGED;
 }
@@ -303,7 +333,9 @@ static uint16_t pe_take_pr_swap_notify_bits(UcsiPpm* ppm) {
 // The same bits when the partner turns out Type-C only in the new role.
 static void pe_flush_pr_swap_notify(UcsiPpm* ppm) {
     const uint16_t bits = pe_take_pr_swap_notify_bits(ppm);
-    if(bits) ucsi_ppm_notify_connector_change(ppm, bits);
+    if(bits) {
+        ucsi_ppm_notify_connector_change(ppm, bits);
+    }
 }
 
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why);
@@ -449,8 +481,7 @@ static void pe_request_hard_reset(UcsiPpm* ppm) {
 }
 
 static uint16_t pe_make_header(const UcsiPpm* ppm, uint8_t msg_type, uint8_t num_objects) {
-    return pe_build_header(
-        msg_type, num_objects, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp, ppm->prl_our_spec_rev);
+    return pe_build_header(msg_type, num_objects, ppm->tc_role_is_src, ppm->pe_data_role_is_dfp, ppm->prl_our_spec_rev);
 }
 
 static bool pe_send_control_ex(UcsiPpm* ppm, uint8_t msg_type, bool ams_first) {
@@ -546,7 +577,9 @@ static bool pe_src_send_caps(UcsiPpm* ppm, bool ams_first) {
 
 static bool pe_send_sink_caps(UcsiPpm* ppm) {
     const UcsiPpmPdoList* list = &ppm->config.sink_caps;
-    if(list->count == 0u) return false;
+    if(list->count == 0u) {
+        return false;
+    }
 
     UcsiPpmPhyPdMsg msg = {
         .sop_type = UcsiPpmPhySopTypeSop,
@@ -563,19 +596,14 @@ static bool pe_send_sink_caps(UcsiPpm* ppm) {
 // refused, never truncated.
 static bool pe_send_extended(UcsiPpm* ppm, uint8_t ext_type, const uint8_t* data, uint16_t len) {
     if(len > PD_EXT_MAX_CHUNK_LEN) {
-        UCSI_LOG_E(
-            ppm,
-            "extended msg type 0x%02X needs %u bytes, chunking not implemented",
-            (unsigned)ext_type,
-            (unsigned)len);
+        UCSI_LOG_E(ppm, "extended msg type 0x%02X needs %u bytes, chunking not implemented", (unsigned)ext_type, (unsigned)len);
         return false;
     }
 
     uint8_t bytes[2u + PD_EXT_MAX_CHUNK_LEN] = {0};
     // Unchunked Extended Messages Supported is clear in our PDOs, so the
     // Chunked bit is set even in a single chunk (PD R3.2 §6.5.1.1).
-    const uint16_t ext_hdr =
-        (uint16_t)(PD_EXT_HDR_CHUNKED_BIT | ((uint32_t)len & PD_EXT_HDR_DATA_SIZE_MASK));
+    const uint16_t ext_hdr = (uint16_t)(PD_EXT_HDR_CHUNKED_BIT | ((uint32_t)len & PD_EXT_HDR_DATA_SIZE_MASK));
     bytes[0] = (uint8_t)(ext_hdr & 0xFFu);
     bytes[1] = (uint8_t)(ext_hdr >> 8);
     memcpy(&bytes[2], data, len);
@@ -591,15 +619,9 @@ static bool pe_send_extended(UcsiPpm* ppm, uint8_t ext_type, const uint8_t* data
     };
     for(uint8_t i = 0; i < words; ++i) {
         const uint8_t* b = &bytes[i * 4u];
-        msg.objects[i] = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) |
-                         ((uint32_t)b[3] << 24);
+        msg.objects[i] = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
     }
-    UCSI_LOG_I(
-        ppm,
-        "tx extended type=0x%02X size=%u ndo=%u",
-        (unsigned)ext_type,
-        (unsigned)len,
-        (unsigned)words);
+    UCSI_LOG_I(ppm, "tx extended type=0x%02X size=%u ndo=%u", (unsigned)ext_type, (unsigned)len, (unsigned)words);
     return ucsi_ppm_prl_send_message(ppm, &msg) == UcsiPpmStatusOk;
 }
 
@@ -609,21 +631,21 @@ static bool pe_send_extended(UcsiPpm* ppm, uint8_t ext_type, const uint8_t* data
 // Byte 10, Voltage Regulation: default load step and IoC.
 #define SCEDB_VOLTAGE_REGULATION 0x00u
 // Byte 11, Holdup Time: unsupported, we have no AC input.
-#define SCEDB_HOLDUP_TIME 0x00u
+#define SCEDB_HOLDUP_TIME        0x00u
 // Byte 12, Compliance: claims about an external power supply, which we are not.
-#define SCEDB_COMPLIANCE 0x00u
+#define SCEDB_COMPLIANCE         0x00u
 // Byte 13, Touch Current: no ground pin, not an EPS.
-#define SCEDB_TOUCH_CURRENT 0x00u
+#define SCEDB_TOUCH_CURRENT      0x00u
 // Bytes 14..19, Peak Current 1..3: no overload permitted.
-#define SCEDB_PEAK_CURRENT 0x0000u
+#define SCEDB_PEAK_CURRENT       0x0000u
 // Byte 20, Touch Temp: IEC 60950-1, the default.
-#define SCEDB_TOUCH_TEMP 0x00u
+#define SCEDB_TOUCH_TEMP         0x00u
 // Byte 21, Source Inputs: internal battery only (bit 2).
-#define SCEDB_SOURCE_INPUTS 0x04u
+#define SCEDB_SOURCE_INPUTS      0x04u
 // Byte 22, Batteries: one fixed battery. Must match Battery Info in SKEDB.
-#define SCEDB_BATTERIES 0x01u
+#define SCEDB_BATTERIES          0x01u
 // Byte 24, EPR Source PDP Rating (R3.1), never sent: see SCEDB_LEN_R30.
-#define SCEDB_EPR_PDP 0x00u
+#define SCEDB_EPR_PDP            0x00u
 
 // Byte 23, SPR Source PDP Rating in whole watts, 0..100. Rounded to nearest:
 // a PDO's current is cut down to 10 mA units, so its power falls just short
@@ -636,7 +658,9 @@ static uint8_t scedb_spr_pdp_watts(const UcsiPpm* ppm) {
             continue;
         }
         const uint32_t mw = ((uint32_t)ucsi_ppm_pdo_fixed_voltage_mv(pdo) * ucsi_ppm_pdo_fixed_current_ma(pdo)) / 1000u;
-        if(mw > best_mw) best_mw = mw;
+        if(mw > best_mw) {
+            best_mw = mw;
+        }
     }
     const uint32_t watts = (best_mw + 500u) / 1000u;
     return (uint8_t)(watts > 100u ? 100u : watts);
@@ -675,26 +699,28 @@ static bool pe_send_source_caps_extended(UcsiPpm* ppm) {
     b[21] = SCEDB_SOURCE_INPUTS;
     b[22] = SCEDB_BATTERIES;
     b[23] = scedb_spr_pdp_watts(ppm);
-    if(len > SCEDB_LEN_R30) b[24] = SCEDB_EPR_PDP;
+    if(len > SCEDB_LEN_R30) {
+        b[24] = SCEDB_EPR_PDP;
+    }
     return pe_send_extended(ppm, PD_EXT_MSG_TYPE_SOURCE_CAPS, b, len);
 }
 
 // Status (PD R3.2 Table 6.51).
 
 // Byte 0, Internal Temp: unsupported, the core has no HAL hook to read one.
-#define SDB_INTERNAL_TEMP 0x00u
+#define SDB_INTERNAL_TEMP             0x00u
 // Byte 1, Present Input (bits 2:1 01b DC external, bit 3 battery).
 #define SDB_PRESENT_INPUT_DC_EXTERNAL (1u << 1)
 #define SDB_PRESENT_INPUT_BATTERY     (1u << 3)
 // Byte 2, Present Battery Input: reserved unless Present Input bit 3 is set.
-#define SDB_PRESENT_BATTERY_FIXED0 (1u << 0)
+#define SDB_PRESENT_BATTERY_FIXED0    (1u << 0)
 // Byte 3, Event Flags: we latch no OCP, OTP or OVP events.
-#define SDB_EVENT_FLAGS 0x00u
+#define SDB_EVENT_FLAGS               0x00u
 // Byte 4, Temperature Status: not supported, to agree with Internal Temp.
-#define SDB_TEMPERATURE_STATUS 0x00u
+#define SDB_TEMPERATURE_STATUS        0x00u
 // Byte 5, Power Status: a sink sends 0, and as a source our limit is the PDO
 // set, none of the listed conditions.
-#define SDB_POWER_STATUS 0x00u
+#define SDB_POWER_STATUS              0x00u
 
 // The R3.0 block is bytes 0..5; R3.1 appended byte 6. Sent at the R3.0 length,
 // as SCEDB_LEN_R30.
@@ -800,7 +826,9 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
 
         const uint16_t voltage_mv = ucsi_ppm_pdo_fixed_voltage_mv(pdo);
         const uint16_t allowed_ma = pe_sink_allowance_ma(ppm, voltage_mv);
-        if(allowed_ma == 0u) continue;
+        if(allowed_ma == 0u) {
+            continue;
+        }
 
         const uint16_t offered_ma = ucsi_ppm_pdo_fixed_current_ma(pdo);
         const uint16_t current_ma = offered_ma < allowed_ma ? offered_ma : allowed_ma;
@@ -834,14 +862,14 @@ static uint8_t pe_select_pdo(const UcsiPpm* ppm, uint16_t* out_current_ma) {
 }
 
 // PE_SNK_Select_Capability.
-static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo) {
+static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo, bool ams_first) {
     UcsiPpmPhyPdMsg msg = {
         .sop_type = UcsiPpmPhySopTypeSop,
         .header = pe_make_header(ppm, PD_MSG_TYPE_REQUEST_DATA, 1u),
         .object_count = 1u,
         // A renegotiation opens an AMS of ours; the Request that answers an
         // advertisement is inside the source's.
-        .ams_first = ppm->pe_state == (int)UcsiPpmPeSnkReady,
+        .ams_first = ams_first,
     };
     msg.objects[0] = rdo;
     ppm->pe_snk_request_orphaned = false;
@@ -894,7 +922,7 @@ static void pe_send_request(UcsiPpm* ppm) {
     // A Request still being retried was built from the previous advertisement,
     // and the source waits for exactly one.
     ucsi_ppm_prl_discard_retry(ppm);
-    if(!pe_transmit_request(ppm, rdo)) {
+    if(!pe_transmit_request(ppm, rdo, false)) {
         pe_to_error(ppm);
     }
 }
@@ -924,7 +952,7 @@ static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
         return pe_defer_ams(ppm, PeDeferredAmsRequestRetry, 0u, false);
     }
     UCSI_LOG_I(ppm, "request again after wait (rdo=%08lX)", (unsigned long)ppm->pe_snk_request_retry_rdo);
-    if(!pe_transmit_request(ppm, ppm->pe_snk_request_retry_rdo)) {
+    if(!pe_transmit_request(ppm, ppm->pe_snk_request_retry_rdo, true)) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
     }
@@ -1225,7 +1253,9 @@ static void pe_src_command_supply(UcsiPpm* ppm) {
 // window anew (ucsi_ppm_pe_tx_may_write). No write by tSrcTransReq is a Hard
 // Reset, which takes the queued PS_RDY with it.
 static void pe_src_try_ps_rdy(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
+    if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) {
+        return;
+    }
     if(!ppm->pe_src_supply_commanded || ppm->pe_src_ps_rdy_written || ppm->pe_src_ps_rdy_go) {
         return;
     }
@@ -1269,6 +1299,11 @@ static bool pe_is_src_ps_rdy(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 }
 
 bool ucsi_ppm_pe_tx_may_write(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
+    // The source may have gone to SinkTxNG since the message was queued; this
+    // pass takes it back (pe_take_back_first_message).
+    if(msg->ams_first && !ucsi_ppm_tc_sink_tx_allowed(ppm)) {
+        return false;
+    }
     if(!pe_is_src_ps_rdy(ppm, msg)) {
         return true;
     }
@@ -1335,12 +1370,7 @@ static void pe_commit_contract(UcsiPpm* ppm) {
 static void pe_reply_not_supported(UcsiPpm* ppm, uint8_t type, bool extended) {
     const bool pd3 = ppm->prl_our_spec_rev >= UCSI_PPM_SPEC_REV_3_0;
     // Control, Data and Extended message types share numbers.
-    UCSI_LOG_I(
-        ppm,
-        "%smsg type 0x%02X unsupported, replying %s",
-        extended ? "extended " : "",
-        (unsigned)type,
-        pd3 ? "Not_Supported" : "Reject");
+    UCSI_LOG_I(ppm, "%smsg type 0x%02X unsupported, replying %s", extended ? "extended " : "", (unsigned)type, pd3 ? "Not_Supported" : "Reject");
     (void)pe_send_control(ppm, pd3 ? PD_MSG_TYPE_NOT_SUPPORTED : PD_MSG_TYPE_REJECT);
 }
 
@@ -1371,11 +1401,15 @@ static bool pe_control_needs_reply(uint8_t type) {
 // the message needs nothing more: answered, or one to stay silent to. False
 // for an Unstructured VDM, which the caller declines.
 static bool pe_reply_vdm_nak(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
-    if(msg->object_count == 0u) return false;
+    if(msg->object_count == 0u) {
+        return false;
+    }
 
     // SOP'/SOP'' address the cable plug. Not enabled on RX, but should one
     // arrive, silence: we must not answer for a cable.
-    if(msg->sop_type != UcsiPpmPhySopTypeSop) return true;
+    if(msg->sop_type != UcsiPpmPhySopTypeSop) {
+        return true;
+    }
 
     const uint32_t vdm_hdr = msg->objects[0];
     if(!(vdm_hdr & VDM_HDR_STRUCTURED_BIT)) {
@@ -1384,15 +1418,12 @@ static bool pe_reply_vdm_nak(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 
     // An unsolicited ACK, NAK or BUSY: replying would ping-pong.
     const uint32_t cmd_type = (vdm_hdr & VDM_HDR_CMD_TYPE_MASK) >> VDM_HDR_CMD_TYPE_SHIFT;
-    if(cmd_type != VDM_CMD_TYPE_REQ) return true;
+    if(cmd_type != VDM_CMD_TYPE_REQ) {
+        return true;
+    }
 
-    const uint32_t nak_hdr = (vdm_hdr & ~(uint32_t)VDM_HDR_CMD_TYPE_MASK) |
-                             ((uint32_t)VDM_CMD_TYPE_NAK << VDM_HDR_CMD_TYPE_SHIFT);
-    UCSI_LOG_I(
-        ppm,
-        "vdm cmd 0x%02X svid %04lX, replying NAK",
-        (unsigned)(vdm_hdr & 0x1Fu),
-        (unsigned long)(vdm_hdr >> 16));
+    const uint32_t nak_hdr = (vdm_hdr & ~(uint32_t)VDM_HDR_CMD_TYPE_MASK) | ((uint32_t)VDM_CMD_TYPE_NAK << VDM_HDR_CMD_TYPE_SHIFT);
+    UCSI_LOG_I(ppm, "vdm cmd 0x%02X svid %04lX, replying NAK", (unsigned)(vdm_hdr & 0x1Fu), (unsigned long)(vdm_hdr >> 16));
 
     UcsiPpmPhyPdMsg reply = {
         .sop_type = UcsiPpmPhySopTypeSop,
@@ -1456,9 +1487,8 @@ static void pe_handle_data_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
     // PE_SNK_Evaluate_Capability (docs/policy-engine.md §2, §6). The source's
     // AMS wins over a Request, swap or query of ours in flight: anything but
     // a Request here ends in the source's Soft_Reset.
-    const bool our_snk_swap_in_flight =
-        !ppm->tc_role_is_src && (ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse ||
-                                 ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
+    const bool our_snk_swap_in_flight = !ppm->tc_role_is_src &&
+                                        (ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse || ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap);
     const bool our_snk_query_in_flight = !ppm->tc_role_is_src && ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps;
     if((ppm->pe_state == (int)UcsiPpmPeSnkWaitForCapabilities || ppm->pe_state == (int)UcsiPpmPeSnkReady || ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept ||
         our_snk_swap_in_flight || our_snk_query_in_flight) &&
@@ -1584,14 +1614,18 @@ static void pe_report_error(UcsiPpm* ppm, uint16_t error_bits) {
 // The AMS in flight ended without what it asked for. The OPM, told its command
 // completed, learns otherwise here; any other AMS ends quietly.
 static void pe_opm_ams_refused(UcsiPpm* ppm, uint16_t error_bits) {
-    if(!ppm->pe_ams_opm) return;
+    if(!ppm->pe_ams_opm) {
+        return;
+    }
     ppm->pe_ams_opm = false;
     pe_report_error(ppm, error_bits);
 }
 
 // A parked AMS that will never go out (docs/ucsi-commands.md §5).
 static void pe_drop_deferred_ams(UcsiPpm* ppm, const char* why) {
-    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return;
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) {
+        return;
+    }
     UCSI_LOG_W(ppm, "parked %s dropped: %s", pe_deferred_ams_name((PeDeferredAms)ppm->pe_deferred_ams), why);
     const bool ours = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsPartnerCaps;
     if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsSnkReselect) {
@@ -1960,12 +1994,16 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
     // Answered as a sink too: a DRP may (PD R3.2 §6.5.2), and partners refused
     // it re-ask every 23 ms for as long as they stay plugged in.
     if(type == PD_MSG_TYPE_GET_SOURCE_CAP_EXT) {
-        if(pe_send_source_caps_extended(ppm)) return;
+        if(pe_send_source_caps_extended(ppm)) {
+            return;
+        }
         // On a failed send, the refusal: silence would run out the partner's
         // SenderResponseTimer.
     }
     if(type == PD_MSG_TYPE_GET_STATUS) {
-        if(pe_send_status(ppm)) return;
+        if(pe_send_status(ppm)) {
+            return;
+        }
     }
 
     // Swaps are answered in Ready, or over the first message of an AMS of
@@ -1974,7 +2012,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         return;
     }
     if(type == PD_MSG_TYPE_DR_SWAP) {
-        if(!pe_in_ready(ppm)) return;
+        if(!pe_in_ready(ppm)) {
+            return;
+        }
         if(!ppm->accept_dr_swap) {
             (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
             return;
@@ -1992,13 +2032,17 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
     }
     if(type == PD_MSG_TYPE_VCONN_SWAP) {
         // We never source VCONN.
-        if(!pe_in_ready(ppm)) return;
+        if(!pe_in_ready(ppm)) {
+            return;
+        }
         (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
         return;
     }
     if(type == PD_MSG_TYPE_PR_SWAP) {
         // PE_PRS_*_Evaluate_Swap.
-        if(!pe_in_ready(ppm)) return;
+        if(!pe_in_ready(ppm)) {
+            return;
+        }
         if(!ppm->accept_pr_swap) {
             (void)pe_send_control(ppm, PD_MSG_TYPE_REJECT);
             return;
@@ -2117,9 +2161,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             ppm->pe_pr_swap_snk_source_off = false;
             pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
             pe_arm_timer(ppm);
-        } else if(
-            type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT ||
-            type == PD_MSG_TYPE_NOT_SUPPORTED) {
+        } else if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
             pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
             pe_opm_ams_refused(ppm, UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
         }
@@ -2135,9 +2177,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
     case(int)UcsiPpmPePrSwapSrcSendSwap:
         if(type == PD_MSG_TYPE_ACCEPT) {
             pe_pr_swap_src_begin_transition_to_off(ppm, false);
-        } else if(
-            type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT ||
-            type == PD_MSG_TYPE_NOT_SUPPORTED) {
+        } else if(type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT || type == PD_MSG_TYPE_NOT_SUPPORTED) {
             pe_set_state(ppm, (int)UcsiPpmPeSrcReady);
             pe_opm_ams_refused(ppm, UCSI_PPM_ERR_PARTNER_REJECTED_SWAP);
         }
@@ -2244,7 +2284,9 @@ void ucsi_ppm_pe_on_detach(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_pe_on_vbus_recovered(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSnkWaitForCapabilities) return;
+    if(ppm->pe_state != (int)UcsiPpmPeSnkWaitForCapabilities) {
+        return;
+    }
     // PE_SNK_Discovery to PE_SNK_Wait_for_Capabilities. Counting from our Hard
     // Reset would expire while VBUS was still down and spend a second Hard
     // Reset on a source doing what it should.
@@ -2253,7 +2295,9 @@ void ucsi_ppm_pe_on_vbus_recovered(UcsiPpm* ppm) {
 }
 
 void ucsi_ppm_pe_on_power_supply_ready(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) return;
+    if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) {
+        return;
+    }
     if(!ppm->pe_src_supply_commanded) {
         UCSI_LOG_W(ppm, "supply ready before it was told to move, ignored");
         return;
@@ -2473,7 +2517,9 @@ bool ucsi_ppm_pe_on_tx_preempted(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 }
 
 void ucsi_ppm_pe_handle_message(UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
-    if(!msg || msg->sop_type != UcsiPpmPhySopTypeSop) return;
+    if(!msg || msg->sop_type != UcsiPpmPhySopTypeSop) {
+        return;
+    }
 
     // Any PD message withdraws the Type-C only conclusion.
     if(ppm->pe_typec_only) {
@@ -2622,7 +2668,9 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
 
 bool ucsi_ppm_pe_src_ams_in_progress(const UcsiPpm* ppm) {
     // A parked request has claimed the bus: tSinkTx runs from its parking.
-    if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone) return true;
+    if(ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsNone) {
+        return true;
+    }
     return ppm->pe_state == (int)UcsiPpmPeWaitForDrSwapResponse || ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
            ppm->pe_state == (int)UcsiPpmPeSrcReadvertise || ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSinkCaps ||
            ppm->pe_state == (int)UcsiPpmPeWaitForPartnerSourceCaps;
@@ -2651,13 +2699,21 @@ static uint32_t pe_src_sink_tx_remaining_ms(const UcsiPpm* ppm) {
 // at SinkTxNG for tSinkTx first (§7.31.13.1), and only parking drops it, so
 // the source branch is true only for a parked request.
 static bool pe_ams_start_allowed(const UcsiPpm* ppm) {
-    if(!ppm->tc_role_is_src) return ucsi_ppm_tc_sink_tx_allowed(ppm);
+    if(!ppm->tc_role_is_src) {
+        return ucsi_ppm_tc_sink_tx_allowed(ppm);
+    }
 
     // Outside SrcReady Rp is not a collision-avoidance signal.
-    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) return true;
-    if(ppm->prl_our_spec_rev < UCSI_PPM_SPEC_REV_3_0) return true;
+    if(ppm->pe_state != (int)UcsiPpmPeSrcReady) {
+        return true;
+    }
+    if(ppm->prl_our_spec_rev < UCSI_PPM_SPEC_REV_3_0) {
+        return true;
+    }
 
-    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) return false;
+    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsNone) {
+        return false;
+    }
     return pe_src_sink_tx_remaining_ms(ppm) == 0u;
 }
 
@@ -2713,8 +2769,7 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
 
     if(!pe_ams_start_allowed(ppm)) {
         // Sink side only: the source's own wait always ends.
-        const uint32_t waited =
-            (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
+        const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
         if(waited >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
             // A CC communication failure, not a refusal. Logged because the
             // symptom is otherwise mute: an empty partner list in GET_PDOS.
@@ -2840,7 +2895,9 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
         return UcsiPpmStatusInvalidArg;
     }
     const uint8_t pos = ppm->pe_contract.pdo_index;
-    if(pos > ppm->pe_received_pdo_count) return UcsiPpmStatusInvalidArg;
+    if(pos > ppm->pe_received_pdo_count) {
+        return UcsiPpmStatusInvalidArg;
+    }
 
     const uint32_t pdo = ppm->pe_received_pdos[pos - 1u];
     if(!ucsi_ppm_pdo_is_fixed(pdo)) {
@@ -2877,7 +2934,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     }
     ppm->pe_ams_opm = true;
 
-    if(!pe_transmit_request(ppm, rdo)) {
+    if(!pe_transmit_request(ppm, rdo, true)) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
     }
@@ -3002,7 +3059,13 @@ UcsiPpmStatus ucsi_ppm_pe_src_set_power_level(UcsiPpm* ppm, uint32_t max_power_m
         UCSI_LOG_I(ppm, "power level %lu mW / %u mA changes nothing advertised", (unsigned long)max_power_mw, (unsigned)max_current_ma);
         return UcsiPpmStatusOk;
     }
-    UCSI_LOG_I(ppm, "power level %lu mW / %u mA: %u of %u pdos stay, re-advertising", (unsigned long)max_power_mw, (unsigned)max_current_ma, (unsigned)after.count, (unsigned)ppm->config.source_caps.count);
+    UCSI_LOG_I(
+        ppm,
+        "power level %lu mW / %u mA: %u of %u pdos stay, re-advertising",
+        (unsigned long)max_power_mw,
+        (unsigned)max_current_ma,
+        (unsigned)after.count,
+        (unsigned)ppm->config.source_caps.count);
     return pe_src_readvertise(ppm);
 }
 
@@ -3146,7 +3209,7 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     }
     ppm->pe_ams_opm = true;
     UCSI_LOG_I(ppm, "sink caps replaced, requesting pdo%u at %u mA", (unsigned)pos, (unsigned)current_ma);
-    if(!pe_transmit_request(ppm, rdo)) {
+    if(!pe_transmit_request(ppm, rdo, true)) {
         pe_to_error(ppm);
         return UcsiPpmStatusHalError;
     }
@@ -3207,12 +3270,9 @@ void ucsi_ppm_pe_on_vbus_lost(UcsiPpm* ppm) {
 }
 
 bool ucsi_ppm_pe_pr_swap_in_progress(const UcsiPpm* ppm) {
-    return ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff ||
-           ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd ||
+    return ppm->pe_state == (int)UcsiPpmPePrSwapSnkSendSwap || ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff ||
+           ppm->pe_state == (int)UcsiPpmPePrSwapSnkSourceOn || ppm->pe_state == (int)UcsiPpmPePrSwapSrcSendSwap ||
+           ppm->pe_state == (int)UcsiPpmPePrSwapSrcTransitionToOff || ppm->pe_state == (int)UcsiPpmPePrSwapSrcAssertRd ||
            ppm->pe_state == (int)UcsiPpmPePrSwapSrcWaitSourceOn;
 }
 
@@ -3448,10 +3508,16 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
 
     switch(ppm->pe_state) {
     case(int)UcsiPpmPeSnkWaitForCapabilities:
-        if(ppm->pe_typec_only) break;
+        if(ppm->pe_typec_only) {
+            break;
+        }
         // No VBUS: PE_SNK_Discovery, until ucsi_ppm_pe_on_vbus_recovered.
-        if(ppm->tc_vbus_lost) break;
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_SINK_WAIT_CAP_MS)) pe_request_hard_reset(ppm);
+        if(ppm->tc_vbus_lost) {
+            break;
+        }
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_SINK_WAIT_CAP_MS)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPeSnkWaitForAccept:
         if(pe_sender_response_expired(ppm)) {
@@ -3463,10 +3529,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             // The path the event would have taken, in the PHY fan-out's
             // order. TC's rebuild is a SW_RESET, which also recovers a chip
             // left with half-written registers by failed transactions.
-            UCSI_LOG_W(
-                ppm,
-                "no I_HARDSENT within %u ms, treating the hard reset as sent",
-                (unsigned)UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
+            UCSI_LOG_W(ppm, "no I_HARDSENT within %u ms, treating the hard reset as sent", (unsigned)UCSI_PPM_PE_HARD_RESET_COMPLETE_MS);
             const UcsiPpmPhyEvent sent = {.kind = UcsiPpmPhyEventHardResetSent};
             ucsi_ppm_tc_handle_phy_event(ppm, &sent);
             ucsi_ppm_prl_handle_phy_event(ppm, &sent);
@@ -3595,7 +3658,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         break;
     }
     case(int)UcsiPpmPePrSwapSrcAssertRd: {
-        if(!pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS)) break;
+        if(!pe_timer_expired(ppm, UCSI_PPM_PE_PR_SWAP_SRC_SETTLE_MS)) {
+            break;
+        }
         // The partner's Rp sets our sink current until a contract exists.
         ucsi_ppm_tc_read_source_rp(ppm);
         // PE_PRS_SRC_SNK_Wait_Source_on sends PS_RDY on entry.
@@ -3620,15 +3685,23 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
         if(pe_src_ps_rdy_remaining_ms(ppm) == 0u) {
             pe_src_contract_in_place(ppm);
         }
-        if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) break;
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
+        if(ppm->pe_state != (int)UcsiPpmPeSrcTransitionSupply) {
+            break;
+        }
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPeSnkWaitForPsRdy:
         pe_snk_transition_check(ppm);
-        if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) pe_request_hard_reset(ppm);
+        if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_TRANSITION_MS)) {
+            pe_request_hard_reset(ppm);
+        }
         break;
     case(int)UcsiPpmPeSrcSendCapabilities:
-        if(ppm->pe_typec_only) break;
+        if(ppm->pe_typec_only) {
+            break;
+        }
         // PE_SRC_Wait_New_Capabilities has no timer (PD R3.2 §9.2.3.13).
         if(ppm->pe_src_wait_new_caps) {
             break;
@@ -3709,9 +3782,13 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeStateError:
         return ppm->tc_role_is_src ? 0u : UCSI_PPM_NO_TIMEOUT;
     case(int)UcsiPpmPeSnkWaitForCapabilities:
-        if(ppm->pe_typec_only) return UCSI_PPM_NO_TIMEOUT;
+        if(ppm->pe_typec_only) {
+            return UCSI_PPM_NO_TIMEOUT;
+        }
         // Suspended while VBUS is down: TC's tSrcRecover is the deadline then.
-        if(ppm->tc_vbus_lost) return UCSI_PPM_NO_TIMEOUT;
+        if(ppm->tc_vbus_lost) {
+            return UCSI_PPM_NO_TIMEOUT;
+        }
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_WAIT_CAP_MS);
     case(int)UcsiPpmPeSnkWaitForAccept:
     case(int)UcsiPpmPeWaitForSoftResetAccept:
@@ -3843,7 +3920,9 @@ uint32_t ucsi_ppm_pe_next_timeout_ms(const UcsiPpm* ppm) {
             const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_deferred_ams_at_ms);
             remaining = waited >= window ? 0u : window - waited;
         }
-        if(remaining < next) next = remaining;
+        if(remaining < next) {
+            next = remaining;
+        }
     }
 
     return next;
