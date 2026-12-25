@@ -292,6 +292,10 @@ static uint8_t g_mock_read_fail_reg = 0xFFu;
 static unsigned g_mock_read_fail_count = 0;
 static uint32_t g_mock_read_fail_ms = 0; // what each of them takes
 static unsigned g_mock_read_fail_skip = 0; // that succeed first
+static size_t g_mock_read_fail_after = 0; // bytes read before the failure
+// Reads of this register whose address phase the chip NACKs: nothing is read.
+static uint8_t g_mock_addr_nack_reg = 0xFFu;
+static unsigned g_mock_addr_nack_count = 0;
 
 // The fault sweep (test_fault_sweep): every transaction counts and one of
 // them fails; the interrupt registers clear on read and hold INT_N low, as
@@ -533,6 +537,9 @@ static void mock_i2c_reset(void) {
     g_mock_read_fail_count = 0;
     g_mock_read_fail_ms = 0;
     g_mock_read_fail_skip = 0;
+    g_mock_read_fail_after = 0;
+    g_mock_addr_nack_reg = 0xFFu;
+    g_mock_addr_nack_count = 0;
     g_mock_vbus_mv = 5000;
     g_mock_psu_rail_lags = false;
     g_mock_psu_rail_delay_ms = 0;
@@ -586,7 +593,11 @@ static UcsiPpmStatus mock_i2c_write_fn(void* ctx, uint8_t addr, const uint8_t* d
     if(sweep_txn_fails()) {
         return UcsiPpmStatusHalError;
     }
-    // A one-byte write is the register address of a read: it never fails here.
+    // A one-byte write is the register address of a read.
+    if(len == 1u && data[0] == g_mock_addr_nack_reg && g_mock_addr_nack_count > 0u) {
+        g_mock_addr_nack_count--;
+        return UcsiPpmStatusHalError;
+    }
     if(len >= 2u && g_mock_write_fail_count > 0u) {
         g_mock_write_fail_count--;
         return UcsiPpmStatusHalError;
@@ -642,6 +653,15 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
     } else if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
         g_mock_read_fail_count--;
         g_mock_time_ms += g_mock_read_fail_ms;
+        // What the driver took before it failed is gone from the chip.
+        if(reg == Fusb302RegFifos) {
+            g_mock_fifo_pos += g_mock_read_fail_after;
+        } else if(reg == Fusb302RegInterruptA && g_mock_read_fail_after != 0u) {
+            g_mock_regs[Fusb302RegInterruptA] = 0u;
+            g_mock_regs[Fusb302RegInterruptB] = 0u;
+            g_mock_regs[Fusb302RegInterrupt] = 0u;
+            g_mock_int_n_low = false;
+        }
         return UcsiPpmStatusHalError;
     }
     if(sweep_txn_fails()) {
@@ -18940,7 +18960,7 @@ static bool test_tick_retries_a_failed_pump_soon(void) {
 
 // The bus fails inside the receive of a frame. With the head read and the rest
 // not, the receive FIFO is out of step: it is flushed, however many tries that
-// takes, before the next frame is looked at. With the head not read the frame
+// takes, before the next frame is looked at. With the read not begun the frame
 // is whole and is read again. Both by the core's own timers, INT_N high.
 static bool test_prl_receive_cut_by_the_bus_recovers(void) {
     for(unsigned k = 0u; k < 4u; k++) {
@@ -18950,7 +18970,9 @@ static bool test_prl_receive_cut_by_the_bus_recovers(void) {
         g_mock_time_ms += 30;
         g_mock_read_fail_reg = Fusb302RegFifos;
         g_mock_read_fail_skip = head ? 0u : 1u;
-        g_mock_read_fail_count = 1;
+        g_mock_read_fail_count = head ? 0u : 1u;
+        g_mock_addr_nack_reg = Fusb302RegFifos;
+        g_mock_addr_nack_count = head ? 1u : 0u;
         g_mock_write_fail_reg = Fusb302RegControl1;
         g_mock_write_fail_reg_count = head ? 0u : k * 2u;
         const uint32_t vdm = 0x12340000u;
@@ -18981,16 +19003,16 @@ static bool test_prl_unreadable_fifo_is_tried_on_a_timer(void) {
     UcsiPpm* ppm = mock_snk_ready();
     ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
     g_mock_time_ms += 30;
-    g_mock_read_fail_reg = Fusb302RegFifos;
-    g_mock_read_fail_count = 1000;
+    g_mock_addr_nack_reg = Fusb302RegFifos;
+    g_mock_addr_nack_count = 1000;
     simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
-    TEST_ASSERT(g_mock_read_fail_count == 999u);
+    TEST_ASSERT(g_mock_addr_nack_count == 999u);
     for(unsigned i = 0u; i < 6u; i++) {
         TEST_ASSERT(ppm->phy_irq_retry_ms == 1u << i);
         g_mock_time_ms += ppm->phy_irq_retry_ms;
         mock_txns_reset();
         (ucsi_ppm_tick)(ppm);
-        TEST_ASSERT(g_mock_read_fail_count == 998u - i);
+        TEST_ASSERT(g_mock_addr_nack_count == 998u - i);
     }
     ppm->prl_tx_retry_pending = true;
     ppm->prl_tx_inflight_valid = true;
@@ -19123,6 +19145,137 @@ static bool test_pe_pr_swap_supply_limit_is_220_ms(void) {
         TEST_ASSERT(g_mock_vbus_source_ons == (last_ms == 219u ? 1u : 0u));
         TEST_ASSERT((ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) == (last_ms == 220u));
         ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// A read of a frame's head that failed after it had begun may have taken any
+// of its bytes: the FIFO is flushed, and no part of the frame passes for one.
+static bool test_prl_head_read_failed_midway_is_flushed(void) {
+    for(size_t taken = 0u; taken <= 3u; taken++) {
+        for(unsigned flush_fails = 0u; flush_fails < 4u; flush_fails += 2u) {
+            UcsiPpm* ppm = mock_snk_ready();
+            ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+            g_mock_time_ms += 30;
+            g_mock_read_fail_reg = Fusb302RegFifos;
+            g_mock_read_fail_count = 1;
+            g_mock_read_fail_after = taken;
+            g_mock_write_fail_reg = Fusb302RegControl1;
+            g_mock_write_fail_reg_count = flush_fails;
+            // Its bytes from the first on pass for a token and a header.
+            const uint32_t pdo = ucsi_ppm_pdo_fixed_source(5000, 2500, true, false, true, true);
+            mock_txns_reset();
+            simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &pdo, 1);
+            g_mock_regs[Fusb302RegInterruptB] = 0;
+            run_wakeups(ppm, 20u);
+            TEST_ASSERT(g_mock_fifo_pos >= g_mock_fifo_len);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+            for(size_t i = 0u; i < g_mock_txn_count; i++) {
+                TEST_ASSERT(!mock_txn_is_tx_frame(&g_mock_txns[i]));
+            }
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// The partner's message is in the FIFO, INT_N high, and its first read fails:
+// our own first message, refused before, does not overtake the answer, nor is
+// an AMS of ours begun meanwhile.
+static bool test_pe_our_ams_waits_for_an_unread_message(void) {
+    for(unsigned which = 0u; which <= 2u * TestOursRequest + 1u; which++) {
+        const bool begun = (which & 1u) != 0u;
+        uint8_t ours;
+        UcsiPpm* ppm = mock_our_ams_begun((TestOurs)(which / 2u), true, &ours);
+        ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        if(!begun) {
+            // Not asked for yet.
+            ucsi_ppm_free(ppm);
+            ppm = mock_snk_ready();
+            ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+            g_mock_time_ms += 30;
+        }
+        g_mock_fifos_nack_count = 0;
+        g_mock_time_ms += 6;
+        g_mock_addr_nack_reg = Fusb302RegFifos;
+        g_mock_addr_nack_count = 4;
+        mock_txns_reset();
+        simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+        g_mock_regs[Fusb302RegInterruptB] = 0;
+        if(!begun) {
+            if(ours == PD_MSG_TYPE_DR_SWAP) {
+                TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+            } else if(ours == PD_MSG_TYPE_PR_SWAP) {
+                TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+            } else {
+                TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+            }
+        }
+        TestCrossing seen = {0};
+        watch_crossing(ppm, ours, PD_MSG_TYPE_SINK_CAPS_DATA, 60u, &seen);
+        TEST_ASSERT(seen.answers == 1u);
+        TEST_ASSERT(seen.ours == 1u);
+        TEST_ASSERT(!seen.ours_before_answer);
+        TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The read of the interrupt block fails after it has cleared the bits and let
+// INT_N go: the chip is pumped again all the same, the message in the FIFO is
+// answered, and the levels whose edges went with the block are taken.
+static bool test_tick_pumps_again_after_a_lost_interrupt_block(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        g_mock_time_ms += 30;
+        g_mock_int_n_low = true;
+        g_mock_read_fail_reg = Fusb302RegInterruptA;
+        g_mock_read_fail_count = 1;
+        g_mock_read_fail_after = 5;
+        mock_txns_reset();
+        if(k == 0u) {
+            simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+            run_wakeups(ppm, 5u);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+        } else {
+            g_mock_vbus_mv = 0u;
+            simulate_vbus_changed(ppm, false);
+            TEST_ASSERT(!ppm->tc_vbus_lost);
+            run_wakeups(ppm, 5u);
+            TEST_ASSERT(ppm->tc_vbus_lost);
+        }
+        TEST_ASSERT(ppm->phy_irq_retry_ms == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The clock moves while the deadline of a waiting Request is worked out: at
+// no point does the timeout wrap into "none".
+static unsigned g_mock_clock_calls;
+static unsigned g_mock_clock_jump_at;
+static uint32_t mock_jumping_time_ms(void* ctx) {
+    (void)ctx;
+    if(++g_mock_clock_calls == g_mock_clock_jump_at) {
+        g_mock_time_ms += 2u;
+    }
+    return g_mock_time_ms;
+}
+
+static bool test_pe_waiting_request_timeout_reads_the_clock_once(void) {
+    for(unsigned at = 0u; at < 12u; at++) {
+        for(uint32_t age = 98u; age <= 101u; age++) {
+            UcsiPpm* ppm = mock_opm_request_waits_past_a_dr_swap();
+            g_mock_time_ms = ppm->pe_snk_request_retry_at_ms + age;
+            ppm->config.time_ms = mock_jumping_time_ms;
+            g_mock_clock_calls = 0u;
+            g_mock_clock_jump_at = at;
+            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) <= 2u);
+            ppm->config.time_ms = mock_time_ms;
+            ucsi_ppm_free(ppm);
+        }
     }
     return true;
 }
@@ -20057,6 +20210,10 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pwr_failed_reading_does_not_end_the_switch_on),
     TEST_ENTRY(test_pwr_failed_look_is_not_a_supply_that_is_down),
     TEST_ENTRY(test_pe_pr_swap_supply_limit_is_220_ms),
+    TEST_ENTRY(test_prl_head_read_failed_midway_is_flushed),
+    TEST_ENTRY(test_pe_our_ams_waits_for_an_unread_message),
+    TEST_ENTRY(test_tick_pumps_again_after_a_lost_interrupt_block),
+    TEST_ENTRY(test_pe_waiting_request_timeout_reads_the_clock_once),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
