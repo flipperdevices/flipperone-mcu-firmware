@@ -408,8 +408,6 @@ UcsiPpmStatus ucsi_ppm_phy_flush_rx(UcsiPpm* ppm) {
     const UcsiPpmStatus s = phy_rmw_reg(ppm, Fusb302RegControl1, 1u << 2, 1u << 2);
     if(s == UcsiPpmStatusOk) {
         ppm->phy_rx_nonempty_hint = false;
-    } else {
-        ppm->phy_lost = true;
     }
     return s;
 }
@@ -602,9 +600,9 @@ UcsiPpmStatus ucsi_ppm_phy_recv_message_ex(UcsiPpm* ppm, UcsiPpmPhyPdMsg* out, b
         break;
     default:
         // The debug SOP tokens need ENSOP1DB/ENSOP2DB, never set, so the FIFO
-        // is out of step with us: drop everything (docs/protocol.md §4).
-        UCSI_LOG_W(ppm, "rx token %02X unrecognized, flushing fifo", (unsigned)head[0]);
-        (void)ucsi_ppm_phy_flush_rx(ppm);
+        // is out of step with us, and what is in it is lost.
+        UCSI_LOG_W(ppm, "rx token %02X unrecognized", (unsigned)head[0]);
+        ppm->phy_lost = true;
         return UcsiPpmStatusInternal;
     }
 

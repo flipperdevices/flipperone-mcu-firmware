@@ -240,10 +240,8 @@ static void phy_event_sink_to_l3(void* ctx, const UcsiPpmPhyEvent* event) {
 }
 
 static uint32_t phy_unread_retry_left_ms(const UcsiPpm* ppm) {
-    const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
-    const bool stuck = (uint32_t)(now - ppm->phy_unread_since_ms) >= UCSI_PPM_PHY_UNREAD_MAX_MS;
-    const uint32_t retry = stuck ? UCSI_PPM_PHY_STUCK_RETRY_MS : UCSI_PPM_PHY_UNREAD_RETRY_MS;
-    const uint32_t waited = (uint32_t)(now - ppm->phy_pumped_at_ms);
+    const uint32_t retry = ppm->phy_given_up ? UCSI_PPM_PHY_STUCK_RETRY_MS : UCSI_PPM_PHY_UNREAD_RETRY_MS;
+    const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->phy_pumped_at_ms);
     return waited >= retry ? 0u : retry - waited;
 }
 
@@ -269,6 +267,7 @@ static void phy_drain(UcsiPpm* ppm) {
     ppm->phy_pumped_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
     if(!unread_before) {
         ppm->phy_unread_since_ms = start;
+        ppm->phy_given_up = false;
         UCSI_LOG_W(ppm, "chip not read to the end, %s", ok ? "all pumps used" : "the pump failed");
     }
     // What the send points between the pumps raised.
@@ -277,7 +276,7 @@ static void phy_drain(UcsiPpm* ppm) {
 
 // Something the chip had for us is lost, or it stays unread for too long:
 // nobody knows what the partner said or whether it heard us, and the port
-// starts over.
+// starts over. A chip read to the end lost nothing, however late.
 static void phy_check_lost(UcsiPpm* ppm) {
     const uint32_t unread_ms = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->phy_unread_since_ms);
     if(!ppm->phy_lost && (!ppm->phy_unread || unread_ms < UCSI_PPM_PHY_UNREAD_MAX_MS)) {
@@ -285,6 +284,7 @@ static void phy_check_lost(UcsiPpm* ppm) {
     }
     const char* why = ppm->phy_lost ? "a read of the chip was cut" : "the chip cannot be read";
     ppm->phy_lost = false;
+    ppm->phy_given_up = true;
     ucsi_ppm_tc_chip_lost(ppm, why);
 }
 

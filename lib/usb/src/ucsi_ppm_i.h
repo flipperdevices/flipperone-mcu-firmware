@@ -274,8 +274,9 @@ struct UcsiPpm {
     // The chip may hold interrupts or a frame we have not read, or some of
     // them may be lost to a failed read (docs/protocol.md §3). Until it is
     // read PRL and PE stand still; _since: when that began, _pumped_at: the
-    // last try.
+    // last try. _given_up: the port has started over for it, the tries are slow.
     bool phy_unread;
+    bool phy_given_up;
     bool phy_lost;
     uint32_t phy_unread_since_ms;
     uint32_t phy_pumped_at_ms;

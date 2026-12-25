@@ -19236,23 +19236,24 @@ static bool test_pe_no_presumed_accept_with_its_verdict_unread(void) {
 // token, a failed look at whether another frame follows, a bus that hangs for longer
 // than the limit in one read; and a loss during ErrorRecovery adds nothing.
 static bool test_tick_unread_and_lost_corner_cases(void) {
-    UcsiPpm* ppm = NULL;
-    for(unsigned flush_fails = 0u; flush_fails < 2u; flush_fails++) {
-        if(ppm) ucsi_ppm_free(ppm);
-        ppm = mock_snk_ready();
-        uint8_t stream[64];
-        mock_fifo_load(stream, build_rx_stream(stream, 0u, 0u, NULL, 0)); // no SOP token
-        g_mock_write_fail_reg = Fusb302RegControl1;
-        g_mock_write_fail_reg_count = flush_fails;
-        simulate_message_rx_event(ppm);
-        TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
-    }
+    UcsiPpm* ppm = mock_snk_ready();
+    uint8_t stream[64];
+    mock_fifo_load(stream, build_rx_stream(stream, 0u, 0u, NULL, 0)); // no SOP token
+    simulate_message_rx_event(ppm);
+    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
 
     const uint32_t start = ppm->tc_error_recovery_start_ms;
     g_mock_time_ms += 5;
     ppm->phy_lost = true;
     (ucsi_ppm_tick)(ppm);
     TEST_ASSERT(ppm->tc_error_recovery_start_ms == start);
+    // Given up before, a chip unread anew is tried soon again.
+    TEST_ASSERT(ppm->phy_given_up);
+    g_mock_addr_nack_reg = Fusb302RegInterruptA;
+    g_mock_addr_nack_count = 1;
+    ucsi_ppm_notify_fusb302_irq(ppm);
+    (ucsi_ppm_tick)(ppm);
+    TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 1u);
     ucsi_ppm_free(ppm);
 
     ppm = mock_snk_ready();
