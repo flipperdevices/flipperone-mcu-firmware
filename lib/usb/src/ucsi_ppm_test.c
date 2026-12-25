@@ -19002,6 +19002,87 @@ static bool test_prl_unreadable_fifo_is_tried_on_a_timer(void) {
     return true;
 }
 
+// The bus fails some of the switch-on's comparator readings: measured again
+// inside the caller's bound, at an attach, after a Hard Reset and in a
+// PR_Swap alike; with the bus gone for good that bound ends it.
+static bool test_pwr_failed_reading_does_not_end_the_switch_on(void) {
+    for(unsigned how = 0u; how < 3u; how++) {
+        for(unsigned fails = 1u; fails <= 1000u; fails = fails < 3u ? fails + 1u : fails + 997u) {
+            UcsiPpm* ppm;
+            const uint8_t cc_rd = 0x03u;
+            if(how == 0u) {
+                ppm = mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false);
+                ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+                g_mock_time_ms = 0;
+                g_mock_vbus_mv = 0u;
+                simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SRCON_CC1);
+            } else if(how == 1u) {
+                ppm = mock_src_recover_checking(false);
+            } else {
+                ppm = mock_snk_ready();
+                ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+                TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+                simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+                g_mock_vbus_mv = 0u;
+                mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+            }
+            g_mock_regs[Fusb302RegStatus0] = cc_rd;
+            g_mock_vbus_source_ons = 0u;
+            const uint32_t start = g_mock_time_ms;
+            unsigned ticks = 0u;
+            unsigned left = fails;
+            while(g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && ppm->tc_state != (int)UcsiPpmTcStateUnattached &&
+                  g_mock_time_ms - start < 1200u) {
+                // Only the switch-on's own arming of the comparator fails.
+                if(left != 0u && g_mock_write_fail_reg_count == 0u && ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerSourceOn)) {
+                    g_mock_read_fail_reg = Fusb302RegStatus0;
+                    if(ppm->cmp_running) {
+                        g_mock_read_fail_count = 1u;
+                        left--;
+                    }
+                }
+                const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+                mock_txns_reset();
+                mock_step(ppm, next < 5u ? next : 5u);
+                g_mock_read_fail_count = 0u;
+                TEST_ASSERT(++ticks < 2000u);
+            }
+            TEST_ASSERT((g_mock_vbus_source_ons == 1u) == (fails < 1000u));
+            g_mock_read_fail_reg = 0xFFu;
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// The look that decides whether our supply came up fails on the bus: looked
+// again, up to five times, before the port is torn down.
+static bool test_pwr_failed_look_is_not_a_supply_that_is_down(void) {
+    for(unsigned fails = 4u; fails <= 5u; fails++) {
+        UcsiPpm* ppm = mock_attach(true);
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        ppm->pwr_vbus_up = false; // its edge lost
+        g_mock_vbus_mv = 5000u;
+        mock_step(ppm, 280u - (g_mock_time_ms - ppm->pwr_on_at_ms));
+        unsigned left = fails;
+        for(unsigned i = 0u; i < 200u && !ppm->pwr_vbus_up && ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc; i++) {
+            if(left != 0u && ppm->cmp_running) {
+                g_mock_read_fail_reg = Fusb302RegStatus0;
+                g_mock_read_fail_count = 1u;
+                left--;
+            }
+            mock_txns_reset();
+            mock_step(ppm, 2u);
+            g_mock_read_fail_count = 0u;
+        }
+        TEST_ASSERT(ppm->pwr_vbus_up == (fails < 5u));
+        TEST_ASSERT((ppm->tc_state == (int)UcsiPpmTcStateAttachedSrc) == (fails < 5u));
+        g_mock_read_fail_reg = 0xFFu;
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19929,6 +20010,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tick_retries_a_failed_pump_soon),
     TEST_ENTRY(test_prl_receive_cut_by_the_bus_recovers),
     TEST_ENTRY(test_prl_unreadable_fifo_is_tried_on_a_timer),
+    TEST_ENTRY(test_pwr_failed_reading_does_not_end_the_switch_on),
+    TEST_ENTRY(test_pwr_failed_look_is_not_a_supply_that_is_down),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
