@@ -1607,10 +1607,11 @@ static bool pe_in_ready(const UcsiPpm* ppm) {
 }
 
 // Whether an AMS of ours may begin: Ready, with no answer of ours that ends
-// the partner's AMS still on its way. Our DR_Swap Accept flips the role only
-// once it is through, and a swap started before that would undo it.
+// the partner's AMS still owed or on its way: the Not_Supported to a chunk,
+// or our DR_Swap Accept, which flips the role only once it is through, and a
+// swap started before that would undo it.
 static bool pe_ams_free(const UcsiPpm* ppm) {
-    return pe_in_ready(ppm) && !ppm->pe_dr_swap_accept_pending;
+    return pe_in_ready(ppm) && !ppm->pe_dr_swap_accept_pending && !ppm->pe_chunk_pending;
 }
 
 bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm) {
@@ -3471,10 +3472,7 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     if(!ucsi_ppm_tc_sink_tx_allowed(ppm)) {
         (void)pe_take_back_first_message(ppm);
     }
-    // Before the switch: an AMS begun here moves us out of Ready.
-    pe_run_deferred_ams(ppm);
-    pe_snk_run_waiting_request(ppm);
-
+    // First, the answer the start of an AMS of ours waits for.
     if(ppm->pe_chunk_pending) {
         const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
         if((uint32_t)(now - ppm->pe_chunk_at_ms) >= UCSI_PPM_PE_CHUNKING_NOT_SUPPORTED_MS) {
@@ -3486,6 +3484,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             }
         }
     }
+    // Before the switch: an AMS begun here moves us out of Ready.
+    pe_run_deferred_ams(ppm);
+    pe_snk_run_waiting_request(ppm);
 
     if(ppm->pe_state == (int)UcsiPpmPeStateError && ppm->tc_role_is_src) {
         pe_error_recovery(ppm, "policy engine error as a source");
