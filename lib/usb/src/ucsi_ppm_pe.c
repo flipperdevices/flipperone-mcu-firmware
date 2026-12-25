@@ -933,15 +933,13 @@ static void pe_snk_waiting_request_lost(UcsiPpm* ppm, const char* why) {
     }
 }
 
-// Milliseconds since the waiting Request came due; false before that.
-static bool pe_snk_waiting_request_due(const UcsiPpm* ppm, uint32_t* since_ms) {
+// Whether the waiting Request is due; *ms is by how much, or how much is left.
+// One look at the clock for both.
+static bool pe_snk_waiting_request_due(const UcsiPpm* ppm, uint32_t* ms) {
     const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_snk_request_retry_at_ms);
-    if(waited < ppm->pe_snk_request_retry_wait_ms) {
-        *since_ms = 0u;
-        return false;
-    }
-    *since_ms = waited - ppm->pe_snk_request_retry_wait_ms;
-    return true;
+    const bool due = waited >= ppm->pe_snk_request_retry_wait_ms;
+    *ms = due ? waited - ppm->pe_snk_request_retry_wait_ms : ppm->pe_snk_request_retry_wait_ms - waited;
+    return due;
 }
 
 // The Request waiting to go again, from the tick after the parked AMS, which
@@ -967,18 +965,18 @@ static void pe_snk_run_waiting_request(UcsiPpm* ppm) {
 
 // Mirrors pe_snk_run_waiting_request.
 static uint32_t pe_snk_waiting_request_timeout_ms(const UcsiPpm* ppm) {
-    uint32_t since_ms;
+    uint32_t ms;
     // Outside Ready the event that brings it back wakes us.
     if(!ppm->pe_snk_request_retry_pending || !pe_ams_free(ppm)) {
         return UCSI_PPM_NO_TIMEOUT;
     }
-    if(!pe_snk_waiting_request_due(ppm, &since_ms)) {
-        return ppm->pe_snk_request_retry_wait_ms - (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_snk_request_retry_at_ms);
+    if(!pe_snk_waiting_request_due(ppm, &ms)) {
+        return ms;
     }
-    if(pe_ams_start_allowed(ppm) || since_ms >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
+    if(pe_ams_start_allowed(ppm) || ms >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
         return 0u;
     }
-    return UCSI_PPM_PE_SINK_TX_WAIT_MS - since_ms;
+    return UCSI_PPM_PE_SINK_TX_WAIT_MS - ms;
 }
 
 // A source without a contract stays so only at vSafe5V. One a Soft_Reset left
