@@ -19372,6 +19372,83 @@ static bool test_pe_pr_swap_ps_rdy_read_late_gets_no_more_time(void) {
     return true;
 }
 
+// tPSSourceOff runs from when the chip told of the Accept, received or of
+// ours delivered, to when it told of the PS_RDY, not between the reads: a
+// PS_RDY that came past it is Error Recovery with no supply, whether the tick
+// looked at the timer before or not; one that came in time and was read past
+// it goes on.
+static bool test_pe_pr_swap_ps_rdy_past_ps_source_off_gives_no_supply(void) {
+    static const struct {
+        uint16_t accept_lag; // the Accept or its GoodCRC read that late
+        uint16_t edge; // the PS_RDY came, from the Accept
+        uint16_t lag; // and was read that much later
+        bool ok;
+    } cases[] = {
+        {0u, 799u, 0u, true},
+        {0u, 799u, 2u, true},
+        {10u, 799u, 0u, true},
+        {0u, 800u, 0u, false},
+        {0u, 801u, 0u, false},
+        {0u, 950u, 0u, false},
+        {0u, 801u, 5u, false},
+        {10u, 805u, 0u, false},
+    };
+    for(unsigned ours = 0u; ours < 2u; ours++) {
+        for(unsigned i = 0u; i < COUNT_OF(cases); i++) {
+            UcsiPpm* ppm = mock_snk_ready();
+            ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+            ppm->config.irq_age_us = mock_irq_age_us;
+            g_mock_irq_age_us = 0u;
+            if(ours != 0u) {
+                simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+            } else {
+                TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+            }
+            const uint32_t start = g_mock_time_ms;
+            g_mock_time_ms += cases[i].accept_lag;
+            g_mock_irq_age_us = cases[i].accept_lag * 1000u;
+            if(ours != 0u) {
+                simulate_tx_success(ppm);
+            } else {
+                simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+            }
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
+            mock_adc_lag(ppm, 50u, 0u);
+            g_mock_vbus_mv = 0u;
+            g_mock_regs[Fusb302RegStatus0] = 0x03u;
+            g_mock_vbus_source_ons = 0u;
+            g_mock_time_ms = start + cases[i].edge + cases[i].lag;
+            g_mock_irq_age_us = cases[i].lag * 1000u;
+            mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+            g_mock_irq_age_us = 0u;
+            TEST_ASSERT((ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) == !cases[i].ok);
+            for(unsigned j = 0u; j < 200u && g_mock_vbus_source_ons == 0u && cases[i].ok; j++) {
+                mock_txns_reset();
+                mock_step(ppm, 1u);
+            }
+            TEST_ASSERT(g_mock_vbus_source_ons == (cases[i].ok ? 1u : 0u));
+            ucsi_ppm_free(ppm);
+        }
+    }
+    return true;
+}
+
+// The PR_Swap, the GoodCRC of our Accept and the PS_RDY read under one stamp,
+// older than the Accept: the PS_RDY is in time.
+static bool test_pe_pr_swap_ps_rdy_under_a_stamp_older_than_the_accept(void) {
+    UcsiPpm* ppm = mock_snk_ready();
+    ppm->config.irq_age_us = mock_irq_age_us;
+    g_mock_irq_age_us = 10000u;
+    simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+    simulate_tx_success(ppm);
+    TEST_ASSERT(ppm->pe_timer_start_ms == g_mock_time_ms);
+    mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+    g_mock_irq_age_us = 0u;
+    TEST_ASSERT(ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery);
+    ucsi_ppm_free(ppm);
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -20309,6 +20386,8 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tick_unread_and_lost_corner_cases),
     TEST_ENTRY(test_tick_unread_chip_read_late_is_answered),
     TEST_ENTRY(test_pe_pr_swap_ps_rdy_read_late_gets_no_more_time),
+    TEST_ENTRY(test_pe_pr_swap_ps_rdy_past_ps_source_off_gives_no_supply),
+    TEST_ENTRY(test_pe_pr_swap_ps_rdy_under_a_stamp_older_than_the_accept),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
     TEST_ENTRY(test_init_refuses_features_without_a_handler),
