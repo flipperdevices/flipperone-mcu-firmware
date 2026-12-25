@@ -87,6 +87,9 @@ typedef struct {
 
 #define UCSI_PPM_PHY_IRQ_STUCK_TICKS    2u
 #define UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS 100u
+// A failed pump that took this long waited for the bus's timeout, not for its
+// turn on the bus.
+#define UCSI_PPM_PHY_BUS_HUNG_MS        50u
 
 #define UCSI_PPM_OFFSET_VERSION     0u
 #define UCSI_PPM_SIZE_VERSION       3u
@@ -267,11 +270,12 @@ struct UcsiPpm {
     // interrupt meanwhile is kept (docs/integration.md §2).
     volatile uint32_t pending_flags;
 
-    // Ticks in a row that left INT_N low after all their pumps, and when the
-    // last one ended. From UCSI_PPM_PHY_IRQ_STUCK_TICKS on the chip is pumped
-    // on a timer, not at once (docs/protocol.md §3).
+    // Ticks in a row that left INT_N low after all their pumps, when the
+    // last tick that left it low ended, and how long after it the chip is
+    // pumped again, 0 for at once (docs/protocol.md §3).
     uint8_t phy_irq_undrained_ticks;
     uint32_t phy_irq_undrained_at_ms;
+    uint32_t phy_irq_retry_ms;
 
     // CONTROL0 as last written, without its self-clearing bits. TX_FLUSH and
     // TX_START are written on top of it, not read-modify-written: they sit on

@@ -96,7 +96,7 @@ The policy values are set in the service even where they match the runtime's def
 | worker priority, stack | high, 2 KB |
 | poll timer | 250 ms, 0 disables |
 | pumps per tick | 8 |
-| pump period while INT_N is stuck low | 100 ms |
+| pump period while INT_N is stuck low | 100 ms; after failed reads 1 ms, doubling up to 100 ms |
 | late-interrupt warning | 1 ms |
 | long-tick warning | 8 ms |
 | log ring | 32 lines of 160 characters |

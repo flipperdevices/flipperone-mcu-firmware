@@ -425,7 +425,7 @@ static void prl_send_point(UcsiPpm* ppm, bool tell) {
     // flag brings the tick straight back, unless the chip is stuck: then the
     // tick's own timer pumps it.
     if(ucsi_ppm_phy_int_asserted(ppm)) {
-        if(ppm->phy_irq_undrained_ticks < UCSI_PPM_PHY_IRQ_STUCK_TICKS) {
+        if(ppm->phy_irq_retry_ms == 0u) {
             (void)__atomic_fetch_or(&ppm->pending_flags, UCSI_PPM_PENDING_PHY_IRQ, __ATOMIC_SEQ_CST);
         }
         return;

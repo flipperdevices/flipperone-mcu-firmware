@@ -18186,13 +18186,15 @@ static bool test_tick_stops_pumping_on_a_bus_fault(void) {
     g_mock_read_fail_reg = Fusb302RegInterruptA;
     g_mock_read_fail_count = 1000;
     ucsi_ppm_notify_fusb302_irq(ppm);
-    for(unsigned i = 1u; i <= UCSI_PPM_PHY_IRQ_STUCK_TICKS; i++) {
+    for(unsigned i = 1u; i <= 10u; i++) {
         mock_txns_reset();
         (ucsi_ppm_tick)(ppm);
         TEST_ASSERT(1000 - (int)g_mock_read_fail_count == (int)i);
+        const uint32_t retry = ucsi_ppm_next_timeout_ms(ppm);
+        TEST_ASSERT(retry > 0u && retry <= UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
+        TEST_ASSERT(ppm->phy_irq_retry_ms == (i < 8u ? 1u << (i - 1u) : UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS));
+        g_mock_time_ms += ppm->phy_irq_retry_ms;
     }
-    const uint32_t retry = ucsi_ppm_next_timeout_ms(ppm);
-    TEST_ASSERT(retry > 0u && retry <= UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
 
     // The bus back: the pending event is taken.
     g_mock_read_fail_count = 0;
@@ -18200,7 +18202,7 @@ static bool test_tick_stops_pumping_on_a_bus_fault(void) {
     g_mock_time_ms += UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS;
     mock_txns_reset();
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->phy_irq_undrained_ticks == 0u);
+    TEST_ASSERT(ppm->phy_irq_retry_ms == 0u);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -18923,7 +18925,7 @@ static bool test_tick_retries_a_failed_pump_soon(void) {
             if(hung == 0u) {
                 TEST_ASSERT(g_mock_time_ms - start <= within_ms[fails]);
             } else if(fails != 0u) {
-                TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
+                TEST_ASSERT(ppm->phy_irq_retry_ms == UCSI_PPM_PHY_IRQ_STUCK_RETRY_MS);
             }
             g_mock_int_n_low = false;
             ucsi_ppm_free(ppm);
