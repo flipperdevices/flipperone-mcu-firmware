@@ -1,3 +1,6 @@
+/** @file
+ * BQ2579x charger driver.
+ */
 #pragma once
 
 #include <furi_hal_i2c_types.h>
@@ -66,6 +69,26 @@ Bq2579xStatus bq2579x_get_charger_irq_flags(Bq2579x* instance, Bq2579xChargerFla
 Bq2579xStatus bq2579x_adc_enable(Bq2579x* instance, bool enable);
 Bq2579xStatus bq2579x_mppt_enable(Bq2579x* instance, bool enable);
 Bq2579xStatus bq2579x_otg_enable(Bq2579x* instance, bool enable);
+
+/** VINDPM: the input voltage the charger regulates down to before it starts
+ * cutting input current. Hardware resets it to 3600 mV whenever the adapter
+ * is unplugged, so it cannot be configured once at boot. */
+Bq2579xStatus bq2579x_get_input_voltage_limit_mv(Bq2579x* instance, uint16_t* input_voltage_limit);
+
+/** Sets VINDPM, clamped to the register's 3.6-22 V range. Re-apply per PD
+ * contract: the hardware sets it from the VBUS it measures at plug-in,
+ * vSafe5V, and never revisits it. */
+Bq2579xStatus bq2579x_set_input_voltage_limit_mv(Bq2579x* instance, uint16_t input_voltage_limit);
+
+/** Input Current Optimization: the charger draws past the input current
+ * limit until the source droops. Off after bq2579x_load_default_config():
+ * a partner still negotiating PD Hard Resets on the overdraw. */
+Bq2579xStatus bq2579x_ico_enable(Bq2579x* instance, bool enable);
+
+/** REG16.VBUS_PD_EN: the internal 6 kΩ pull-down on VBUS, off after REG_RST.
+ * For draining VBUS to vSafe0V after OTG goes off; slow on large bulk
+ * capacitance. Switch it off once VBUS is low. */
+Bq2579xStatus bq2579x_vbus_pulldown_enable(Bq2579x* instance, bool enable);
 Bq2579xStatus bq2579x_get_otg_voltage_mv(Bq2579x* instance, uint16_t* otg_voltage);
 Bq2579xStatus bq2579x_set_otg_voltage_mv(Bq2579x* instance, uint16_t otg_voltage);
 Bq2579xStatus bq2579x_get_otg_current_ma(Bq2579x* instance, uint16_t* otg_current);

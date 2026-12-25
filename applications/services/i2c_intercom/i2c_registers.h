@@ -1,3 +1,6 @@
+/** @file
+ * Register map of the I2C intercom slave: registers, regions and the callbacks that serve them.
+ */
 #pragma once
 
 #include <stdbool.h>
@@ -81,9 +84,10 @@ typedef bool (*I2CRegionWriteFn)(void* context, uint16_t offset, const uint8_t* 
  * Regions are matched before regular registers, so a region may not overlap
  * another region or an existing register; both are checked here.
  *
- * Reads are served by the I2C ISR straight from read_buffer, so it must be in
- * RAM (checked here). The owner updates it under with_i2c_register so that
- * the host never reads a half-updated buffer.
+ * The I2C ISR reads read_buffer, so it must be in RAM (checked here) and
+ * the owner updates it under with_i2c_register. A read transaction is served
+ * from a copy taken at its first byte, so it reads one image. The copy is
+ * allocated here: register before the slave starts.
  *
  * @param base Region start address, must be even.
  * @param length Region size in bytes.

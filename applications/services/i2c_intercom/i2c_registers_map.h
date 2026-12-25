@@ -1,3 +1,6 @@
+/** @file
+ * Addresses and layout of the I2C intercom registers, the host's view of the MCU.
+ */
 #pragma once
 
 // Device address
@@ -10,13 +13,14 @@
 /*
  * 0x0000   Status register             (read)
  *          Bit 0: Input interrupt flag (cleared when input interrupt register is cleared)
- *          Bit 1: Reserved for USB-C (UCSI) events
+ *          Bit 1: UCSI interrupt flag (cleared when UCSI interrupt register is cleared)
  *          Bit 2: System interrupt flag (cleared when system interrupt register is cleared)
  *          Bit 3-15: Reserved
 */
 #define I2C_STATUS_REG_BASE       (0x0000)
 #define I2C_STATUS_REG_ADDRESS    (I2C_STATUS_REG_BASE + 0x00)
 #define I2C_STATUS_REG_BIT_INPUT  (0)
+#define I2C_STATUS_REG_BIT_UCSI   (1)
 #define I2C_STATUS_REG_BIT_SYSTEM (2)
 
 // CPU state registers
@@ -85,6 +89,17 @@
 #define I2C_INPUT_INTERRUPT_REG_BIT_TOUCHPAD   (1)
 #define I2C_INPUT_INTERRUPT_REG_BIT_HEADPHONES (2)
 #define I2C_INPUT_INTERRUPT_REG_BIT_SW_BUTTONS (3)
+
+// UCSI interrupt register and mask
+// 0x0102+0 UCSI interrupt register     (read, read to clear)
+//          Bit 0: The PPM has news in CCI (command completed, connector change)
+//          Bit 1-15: Reserved
+// 0x0182+0 UCSI interrupt mask         (read, write)
+//          Bit 0: UCSI interrupt masked
+//          Bit 1-15: Reserved
+#define I2C_UCSI_INTERRUPT_REG_ADDRESS      (0x0102)
+#define I2C_UCSI_INTERRUPT_MASK_REG_ADDRESS (0x0182)
+#define I2C_UCSI_INTERRUPT_REG_BIT_UCSI     (0)
 
 // System interrupt register and mask
 /*
@@ -243,6 +258,19 @@
 #define I2C_HAPTIC_NUM_EFFECT_SHIFT        (8)
 #define I2C_HAPTIC_DURATION_MASK           (0x00FF)
 #define I2C_HAPTIC_DURATION_SHIFT          (0)
+
+// UCSI register file
+// 0x0500   UCSI register file          (read, write)
+//          Byte-addressed, unlike the 16-bit registers above. The layout
+//          inside the window is UCSI 3.0 Table 4-1, offset and size in bytes:
+//          VERSION 0, 3; CCI 4, 4; CONTROL 8, 8; MESSAGE_IN 16, 255;
+//          MESSAGE_OUT 272, 255.
+//          Writing the last byte of CONTROL dispatches the command; write
+//          MESSAGE_OUT and the rest of CONTROL before it. Completion is
+//          reported through CCI and the UCSI interrupt above.
+//          VERSION reads 0 when the PD stack is unavailable.
+#define I2C_UCSI_REG_UCSI        (0x0500)
+#define I2C_UCSI_REG_UCSI_LENGTH (528)
 
 // Updater registers
 
