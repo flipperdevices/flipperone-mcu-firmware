@@ -7,7 +7,7 @@
 /* Map protobuf Button → system InputKey.
  * Proto numbering: OK=0, BACK=1, KEY_1=2, KEY_2=3, POWER=4,
  *                  KEY_4=5, KEY_5=6, SW=7, DOWN=8, RIGHT=9,
- *                  LEFT=10, UP=11, PTT=12
+ *                  LEFT=10, UP=11, PTT=12, KEY_3=13
  */
 static const InputKey proto_button_to_inputkey[] = {
     [Flipper_One_Input_Button_OK] = InputKeyOk,
@@ -23,6 +23,7 @@ static const InputKey proto_button_to_inputkey[] = {
     [Flipper_One_Input_Button_LEFT] = InputKeyLeft,
     [Flipper_One_Input_Button_UP] = InputKeyUp,
     [Flipper_One_Input_Button_PTT] = InputKeyPtt,
+    [Flipper_One_Input_Button_KEY_3] = InputKey3,
 };
 
 /* Map protobuf ButtonAction → system InputType */

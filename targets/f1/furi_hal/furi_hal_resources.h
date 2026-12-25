@@ -28,6 +28,7 @@ typedef enum {
     InputKeyLeft = (1 << 10),
     InputKeyUp = (1 << 11),
     InputKeyPtt = (1 << 12),
+    InputKey3 = (1 << 13), // Flipper One Control only; outside InputKeyMask here
 
     InputKeyMask = (0x1FFF),
 } InputKey;

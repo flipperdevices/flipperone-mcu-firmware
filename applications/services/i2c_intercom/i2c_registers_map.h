@@ -121,7 +121,9 @@
  *          Bit 10: InputKeyLeft state
  *          Bit 11: InputKeyUp state
  *          Bit 12: InputKeyPtt state
- *          Bit 13-15: Reserved
+ *          Bit 13: InputKey3 state, on boards where KEY_3 is a key of its own
+ *                  (Flipper One Control); bit 2 is the Power key in KEY_3's place
+ *          Bit 14-15: Reserved
 */
 #define I2C_INPUT_STATE_REG_BASE           (0x0200)
 #define I2C_BUTTONS_STATE_REG_ADDRESS      (I2C_INPUT_STATE_REG_BASE + 0x00)
@@ -138,6 +140,7 @@
 #define I2C_BUTTONS_STATE_REG_BIT_KEYLEFT  (10)
 #define I2C_BUTTONS_STATE_REG_BIT_KEYUP    (11)
 #define I2C_BUTTONS_STATE_REG_BIT_KEYPTT   (12)
+#define I2C_BUTTONS_STATE_REG_BIT_KEY3B    (13)
 
 // Touchpad state registers
 /*
