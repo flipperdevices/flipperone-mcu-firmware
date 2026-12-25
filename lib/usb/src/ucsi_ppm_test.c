@@ -18831,6 +18831,61 @@ static bool test_pe_waiting_request_ends_with_its_contract(void) {
     return true;
 }
 
+// The first chunk of an extended message longer than one.
+static void mock_chunk_of_a_long_message(UcsiPpm* ppm) {
+    uint32_t obj[7] = {(1u << 15) | 60u}; // chunked, chunk 0, 60 bytes
+    simulate_pd_message_extended(ppm, PD_EXT_MSG_TYPE_FW_UPDATE_REQUEST, obj, 7);
+}
+
+// The Not_Supported owed to the first chunk of a long message ends the
+// partner's AMS 45 ms later: an AMS of ours asked for meanwhile, parked or
+// new, a waiting Request included, starts after it.
+static bool test_pe_our_ams_waits_for_the_answer_to_a_chunk(void) {
+    for(unsigned which = 0u; which < TestOursCount; which++) {
+        uint8_t ours;
+        UcsiPpm* ppm = mock_our_ams_begun((TestOurs)which, true, &ours);
+        g_mock_fifos_nack_count = 0;
+        mock_txns_reset();
+        mock_chunk_of_a_long_message(ppm);
+        TestCrossing seen = {0};
+        watch_crossing(ppm, ours, PD_MSG_TYPE_NOT_SUPPORTED, 150u, &seen);
+        TEST_ASSERT(seen.answers == 1u);
+        TEST_ASSERT(seen.ours == 1u);
+        TEST_ASSERT(!seen.ours_before_answer);
+        TEST_ASSERT(ppm->pe_hard_reset_counter == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    for(unsigned k = 0u; k < 2u; k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        if(k != 0u) {
+            TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+            simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+            g_mock_time_ms += 70;
+        }
+        mock_txns_reset();
+        mock_chunk_of_a_long_message(ppm);
+        if(k == 0u) {
+            TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+        }
+        // Woken by its own timers alone, with none spinning.
+        const uint8_t ours = k == 0u ? PD_MSG_TYPE_DR_SWAP : PD_MSG_TYPE_REQUEST_DATA;
+        const uint32_t start = g_mock_time_ms;
+        unsigned wakes = 0u;
+        while(find_fifo_burst_by_msg_type(ours) < 0) {
+            const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+            TEST_ASSERT(next <= 60u);
+            TEST_ASSERT(++wakes < 20u);
+            g_mock_time_ms += next;
+            ucsi_ppm_tick(ppm);
+        }
+        const int answer = find_fifo_burst_by_msg_type(PD_MSG_TYPE_NOT_SUPPORTED);
+        TEST_ASSERT(answer >= 0 && answer < find_fifo_burst_by_msg_type(ours));
+        TEST_ASSERT(g_mock_time_ms - start >= 45u && g_mock_time_ms - start < 80u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19754,6 +19809,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_waiting_request_keeps_its_owner_past_a_swap),
     TEST_ENTRY(test_pe_waiting_request_leaves_the_slot_to_a_later_command),
     TEST_ENTRY(test_pe_waiting_request_ends_with_its_contract),
+    TEST_ENTRY(test_pe_our_ams_waits_for_the_answer_to_a_chunk),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
