@@ -19232,17 +19232,21 @@ static bool test_pe_no_presumed_accept_with_its_verdict_unread(void) {
     return true;
 }
 
-// The other ways to an unread or a lost chip: an RX flush that does not take,
-// a failed look at whether another frame follows, a bus that hangs for longer
+// The other ways to an unread or a lost chip: a frame thrown away for its
+// token, a failed look at whether another frame follows, a bus that hangs for longer
 // than the limit in one read; and a loss during ErrorRecovery adds nothing.
 static bool test_tick_unread_and_lost_corner_cases(void) {
-    UcsiPpm* ppm = mock_snk_ready();
-    uint8_t stream[64];
-    mock_fifo_load(stream, build_rx_stream(stream, 0u, 0u, NULL, 0)); // no SOP token
-    g_mock_write_fail_reg = Fusb302RegControl1;
-    g_mock_write_fail_reg_count = 1;
-    simulate_message_rx_event(ppm);
-    TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+    UcsiPpm* ppm = NULL;
+    for(unsigned flush_fails = 0u; flush_fails < 2u; flush_fails++) {
+        if(ppm) ucsi_ppm_free(ppm);
+        ppm = mock_snk_ready();
+        uint8_t stream[64];
+        mock_fifo_load(stream, build_rx_stream(stream, 0u, 0u, NULL, 0)); // no SOP token
+        g_mock_write_fail_reg = Fusb302RegControl1;
+        g_mock_write_fail_reg_count = flush_fails;
+        simulate_message_rx_event(ppm);
+        TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
+    }
 
     const uint32_t start = ppm->tc_error_recovery_start_ms;
     g_mock_time_ms += 5;
@@ -19273,6 +19277,42 @@ static bool test_tick_unread_and_lost_corner_cases(void) {
     (ucsi_ppm_tick)(ppm);
     TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery);
     ucsi_ppm_free(ppm);
+    return true;
+}
+
+// A chip read to the end lost nothing, however late the worker came to it: the
+// message is answered at any age. Until the port has started over the next try
+// is never further than a millisecond.
+static bool test_tick_unread_chip_read_late_is_answered(void) {
+    static const uint32_t late_ms[] = {1u, 49u, 50u, 51u, 99u, 100u, 101u, 151u};
+    for(unsigned i = 0u; i < 2u * COUNT_OF(late_ms); i++) {
+        const uint32_t late = late_ms[i / 2u];
+        const bool again = (i & 1u) != 0u; // still unread then
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        g_mock_time_ms += 30;
+        g_mock_addr_nack_reg = Fusb302RegInterruptA;
+        g_mock_addr_nack_count = again ? 2 : 1;
+        const uint32_t start = g_mock_time_ms;
+        mock_txns_reset();
+        simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+        while(g_mock_time_ms - start < late) {
+            g_mock_time_ms++;
+            TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+        }
+        (ucsi_ppm_tick)(ppm);
+        if(!again) {
+            TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachedSnk);
+        } else {
+            TEST_ASSERT((ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) == (late >= UCSI_PPM_PHY_UNREAD_MAX_MS));
+            if(late == 49u) {
+                g_mock_time_ms++;
+                TEST_ASSERT(ucsi_ppm_next_timeout_ms(ppm) == 0u);
+            }
+        }
+        ucsi_ppm_free(ppm);
+    }
     return true;
 }
 
@@ -20211,6 +20251,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_tick_a_cut_read_starts_the_port_over),
     TEST_ENTRY(test_pe_no_presumed_accept_with_its_verdict_unread),
     TEST_ENTRY(test_tick_unread_and_lost_corner_cases),
+    TEST_ENTRY(test_tick_unread_chip_read_late_is_answered),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
     TEST_ENTRY(test_init_refuses_features_without_a_handler),
