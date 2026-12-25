@@ -19086,6 +19086,47 @@ static bool test_pwr_failed_look_is_not_a_supply_that_is_down(void) {
     return true;
 }
 
+// The end of a PR_Swap's switch-on, 150 ms of polling, a measurement's 20 ms
+// and the product reading's 50 ms of age from the PS_RDY, to the millisecond:
+// the last pass gives the supply 219 ms after it, and none at 220.
+static bool test_pe_pr_swap_supply_limit_is_220_ms(void) {
+    for(uint32_t last_ms = 219u; last_ms <= 220u; last_ms++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.source_rp_current = UcsiPpmRpCurrent3A;
+        TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
+        simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
+        mock_adc_lag(ppm, 50u, 2000u);
+        g_mock_vbus_mv = 2000u;
+        g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_mock_vbus_source_ons = 0u;
+        const uint32_t start = g_mock_time_ms;
+        mock_bare_rx(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+        while(g_mock_time_ms - start < 200u) {
+            if(g_mock_time_ms - start == 145u) g_mock_vbus_mv = 600u;
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+        }
+        // Every check done but the last, which is the one that is late.
+        while(ppm->pwr_on_phase != (uint8_t)UcsiPpmPwrOnConfirming && g_mock_time_ms - start < last_ms) {
+            mock_txns_reset();
+            mock_step(ppm, 1u);
+        }
+        TEST_ASSERT(ppm->pwr_on_phase == (uint8_t)UcsiPpmPwrOnConfirming);
+        while(!ucsi_ppm_cmp_cc_read_since(ppm, ppm->pwr_on_vbus_ok_at_ms, &(UcsiPpmPhyCcSample){0}) && g_mock_time_ms - start < last_ms) {
+            g_mock_time_ms++;
+            ucsi_ppm_tc_tick(ppm);
+        }
+        TEST_ASSERT(g_mock_vbus_source_ons == 0u);
+        g_mock_time_ms = start + last_ms;
+        mock_txns_reset();
+        (ucsi_ppm_tick)(ppm);
+        TEST_ASSERT(g_mock_vbus_source_ons == (last_ms == 219u ? 1u : 0u));
+        TEST_ASSERT((ppm->tc_state == (int)UcsiPpmTcStateErrorRecovery) == (last_ms == 220u));
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -20015,6 +20056,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_prl_unreadable_fifo_is_tried_on_a_timer),
     TEST_ENTRY(test_pwr_failed_reading_does_not_end_the_switch_on),
     TEST_ENTRY(test_pwr_failed_look_is_not_a_supply_that_is_down),
+    TEST_ENTRY(test_pe_pr_swap_supply_limit_is_220_ms),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
