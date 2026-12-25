@@ -291,6 +291,7 @@ static uint8_t g_mock_measure_before = 0;
 static uint8_t g_mock_read_fail_reg = 0xFFu;
 static unsigned g_mock_read_fail_count = 0;
 static uint32_t g_mock_read_fail_ms = 0; // what each of them takes
+static unsigned g_mock_read_fail_skip = 0; // that succeed first
 
 // The fault sweep (test_fault_sweep): every transaction counts and one of
 // them fails; the interrupt registers clear on read and hold INT_N low, as
@@ -531,6 +532,7 @@ static void mock_i2c_reset(void) {
     g_mock_read_fail_reg = 0xFFu;
     g_mock_read_fail_count = 0;
     g_mock_read_fail_ms = 0;
+    g_mock_read_fail_skip = 0;
     g_mock_vbus_mv = 5000;
     g_mock_psu_rail_lags = false;
     g_mock_psu_rail_delay_ms = 0;
@@ -635,7 +637,9 @@ static UcsiPpmStatus mock_i2c_read_fn(void* ctx, uint8_t addr, uint8_t* data, si
     if(!last->is_write || last->len < 1u) return UcsiPpmStatusInternal;
     const uint8_t reg = last->data[0];
     mock_rail_follow();
-    if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
+    if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u && g_mock_read_fail_skip > 0u) {
+        g_mock_read_fail_skip--;
+    } else if(reg == g_mock_read_fail_reg && g_mock_read_fail_count > 0u) {
         g_mock_read_fail_count--;
         g_mock_time_ms += g_mock_read_fail_ms;
         return UcsiPpmStatusHalError;
@@ -18934,6 +18938,43 @@ static bool test_tick_retries_a_failed_pump_soon(void) {
     return true;
 }
 
+// The bus fails inside the receive of a frame. With the head read and the rest
+// not, the receive FIFO is out of step: it is flushed, however many tries that
+// takes, before the next frame is looked at. With the head not read the frame
+// is whole and is read again. Both by the core's own timers, INT_N high.
+static bool test_prl_receive_cut_by_the_bus_recovers(void) {
+    for(unsigned k = 0u; k < 4u; k++) {
+        const bool head = k == 3u;
+        UcsiPpm* ppm = mock_snk_ready();
+        ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        g_mock_time_ms += 30;
+        g_mock_read_fail_reg = Fusb302RegFifos;
+        g_mock_read_fail_skip = head ? 0u : 1u;
+        g_mock_read_fail_count = 1;
+        g_mock_write_fail_reg = Fusb302RegControl1;
+        g_mock_write_fail_reg_count = head ? 0u : k * 2u;
+        const uint32_t vdm = 0x12340000u;
+        mock_txns_reset();
+        if(head) {
+            simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+        } else {
+            simulate_pd_message(ppm, PD_MSG_TYPE_VENDOR_DEFINED, &vdm, 1);
+        }
+        g_mock_regs[Fusb302RegInterruptB] = 0;
+        run_wakeups(ppm, 20u);
+        TEST_ASSERT(g_mock_fifo_pos >= g_mock_fifo_len);
+        TEST_ASSERT(g_mock_write_fail_reg_count == 0u);
+        if(!head) {
+            mock_txns_reset();
+            simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+        }
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+        TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
 // PR_Swap to source with a reading as old as the product says, the
 // partner's VBUS at 0.6 V only 140 ms after its PS_RDY: with 40 ms our supply
 // goes on; with 100 ms or 160 ms it would go on past 225 ms, too late to be
@@ -19859,6 +19900,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_waiting_request_ends_with_its_contract),
     TEST_ENTRY(test_pe_our_ams_waits_for_the_answer_to_a_chunk),
     TEST_ENTRY(test_tick_retries_a_failed_pump_soon),
+    TEST_ENTRY(test_prl_receive_cut_by_the_bus_recovers),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
