@@ -10339,12 +10339,12 @@ static bool test_pe_snk_parked_retry_does_not_outlive_its_list(void) {
     g_mock_time_ms += 110; // tSinkRequest: the retry is due and gets parked
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    TEST_ASSERT(ppm->pe_snk_request_retry_pending);
 
     const uint32_t caps = ucsi_ppm_pdo_fixed_source(5000, 3000, false, false, false, false);
     simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &caps, 1);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept);
-    TEST_ASSERT(ppm->pe_deferred_ams == 0u);
+    TEST_ASSERT(!ppm->pe_snk_request_retry_pending);
 
     ucsi_ppm_free(ppm);
     return true;
@@ -10466,7 +10466,7 @@ static bool test_ppm_reset_drops_the_opm_request_parked_after_a_wait(void) {
     simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_NG);
     g_mock_time_ms += 120;
     ucsi_ppm_tick(ppm);
-    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    TEST_ASSERT(ppm->pe_snk_request_retry_pending);
     mock_ppm_reset(ppm);
     TEST_ASSERT(ppm->pe_deferred_ams == 0u);
     mock_txns_reset();
@@ -10553,7 +10553,7 @@ static bool test_pe_snk_wait_retry_waits_for_sink_tx_ok(void) {
     ucsi_ppm_tick(ppm);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) < 0);
     TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
-    TEST_ASSERT(ppm->pe_deferred_ams != 0u);
+    TEST_ASSERT(ppm->pe_snk_request_retry_pending);
 
     simulate_source_rp(ppm, UCSI_PPM_TC_BC_LVL_SINK_TX_OK);
     TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_REQUEST_DATA) >= 0);
@@ -18487,7 +18487,7 @@ static bool test_pe_request_taken_back_is_asked_again_after_a_later_one(void) {
             watch_crossing(ppm, PD_MSG_TYPE_DR_SWAP, PD_MSG_TYPE_WAIT, 60u, &seen);
             TEST_ASSERT(seen.answers == 1u && seen.ours == 1u);
             simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
-            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+            TEST_ASSERT(ppm->pe_data_role_is_dfp);
             seen = (TestCrossing){0};
         }
         watch_crossing(ppm, ours, PD_MSG_TYPE_WAIT, 200u, &seen);
@@ -18710,6 +18710,7 @@ static UcsiPpm* mock_opm_request_waits_past_a_dr_swap(void) {
     simulate_tx_success(ppm);
     simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
     ppm->error_info = 0u;
+    mock_txns_reset();
     return ppm;
 }
 
@@ -18773,6 +18774,7 @@ static bool test_pe_waiting_request_leaves_the_slot_to_a_later_command(void) {
         TEST_ASSERT(seen.ours == (for_good ? 0u : 1u));
         TEST_ASSERT(seen.answers == 0u);
         if(!for_good) {
+            TEST_ASSERT(ucsi_ppm_pe_next_timeout_ms(ppm) != 0u);
             simulate_pd_message(ppm, PD_MSG_TYPE_ACCEPT, NULL, 0);
             seen = (TestCrossing){0};
             watch_crossing(ppm, PD_MSG_TYPE_REQUEST_DATA, PD_MSG_TYPE_WAIT, 20u, &seen);
@@ -18780,6 +18782,51 @@ static bool test_pe_waiting_request_leaves_the_slot_to_a_later_command(void) {
             TEST_ASSERT(ppm->error_info == 0u);
         }
         ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// A Request waiting to go again ends with the contract it was to change, and
+// the OPM that asked for it hears; one of the engine's own ends quietly, until
+// the OPM asks for the very same.
+static bool test_pe_waiting_request_ends_with_its_contract(void) {
+    for(unsigned how = 0u; how < 3u; how++) {
+        for(unsigned whose = 0u; whose < 3u; whose++) {
+            UcsiPpm* ppm = mock_snk_ready();
+            ppm->accept_pr_swap = true;
+            if(whose == 0u) {
+                TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1000u) == UcsiPpmStatusOk);
+            } else {
+                const uint32_t caps = ucsi_ppm_pdo_fixed_source(5000, 1500, true, false, true, true);
+                simulate_pd_message(ppm, PD_MSG_TYPE_SOURCE_CAPS_DATA, &caps, 1);
+            }
+            simulate_pd_message(ppm, PD_MSG_TYPE_WAIT, NULL, 0);
+            TEST_ASSERT(ppm->pe_snk_request_retry_pending);
+            if(whose == 2u) {
+                TEST_ASSERT(ucsi_ppm_pe_request_renegotiate(ppm, 1500u) == UcsiPpmStatusOk);
+            }
+            ppm->error_info = 0u;
+            uint16_t want = UCSI_PPM_ERR_CC_COMMUNICATION;
+            if(how == 0u) {
+                simulate_pd_message(ppm, PD_MSG_TYPE_SOFT_RESET, NULL, 0);
+            } else if(how == 1u) {
+                simulate_hard_reset_rx(ppm);
+                want = UCSI_PPM_ERR_HARD_RESET;
+            } else {
+                simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+                simulate_tx_success(ppm);
+                g_mock_vbus_mv = 0u;
+                g_mock_regs[Fusb302RegStatus0] = 0x03u;
+                simulate_pd_message(ppm, PD_MSG_TYPE_PS_RDY, NULL, 0);
+                for(unsigned i = 0u; i < 100u && ppm->pe_contract.in_place; i++) {
+                    mock_step(ppm, 1u);
+                }
+                TEST_ASSERT(!ppm->pe_contract.in_place);
+            }
+            TEST_ASSERT(!ppm->pe_snk_request_retry_pending);
+            TEST_ASSERT(ppm->error_info == (whose == 1u ? 0u : want));
+            ucsi_ppm_free(ppm);
+        }
     }
     return true;
 }
@@ -19706,6 +19753,7 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_refused_answer_to_source_caps_goes_at_sink_tx_ng),
     TEST_ENTRY(test_pe_waiting_request_keeps_its_owner_past_a_swap),
     TEST_ENTRY(test_pe_waiting_request_leaves_the_slot_to_a_later_command),
+    TEST_ENTRY(test_pe_waiting_request_ends_with_its_contract),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),

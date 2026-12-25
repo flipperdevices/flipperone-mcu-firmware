@@ -528,11 +528,14 @@ struct UcsiPpm {
     // contract once PS_RDY is out. Read in SrcTransitionSupply only.
     uint16_t pe_src_pending_voltage_mv;
     uint16_t pe_src_pending_current_ma;
-    // A Wait answered our Request: the same RDO goes out again once
-    // tSinkRequest has passed (PD R3.2 §7.31.4.1), measured by
-    // pe_timer_start_ms while the PE sits in SnkReady.
+    // A Request waiting to go again (docs/policy-engine.md §2): _wait_ms
+    // after _at_ms at the earliest, tSinkRequest after a Wait, 0 for one
+    // taken back unsent. _opm: the OPM's, to be told how it ends.
     bool pe_snk_request_retry_pending;
+    bool pe_snk_request_retry_opm;
     uint32_t pe_snk_request_retry_rdo;
+    uint32_t pe_snk_request_retry_at_ms;
+    uint32_t pe_snk_request_retry_wait_ms;
     // The Request out now was the OPM's, and the OPM was reset since: it
     // runs to its end, but a Wait does not send it again.
     bool pe_snk_request_orphaned;

@@ -123,7 +123,6 @@ typedef enum {
     PeDeferredAmsDrSwap,
     PeDeferredAmsPrSwapToSource,
     PeDeferredAmsPrSwapToSink,
-    PeDeferredAmsRequestRetry,
     PeDeferredAmsSrcCaps,
     PeDeferredAmsSnkReselect,
     PeDeferredAmsPartnerCaps,
@@ -141,8 +140,6 @@ static const char* pe_deferred_ams_name(PeDeferredAms kind) {
         return "PR_Swap to source";
     case PeDeferredAmsPrSwapToSink:
         return "PR_Swap to sink";
-    case PeDeferredAmsRequestRetry:
-        return "Request retry";
     case PeDeferredAmsSrcCaps:
         return "re-advertisement";
     case PeDeferredAmsSnkReselect:
@@ -153,6 +150,7 @@ static const char* pe_deferred_ams_name(PeDeferredAms kind) {
     return "?";
 }
 
+static bool pe_ams_free(const UcsiPpm* ppm);
 static bool pe_ams_start_allowed(const UcsiPpm* ppm);
 static UcsiPpmStatus pe_defer_ams(UcsiPpm* ppm, PeDeferredAms kind, uint16_t current_ma, bool to_dfp);
 static void pe_park_begun_ams(UcsiPpm* ppm, PeDeferredAms kind);
@@ -371,7 +369,10 @@ static void pe_snk_bounds_clear(UcsiPpm* ppm) {
 // Ends the contract and the Request behind it. The OPM reads the contract
 // back on a Power Operation Mode change; a PR_Swap tells it together with the
 // next contract instead (docs/policy-engine.md §5).
+static void pe_snk_waiting_request_lost(UcsiPpm* ppm, const char* why);
+
 static void pe_contract_end(UcsiPpm* ppm, bool tell_opm) {
+    pe_snk_waiting_request_lost(ppm, "its contract is over");
     const bool was_in_place = ppm->pe_contract.in_place;
     memset(&ppm->pe_contract, 0, sizeof(ppm->pe_contract));
     ppm->pe_requested_pdo_index = 0u;
@@ -855,12 +856,12 @@ static bool pe_transmit_request(UcsiPpm* ppm, uint32_t rdo, bool ams_first) {
     ppm->pe_requested_pdo_index = (uint8_t)((rdo >> RDO_OBJ_POSITION_SHIFT) & 0x07u);
     ppm->pe_current_rdo = rdo;
     pe_snk_moving_begin(ppm);
-    // Whatever Wait we were serving out is overtaken by this Request, a
-    // retry already parked for SinkTxOk included: its RDO names the list
-    // this Request may have replaced.
-    ppm->pe_snk_request_retry_pending = false;
-    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry) {
-        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
+    // A Request waiting to go again is overtaken by this one: its RDO names
+    // the list this one may have replaced. The OPM that asked for it hears how
+    // this one ends.
+    if(ppm->pe_snk_request_retry_pending) {
+        ppm->pe_ams_opm = ppm->pe_ams_opm || ppm->pe_snk_request_retry_opm;
+        ppm->pe_snk_request_retry_pending = false;
     }
     pe_set_state(ppm, (int)UcsiPpmPeSnkWaitForAccept);
     pe_arm_timer(ppm);
@@ -899,37 +900,85 @@ static void pe_send_request(UcsiPpm* ppm) {
     }
 }
 
-// Our Request comes to nothing and the contract stands: back to it, and its
-// RDO is asked again in tSinkRequest where `again`.
-static void pe_snk_request_undone(UcsiPpm* ppm, bool again) {
+// Our Request comes to nothing and the contract stands: back to it.
+static void pe_snk_request_undone(UcsiPpm* ppm) {
     // The source stays where it was.
     ppm->pe_snk_moving.active = false;
     ppm->pe_snk_transition_check_due = false;
-    const uint32_t asked_rdo = ppm->pe_current_rdo;
     ppm->pe_requested_pdo_index = ppm->pe_contract.pdo_index;
     ppm->pe_current_rdo = ppm->pe_contract.rdo;
     pe_set_state(ppm, (int)UcsiPpmPeSnkReady);
-    if(again) {
-        ppm->pe_snk_request_retry_pending = true;
-        ppm->pe_snk_request_retry_rdo = asked_rdo;
-        pe_arm_timer(ppm);
+}
+
+// The same, and its RDO is asked again, `wait_ms` from now at the earliest.
+static void pe_snk_request_again(UcsiPpm* ppm, uint32_t wait_ms) {
+    ppm->pe_snk_request_retry_pending = true;
+    ppm->pe_snk_request_retry_opm = ppm->pe_ams_opm;
+    ppm->pe_snk_request_retry_rdo = ppm->pe_current_rdo;
+    ppm->pe_snk_request_retry_at_ms = ppm->config.time_ms(ppm->config.hal_ctx);
+    ppm->pe_snk_request_retry_wait_ms = wait_ms;
+    ppm->pe_ams_opm = false;
+    pe_snk_request_undone(ppm);
+}
+
+// A Request waiting to go again never will (docs/ucsi-commands.md §5).
+static void pe_snk_waiting_request_lost(UcsiPpm* ppm, const char* why) {
+    if(!ppm->pe_snk_request_retry_pending) {
+        return;
+    }
+    UCSI_LOG_W(ppm, "waiting request dropped: %s", why);
+    ppm->pe_snk_request_retry_pending = false;
+    if(ppm->pe_snk_request_retry_opm) {
+        pe_report_error(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
     }
 }
 
-static UcsiPpmStatus pe_snk_retry_request(UcsiPpm* ppm) {
-    if(ppm->pe_state != (int)UcsiPpmPeSnkReady) {
-        return UcsiPpmStatusInvalidArg;
+// Milliseconds since the waiting Request came due; false before that.
+static bool pe_snk_waiting_request_due(const UcsiPpm* ppm, uint32_t* since_ms) {
+    const uint32_t waited = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_snk_request_retry_at_ms);
+    if(waited < ppm->pe_snk_request_retry_wait_ms) {
+        *since_ms = 0u;
+        return false;
+    }
+    *since_ms = waited - ppm->pe_snk_request_retry_wait_ms;
+    return true;
+}
+
+// The Request waiting to go again, from the tick after the parked AMS, which
+// goes first (docs/policy-engine.md §6).
+static void pe_snk_run_waiting_request(UcsiPpm* ppm) {
+    uint32_t since_ms;
+    if(!ppm->pe_snk_request_retry_pending || !pe_ams_free(ppm) || !pe_snk_waiting_request_due(ppm, &since_ms)) {
+        return;
     }
     if(!pe_ams_start_allowed(ppm)) {
-        return pe_defer_ams(ppm, PeDeferredAmsRequestRetry, 0u, false);
+        if(since_ms >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
+            pe_snk_waiting_request_lost(ppm, "sink tx never became ok");
+        }
+        return;
     }
-    UCSI_LOG_I(ppm, "request again after wait (rdo=%08lX)", (unsigned long)ppm->pe_snk_request_retry_rdo);
+    UCSI_LOG_I(ppm, "request again (rdo=%08lX)", (unsigned long)ppm->pe_snk_request_retry_rdo);
     if(!pe_transmit_request(ppm, ppm->pe_snk_request_retry_rdo, true)) {
         pe_to_error(ppm);
-        return UcsiPpmStatusHalError;
+        return;
     }
     ucsi_ppm_prl_send_now(ppm);
-    return UcsiPpmStatusOk;
+}
+
+// Mirrors pe_snk_run_waiting_request.
+static uint32_t pe_snk_waiting_request_timeout_ms(const UcsiPpm* ppm) {
+    uint32_t since_ms;
+    // Outside Ready the event that brings it back wakes us.
+    if(!ppm->pe_snk_request_retry_pending || !pe_ams_free(ppm)) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
+    if(!pe_snk_waiting_request_due(ppm, &since_ms)) {
+        return ppm->pe_snk_request_retry_wait_ms - (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - ppm->pe_snk_request_retry_at_ms);
+    }
+    if(pe_ams_start_allowed(ppm) || since_ms >= UCSI_PPM_PE_SINK_TX_WAIT_MS) {
+        return 0u;
+    }
+    return UCSI_PPM_PE_SINK_TX_WAIT_MS - since_ms;
 }
 
 // A source without a contract stays so only at vSafe5V. One a Soft_Reset left
@@ -1860,13 +1909,11 @@ static bool pe_take_back_first_message(UcsiPpm* ppm) {
     }
     UCSI_LOG_I(ppm, "first message of %s not sent, taken back", pe_state_str(ppm->pe_state));
     if(ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept) {
-        pe_snk_request_undone(ppm, !ppm->pe_snk_request_orphaned);
-        // The source refused nothing: no tSinkRequest to wait, unless another
-        // request has the slot.
-        const PeDeferredAms parked = (PeDeferredAms)ppm->pe_deferred_ams;
-        if(ppm->pe_snk_request_retry_pending && (parked == PeDeferredAmsNone || parked == PeDeferredAmsPartnerCaps)) {
-            ppm->pe_snk_request_retry_pending = false;
-            (void)pe_defer_ams(ppm, PeDeferredAmsRequestRetry, 0u, false);
+        if(ppm->pe_snk_request_orphaned) {
+            pe_snk_request_undone(ppm);
+        } else {
+            // The source refused nothing: no tSinkRequest to wait.
+            pe_snk_request_again(ppm, 0u);
         }
         return true;
     }
@@ -2065,7 +2112,11 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
             // With one, it stands. After a Wait the same Request goes again
             // after tSinkRequest.
             const bool again = type == PD_MSG_TYPE_WAIT && !ppm->pe_snk_request_orphaned;
-            pe_snk_request_undone(ppm, again);
+            if(again) {
+                pe_snk_request_again(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
+            } else {
+                pe_snk_request_undone(ppm);
+            }
             if(again) {
                 UCSI_LOG_I(ppm, "wait: request again in %u ms", (unsigned)UCSI_PPM_PE_SINK_REQUEST_MS);
             } else if(type == PD_MSG_TYPE_WAIT) {
@@ -2274,6 +2325,7 @@ void ucsi_ppm_pe_on_power_supply_ready(UcsiPpm* ppm) {
 static void pe_error_recovery(UcsiPpm* ppm, const char* why) {
     UCSI_LOG_W(ppm, "error recovery: %s", why);
     pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CC_COMMUNICATION);
+    pe_snk_waiting_request_lost(ppm, "error recovery");
     ucsi_ppm_tc_connector_reset(ppm);
 }
 
@@ -2580,11 +2632,12 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // After a Hard Reset too: VBUS is the contract's until it is seen to go.
     pe_snk_hold_limit(ppm);
     uint16_t change = hard_reset ? UCSI_PPM_CSC_PD_RESET_COMPLETE : 0u;
-    if(ppm->pe_ams_opm) {
+    if(ppm->pe_ams_opm || (ppm->pe_snk_request_retry_pending && ppm->pe_snk_request_retry_opm)) {
         ppm->pe_ams_opm = false;
         ppm->error_info |= hard_reset ? UCSI_PPM_ERR_HARD_RESET : UCSI_PPM_ERR_CC_COMMUNICATION;
         change |= UCSI_PPM_CSC_ERROR;
     }
+    ppm->pe_snk_request_retry_pending = false;
     if(change != 0u) {
         ucsi_ppm_notify_connector_change(ppm, change);
     }
@@ -2621,7 +2674,6 @@ static void pe_restart_after_reset(UcsiPpm* ppm, bool hard_reset) {
     // A Soft_Reset leaves the OPM no other sign that the contract is gone
     // (a Hard Reset has PD Reset Complete as well).
     pe_contract_end(ppm, true);
-    ppm->pe_snk_request_retry_pending = false;
     ppm->pe_received_pdo_count = 0u;
 }
 
@@ -2754,9 +2806,6 @@ static void pe_run_deferred_ams(UcsiPpm* ppm) {
     case PeDeferredAmsPrSwapToSink:
         status = ucsi_ppm_pe_request_pr_swap_to_sink(ppm);
         break;
-    case PeDeferredAmsRequestRetry:
-        status = pe_snk_retry_request(ppm);
-        break;
     case PeDeferredAmsSrcCaps: {
         // The list may have reached the partner meanwhile, as the advertisement
         // it contracted on.
@@ -2833,8 +2882,7 @@ static UcsiPpmStatus pe_query_partner_caps(UcsiPpm* ppm) {
 // A Request the partner said Wait to is on its way again after tSinkRequest:
 // asking for the same thing anew does not go round the wait.
 static bool pe_snk_wait_covers(const UcsiPpm* ppm, uint32_t rdo) {
-    const bool waiting = ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
-    return waiting && rdo == ppm->pe_snk_request_retry_rdo;
+    return ppm->pe_snk_request_retry_pending && rdo == ppm->pe_snk_request_retry_rdo;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_current_ma) {
@@ -2874,6 +2922,7 @@ UcsiPpmStatus ucsi_ppm_pe_request_renegotiate(UcsiPpm* ppm, uint16_t operating_c
     }
     const uint32_t rdo = pe_build_rdo(ppm, pos, req_ma, true);
     if(pe_snk_wait_covers(ppm, rdo)) {
+        ppm->pe_snk_request_retry_opm = true;
         return UcsiPpmStatusOk;
     }
 
@@ -3082,23 +3131,16 @@ void ucsi_ppm_pe_opm_reset(UcsiPpm* ppm) {
     ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestDataRole);
     ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestPowerRole);
     ucsi_ppm_pe_opm_supersede(ppm, UcsiPpmPeOpmRequestSinkCurrent);
-    const bool retry_parked = ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
     // A Request of the OPM's already out finishes, its outcome unreported,
     // and is not sent again after a Wait. Left to the engine, it would be.
     if(ppm->pe_ams_opm && ppm->pe_state == (int)UcsiPpmPeSnkWaitForAccept) {
         ppm->pe_snk_request_orphaned = true;
         ppm->pe_ams_opm = false;
-        return;
     }
-    if(!ppm->pe_ams_opm || !(ppm->pe_snk_request_retry_pending || retry_parked)) {
-        return;
+    if(ppm->pe_snk_request_retry_pending && ppm->pe_snk_request_retry_opm) {
+        UCSI_LOG_I(ppm, "waiting request dropped: the opm that asked for it is gone");
+        ppm->pe_snk_request_retry_pending = false;
     }
-    UCSI_LOG_I(ppm, "request after a wait dropped: the opm that asked for it is gone");
-    ppm->pe_snk_request_retry_pending = false;
-    if(retry_parked) {
-        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
-    }
-    ppm->pe_ams_opm = false;
 }
 
 UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
@@ -3117,20 +3159,17 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     // A Request waiting out a Wait was cut to the old list. The selection
     // below asks again if the new one still wants more than the contract;
     // if not, the AMS that Request served ends without what it asked for.
-    const bool retry_cut = ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry;
+    const bool retry_cut_opm = ppm->pe_snk_request_retry_pending && ppm->pe_snk_request_retry_opm;
 
     uint16_t current_ma = 0u;
     const uint8_t pos = pe_select_pdo(ppm, &current_ma);
     if(pos != 0u && pe_snk_wait_covers(ppm, pe_build_rdo(ppm, pos, current_ma, true))) {
         return UcsiPpmStatusOk;
     }
-    ppm->pe_snk_request_retry_pending = false;
-    if(ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsRequestRetry) {
-        ppm->pe_deferred_ams = (uint8_t)PeDeferredAmsNone;
-    }
     if(pos == 0u) {
-        if(retry_cut) {
-            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+        ppm->pe_snk_request_retry_pending = false;
+        if(retry_cut_opm) {
+            pe_report_error(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
         }
         return UcsiPpmStatusOk;
     }
@@ -3141,8 +3180,9 @@ UcsiPpmStatus ucsi_ppm_pe_snk_caps_changed(UcsiPpm* ppm) {
     const bool same_voltage = ucsi_ppm_pdo_fixed_voltage_mv(ppm->pe_received_pdos[pos - 1u]) == ppm->pe_contract.voltage_mv;
     if(rdo == ppm->pe_contract.rdo && same_voltage) {
         UCSI_LOG_I(ppm, "sink caps replaced, the contract still fits");
-        if(retry_cut) {
-            pe_opm_ams_refused(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
+        ppm->pe_snk_request_retry_pending = false;
+        if(retry_cut_opm) {
+            pe_report_error(ppm, UCSI_PPM_ERR_CONTRACT_NEGOTIATION);
         }
         return UcsiPpmStatusOk;
     }
@@ -3431,8 +3471,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     if(!ucsi_ppm_tc_sink_tx_allowed(ppm)) {
         (void)pe_take_back_first_message(ppm);
     }
-    // Before the switch: replaying a parked AMS moves us out of Ready.
+    // Before the switch: an AMS begun here moves us out of Ready.
     pe_run_deferred_ams(ppm);
+    pe_snk_run_waiting_request(ppm);
 
     if(ppm->pe_chunk_pending) {
         const uint32_t now = ppm->config.time_ms(ppm->config.hal_ctx);
@@ -3476,15 +3517,6 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
             ucsi_ppm_tc_handle_phy_event(ppm, &sent);
             ucsi_ppm_prl_handle_phy_event(ppm, &sent);
             pe_restart_after_reset(ppm, true);
-        }
-        break;
-    case(int)UcsiPpmPeSnkReady:
-        // A re-selection parked meanwhile decides instead: the retry names
-        // the list it replaced.
-        if(ppm->pe_snk_request_retry_pending && pe_timer_expired(ppm, UCSI_PPM_PE_SINK_REQUEST_MS) &&
-           ppm->pe_deferred_ams != (uint8_t)PeDeferredAmsSnkReselect) {
-            ppm->pe_snk_request_retry_pending = false;
-            (void)pe_snk_retry_request(ppm);
         }
         break;
     case(int)UcsiPpmPeWaitForSoftResetAccept:
@@ -3725,11 +3757,6 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
     case(int)UcsiPpmPeWaitForPartnerSinkCaps:
     case(int)UcsiPpmPeWaitForPartnerSourceCaps:
         return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SENDER_RESPONSE_MS);
-    case(int)UcsiPpmPeSnkReady:
-        if(!ppm->pe_snk_request_retry_pending || ppm->pe_deferred_ams == (uint8_t)PeDeferredAmsSnkReselect) {
-            return UCSI_PPM_NO_TIMEOUT;
-        }
-        return pe_timer_remaining_ms(ppm, UCSI_PPM_PE_SINK_REQUEST_MS);
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         if(ppm->pe_pr_swap_snk_source_off) {
             // The switch-on's own next pass, a start-over at once; past the
@@ -3822,6 +3849,10 @@ static uint32_t pe_state_timeout_ms(const UcsiPpm* ppm) {
 
 uint32_t ucsi_ppm_pe_next_timeout_ms(const UcsiPpm* ppm) {
     uint32_t next = pe_state_timeout_ms(ppm);
+    const uint32_t request = pe_snk_waiting_request_timeout_ms(ppm);
+    if(request < next) {
+        next = request;
+    }
     const uint32_t dr_swap = pe_dr_swap_accept_remaining_ms(ppm);
     if(dr_swap < next) {
         next = dr_swap;
