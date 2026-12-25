@@ -2171,7 +2171,7 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         if(type == PD_MSG_TYPE_ACCEPT) {
             ppm->pe_pr_swap_snk_source_off = false;
             pe_set_state(ppm, (int)UcsiPpmPePrSwapSnkWaitForSourceOff);
-            pe_arm_timer(ppm);
+            ppm->pe_timer_start_ms = ppm->phy_heard_at_ms; // PSSourceOffTimer
         } else if(
             type == PD_MSG_TYPE_REJECT || type == PD_MSG_TYPE_WAIT ||
             type == PD_MSG_TYPE_NOT_SUPPORTED) {
@@ -2181,6 +2181,13 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         if(type == PD_MSG_TYPE_PS_RDY && !ppm->pe_pr_swap_snk_source_off) {
+            // Too late when it came, whether or not a tick has seen the timer
+            // out. Signed: what is read with our Accept's GoodCRC may be told
+            // of before the timer started.
+            if((int32_t)(ppm->phy_heard_at_ms - ppm->pe_timer_start_ms) >= (int32_t)UCSI_PPM_PE_PS_SOURCE_OFF_MS) {
+                pe_error_recovery(ppm, "partner's ps_rdy past tPSSourceOff");
+                break;
+            }
             // The tick watches it the rest of the way down.
             ppm->pe_pr_swap_snk_source_off = true;
             // From when the PS_RDY came, not from when it was read: past
@@ -3312,9 +3319,11 @@ void ucsi_ppm_pe_handle_phy_event(UcsiPpm* ppm, const UcsiPpmPhyEvent* event) {
         case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
             // PSSourceOff runs from the GoodCRC of the Accept we sent (PD R3.2
             // §7.31.5.2); after an Accept we received it was armed on the
-            // reception.
-            if(pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_ACCEPT, false)) {
-                pe_arm_timer(ppm);
+            // reception. From when the chip told of it, but not before the
+            // Accept was queued.
+            if(pe_tx_verdict_is_for(ppm, PD_MSG_TYPE_ACCEPT, false) &&
+               (int32_t)(ppm->phy_heard_at_ms - ppm->pe_timer_start_ms) > 0) {
+                ppm->pe_timer_start_ms = ppm->phy_heard_at_ms;
             }
             break;
         case(int)UcsiPpmPeSrcTransitionSupply:

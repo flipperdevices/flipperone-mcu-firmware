@@ -16,9 +16,10 @@ extern "C" {
 
 typedef uint32_t (*UcsiPpmTimeMsFn)(void* ctx);
 
-/** Microseconds since the INT_N edge that woke the caller for the pass in
- * progress, or 0 when the edge landed while a pass was already running.
- * Optional: without it a message is as old as the pass that reads it. */
+/** Microseconds since INT_N fell with what the chip still holds: the first
+ * fall since the pin was last read high, inside a pass or between two; 0 with
+ * none. Deadlines of a PR_Swap run from it. Optional: without it a message is
+ * as old as the pass that reads it. */
 typedef uint32_t (*UcsiPpmIrqAgeUsFn)(void* ctx);
 
 typedef void (*UcsiPpmAlertFn)(void* ctx);

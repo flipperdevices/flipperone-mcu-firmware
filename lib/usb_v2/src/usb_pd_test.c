@@ -1,6 +1,7 @@
 #include "usb_pd_test.h"
 
 #include "usb_pd_doorbell.h"
+#include "usb_pd_irq_stamp.h"
 
 #include <furi.h>
 #include <string.h>
@@ -89,6 +90,32 @@ static bool test_doorbell_masks_the_old_cci_until_taken(void) {
     return true;
 }
 
+// INT_N falls after the tick's last look at it, in the epilogue, the tick
+// having served an earlier fall: the next tick sees the age of this one.
+static bool test_irq_stamp_of_a_fall_late_in_a_tick_is_kept(void) {
+    UsbPdIrqStamp stamp = {0};
+    TEST_ASSERT(usb_pd_irq_stamp_age_us(&stamp, 50u) == 0u);
+    usb_pd_irq_stamp_fell(&stamp, 100u);
+    usb_pd_irq_stamp_level(&stamp, true);
+    TEST_ASSERT(usb_pd_irq_stamp_age_us(&stamp, 200u) == 0u);
+    usb_pd_irq_stamp_fell(&stamp, 300u);
+    TEST_ASSERT(usb_pd_irq_stamp_age_us(&stamp, 95300u) == 95000u);
+    return true;
+}
+
+// INT_N still low after a read, and a fall nobody saw the rise before: the
+// oldest counts.
+static bool test_irq_stamp_keeps_the_oldest_until_the_line_is_high(void) {
+    UsbPdIrqStamp stamp = {0};
+    usb_pd_irq_stamp_fell(&stamp, 0xFFFFFFF0u);
+    usb_pd_irq_stamp_level(&stamp, false);
+    usb_pd_irq_stamp_fell(&stamp, 0x20u);
+    TEST_ASSERT(usb_pd_irq_stamp_age_us(&stamp, 0x30u) == 0x40u);
+    usb_pd_irq_stamp_level(&stamp, true);
+    TEST_ASSERT(usb_pd_irq_stamp_age_us(&stamp, 0x30u) == 0u);
+    return true;
+}
+
 bool usb_pd_test_run(void) {
     bool ok = true;
     ok = test_doorbell_command_after_a_reset_runs_after_it() && ok;
@@ -96,5 +123,7 @@ bool usb_pd_test_run(void) {
     ok = test_doorbell_two_resets_are_served_once() && ok;
     ok = test_doorbell_reset_after_the_taken_one_is_served() && ok;
     ok = test_doorbell_masks_the_old_cci_until_taken() && ok;
+    ok = test_irq_stamp_of_a_fall_late_in_a_tick_is_kept() && ok;
+    ok = test_irq_stamp_keeps_the_oldest_until_the_line_is_high() && ok;
     return ok;
 }

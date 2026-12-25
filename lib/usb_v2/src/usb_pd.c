@@ -1,5 +1,6 @@
 #include "usb_pd.h"
 #include "usb_pd_doorbell.h"
+#include "usb_pd_irq_stamp.h"
 
 #include <furi.h>
 #include <furi_hal_gpio.h>
@@ -71,11 +72,8 @@ struct UsbPd {
     // The last sink limits set the product put in force, for the core.
     volatile uint32_t sink_limits_applied_seq;
 
-    // When INT_N fell while the worker slept, to time the wake-up. Edges that
-    // land mid-tick are caught by the tick's pin check and not timed.
-    volatile bool in_tick;
-    volatile bool irq_pending;
-    volatile uint32_t irq_at_us;
+    // Written by the ISR, ended by the worker under FURI_CRITICAL.
+    UsbPdIrqStamp irq_stamp;
 
     // A tick's I2C time, for the long-tick warning. Worker only.
     uint32_t tick_i2c_wait_us;
@@ -128,10 +126,7 @@ static inline void usb_pd_ucsi_unlock(UsbPd* instance, UsbPdUcsiLockState state)
 // (gpio_read_fusb302_int) instead of taking one edge for one event.
 static void __isr __not_in_flash_func(usb_pd_fusb302_isr)(void* context) {
     UsbPd* instance = context;
-    if(!instance->in_tick && !instance->irq_pending) {
-        instance->irq_at_us = time_us_32();
-        instance->irq_pending = true;
-    }
+    usb_pd_irq_stamp_fell(&instance->irq_stamp, time_us_32());
     furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventPhyIrq);
 }
 
@@ -140,16 +135,19 @@ static uint32_t usb_pd_hal_time_ms(void* context) {
     return furi_get_tick();
 }
 
-// 0 for an edge that came mid-tick, which the pin check inside it serves.
 static uint32_t usb_pd_hal_irq_age_us(void* context) {
     UsbPd* instance = context;
-    return instance->irq_pending ? time_us_32() - instance->irq_at_us : 0u;
+    return usb_pd_irq_stamp_age_us(&instance->irq_stamp, time_us_32());
 }
 
 // INT_N is active low, so a high level means the chip has nothing pending.
 static bool usb_pd_hal_read_irq_pin(void* context) {
     UsbPd* instance = context;
-    return furi_hal_gpio_read(instance->config.irq_gpio);
+    FURI_CRITICAL_ENTER();
+    const bool high = furi_hal_gpio_read(instance->config.irq_gpio);
+    usb_pd_irq_stamp_level(&instance->irq_stamp, high);
+    FURI_CRITICAL_EXIT();
+    return high;
 }
 
 static void usb_pd_hal_alert(void* context) {
@@ -504,7 +502,6 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
 }
 
 static void usb_pd_worker_run_tick(UsbPd* instance) {
-    instance->in_tick = true;
     const uint32_t tick_start_us = time_us_32();
     instance->tick_i2c_wait_us = 0u;
     instance->tick_i2c_busy_us = 0u;
@@ -524,8 +521,10 @@ static void usb_pd_worker_run_tick(UsbPd* instance) {
             (unsigned long)instance->tick_i2c_wait_us);
     }
     usb_pd_worker_epilogue(instance);
-    instance->irq_pending = false;
-    instance->in_tick = false;
+    if(instance->config.irq_gpio) {
+        // What the core read without a look at the pin after it is served too.
+        (void)usb_pd_hal_read_irq_pin(instance);
+    }
     usb_pd_log_flush(instance);
 }
 
@@ -552,11 +551,9 @@ static void usb_pd_worker_custom_event_callback(uint32_t events, void* context) 
     if(events & UsbPdLoopEventPhyIrq) {
         // The wake-up comes out of the partner's tReceive, 1.1 ms at most,
         // for the GoodCRC the core sends (docs/protocol.md §4).
-        if(instance->irq_pending) {
-            const uint32_t late_us = time_us_32() - instance->irq_at_us;
-            if(late_us > USB_PD_IRQ_LATE_US) {
-                usb_pd_log_pushf(instance, FuriLogLevelWarn, "irq served %lu us late", (unsigned long)late_us);
-            }
+        const uint32_t late_us = usb_pd_irq_stamp_age_us(&instance->irq_stamp, time_us_32());
+        if(late_us > USB_PD_IRQ_LATE_US) {
+            usb_pd_log_pushf(instance, FuriLogLevelWarn, "irq served %lu us late", (unsigned long)late_us);
         }
         ucsi_ppm_notify_fusb302_irq(instance->ppm);
     }
