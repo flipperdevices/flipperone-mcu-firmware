@@ -279,6 +279,10 @@ struct UcsiPpm {
     bool phy_given_up;
     bool phy_lost;
     uint32_t phy_unread_since_ms;
+    // When the chip first told of what is being read; a frame that came later
+    // among the unread passes for that old. The time our supply has to go on
+    // after the partner's message runs from here, not from the reading.
+    uint32_t phy_heard_at_ms;
     uint32_t phy_pumped_at_ms;
 
     // CONTROL0 as last written, without its self-clearing bits. TX_FLUSH and

@@ -2183,7 +2183,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         if(type == PD_MSG_TYPE_PS_RDY && !ppm->pe_pr_swap_snk_source_off) {
             // The tick watches it the rest of the way down.
             ppm->pe_pr_swap_snk_source_off = true;
-            pe_arm_timer(ppm); // UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS
+            // From when the PS_RDY came, not from when it was read: past
+            // the time for it our supply does not go on.
+            ppm->pe_timer_start_ms = ppm->phy_heard_at_ms; // UCSI_PPM_PE_PR_SWAP_VBUS_OFF_MS
             pe_pr_swap_snk_try_source_on(ppm);
         }
         break;

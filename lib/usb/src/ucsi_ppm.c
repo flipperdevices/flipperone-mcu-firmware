@@ -250,6 +250,10 @@ static uint32_t phy_unread_retry_left_ms(const UcsiPpm* ppm) {
 static void phy_drain(UcsiPpm* ppm) {
     const bool unread_before = ppm->phy_unread;
     const uint32_t start = ppm->config.time_ms(ppm->config.hal_ctx);
+    if(!unread_before) {
+        const uint32_t irq_age_us = ppm->config.irq_age_us ? ppm->config.irq_age_us(ppm->config.hal_ctx) : 0u;
+        ppm->phy_heard_at_ms = start - irq_age_us / 1000u;
+    }
     bool ok = true;
     bool drained = false;
     for(uint32_t i = 0u; i < UCSI_PPM_PHY_IRQ_DRAIN_LIMIT && ok && !drained; i++) {

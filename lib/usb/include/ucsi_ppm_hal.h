@@ -18,7 +18,7 @@ typedef uint32_t (*UcsiPpmTimeMsFn)(void* ctx);
 
 /** Microseconds since the INT_N edge that woke the caller for the pass in
  * progress, or 0 when the edge landed while a pass was already running.
- * Optional; only read for the log line of a GoodCRC the core sends itself. */
+ * Optional: without it a message is as old as the pass that reads it. */
 typedef uint32_t (*UcsiPpmIrqAgeUsFn)(void* ctx);
 
 typedef void (*UcsiPpmAlertFn)(void* ctx);
