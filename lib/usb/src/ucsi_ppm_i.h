@@ -321,6 +321,8 @@ struct UcsiPpm {
     // pwr_vbus_up_at_ms; until then the tick looks for it.
     uint32_t pwr_vbus_up_at_ms;
     bool pwr_vbus_up;
+    // Looks for it past tSrcTurnOn that the bus failed.
+    uint8_t pwr_vbus_look_failures;
     uint32_t pwr_on_at_ms;
     // A switch-on (ucsi_ppm_pwr_source_on): its UcsiPpmPwrOnPhase, whether
     // it checks CC, and an event since its checks began that has them made

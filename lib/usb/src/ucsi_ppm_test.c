@@ -19033,20 +19033,18 @@ static bool test_pwr_failed_reading_does_not_end_the_switch_on(void) {
             unsigned left = fails;
             while(g_mock_vbus_source_ons == 0u && ppm->tc_state != (int)UcsiPpmTcStateErrorRecovery && ppm->tc_state != (int)UcsiPpmTcStateUnattached &&
                   g_mock_time_ms - start < 1200u) {
-                // Only the switch-on's own arming of the comparator fails.
-                if(left != 0u && g_mock_write_fail_reg_count == 0u && ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerSourceOn)) {
-                    g_mock_read_fail_reg = Fusb302RegStatus0;
-                    if(ppm->cmp_running) {
-                        g_mock_read_fail_count = 1u;
-                        left--;
-                    }
-                }
+                // The read of the switch-on's measurement alone fails.
+                g_mock_read_fail_reg = Fusb302RegStatus0;
+                g_mock_read_fail_count = left != 0u && ppm->cmp_running && ucsi_ppm_cmp_waiting(ppm, UcsiPpmCmpOwnerSourceOn) ? 1u : 0u;
+                const unsigned armed = g_mock_read_fail_count;
                 const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
                 mock_txns_reset();
                 mock_step(ppm, next < 5u ? next : 5u);
+                left -= armed - g_mock_read_fail_count;
                 g_mock_read_fail_count = 0u;
                 TEST_ASSERT(++ticks < 2000u);
             }
+            TEST_ASSERT(left < fails);
             TEST_ASSERT((g_mock_vbus_source_ons == 1u) == (fails < 1000u));
             g_mock_read_fail_reg = 0xFFu;
             ucsi_ppm_free(ppm);
@@ -19061,7 +19059,11 @@ static bool test_pwr_failed_look_is_not_a_supply_that_is_down(void) {
     for(unsigned fails = 4u; fails <= 5u; fails++) {
         UcsiPpm* ppm = mock_attach(true);
         g_mock_regs[Fusb302RegStatus0] = 0x03u;
+        g_mock_regs[Fusb302RegInterrupt] = 0u;
+        g_mock_regs[Fusb302RegInterruptA] = 0u;
+        g_mock_regs[Fusb302RegInterruptB] = 0u;
         ppm->pwr_vbus_up = false; // its edge lost
+        ppm->pe_typec_only = true; // nor does PE look
         g_mock_vbus_mv = 5000u;
         mock_step(ppm, 280u - (g_mock_time_ms - ppm->pwr_on_at_ms));
         unsigned left = fails;
@@ -19069,10 +19071,11 @@ static bool test_pwr_failed_look_is_not_a_supply_that_is_down(void) {
             if(left != 0u && ppm->cmp_running) {
                 g_mock_read_fail_reg = Fusb302RegStatus0;
                 g_mock_read_fail_count = 1u;
-                left--;
             }
+            const unsigned armed = g_mock_read_fail_count;
             mock_txns_reset();
             mock_step(ppm, 2u);
+            left -= armed - g_mock_read_fail_count;
             g_mock_read_fail_count = 0u;
         }
         TEST_ASSERT(ppm->pwr_vbus_up == (fails < 5u));

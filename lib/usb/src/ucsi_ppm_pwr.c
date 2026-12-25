@@ -18,6 +18,8 @@
 // tSrcTurnOn (PD R3.2 Table 7.24): the longest a source takes to bring VBUS
 // up.
 #define UCSI_PPM_PWR_VBUS_ON_MS   275u
+// Failed looks in a row at its end that count as VBUS not up.
+#define UCSI_PPM_PWR_VBUS_LOOKS_MAX 5u
 // How often a switch the product refused is asked again: a passing fault is
 // over in milliseconds, a bus that is gone is not worth a hundred writes a
 // second.
@@ -255,9 +257,9 @@ static UcsiPpmPwrResult pwr_source_on_step(UcsiPpm* ppm, UcsiPpmPwrOnMode mode, 
         return UcsiPpmPwrPending;
     case UcsiPpmCmpFailed:
     default:
-        pwr_source_on_cancel(ppm);
-        UCSI_LOG_W(ppm, "supply on: vbus not readable");
-        return UcsiPpmPwrFailed;
+        // The bus, not VBUS: measured again inside the caller's bound.
+        UCSI_LOG_W(ppm, "supply on: vbus not readable, again");
+        return pwr_source_on_again(ppm);
     }
     if(check_cc) {
         const UcsiPpmPwrResult cc = pwr_judge_cc(ppm, &out.cc, cc_reason);
@@ -399,6 +401,7 @@ static UcsiPpmPwrResult pwr_supply_on(UcsiPpm* ppm, const char** cc_reason) {
     ppm->pwr_source_on = true;
     ppm->pwr_source_mv = 5000u;
     ppm->pwr_vbus_up = false;
+    ppm->pwr_vbus_look_failures = 0u;
     ppm->pwr_on_at_ms = pwr_now_ms(ppm);
     return UcsiPpmPwrOk;
 }
@@ -589,6 +592,10 @@ void ucsi_ppm_pwr_tick(UcsiPpm* ppm) {
     ucsi_ppm_cmp_cancel(ppm, UcsiPpmCmpOwnerVbusUp);
     if(look == UcsiPpmCmpDone && above) {
         pwr_vbus_seen_up(ppm);
+        return;
+    }
+    // A look that failed says nothing of VBUS: looked again at once.
+    if(look == UcsiPpmCmpFailed && ++ppm->pwr_vbus_look_failures < UCSI_PPM_PWR_VBUS_LOOKS_MAX) {
         return;
     }
     UCSI_LOG_W(ppm, "supply on, vbus not up within %u ms", (unsigned)UCSI_PPM_PWR_VBUS_ON_MS);
