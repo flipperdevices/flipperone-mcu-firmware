@@ -31,6 +31,7 @@
 #endif
 
 #include <furi.h>
+#include <furi_usb_config.h>
 
 //--------------------------------------------------------------------+
 // Board Specific Configuration
@@ -93,7 +94,8 @@
 #endif
 
 //------------- CLASS -------------//
-#define CFG_TUD_CDC               1 // USB Serial Port : 1 or 2 CDCs are supported.
+
+#define CFG_TUD_CDC               USB_CDC_COUNT // USB Serial Port : 1 or 2 CDCs are supported.
 #define CFG_TUD_MSC               0
 #define CFG_TUD_HID               0
 #define CFG_TUD_MIDI              0
@@ -105,11 +107,12 @@
 #define TU_ASSERT(...)           TU_GET_3RD_ARG(__VA_ARGS__, TU_ASSERT_2, TU_ASSERT_1, _dummy)(__VA_ARGS__)
 
 // CDC FIFO size of TX and RX
-#define CFG_TUD_CDC_RX_BUFSIZE   (TUD_OPT_HIGH_SPEED ? 512 : 64)
+#define CFG_TUD_CDC_RX_BUFSIZE   (TUD_OPT_HIGH_SPEED ? 512 : USB_CDC_RX_BUFSIZE)
 #define CFG_TUD_CDC_TX_BUFSIZE   (TUD_OPT_HIGH_SPEED ? 512 : 64)
 
-// CDC Endpoint transfer buffer size, more is faster
-#define CFG_TUD_CDC_EP_BUFSIZE   (TUD_OPT_HIGH_SPEED ? 512 : 64)
+// CDC Endpoint transfer buffer size, more is faster: an OUT transfer this long takes
+// several packets per wakeup of the USB thread
+#define CFG_TUD_CDC_EP_BUFSIZE   (TUD_OPT_HIGH_SPEED ? 512 : USB_CDC_EP_BUFSIZE)
 
 #ifdef __cplusplus
  }

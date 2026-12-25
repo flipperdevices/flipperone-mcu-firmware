@@ -27,6 +27,10 @@ uint8_t furi_hal_cdc_get_ctrl_line_state(uint8_t if_num);
 
 void furi_hal_cdc_send(uint8_t if_num, uint8_t* buf, uint16_t len);
 
+/** Room in the port's transmit FIFO: a send of up to this many bytes does not block.
+ * 0 while the device is not configured. */
+uint32_t furi_hal_cdc_get_tx_space(uint8_t if_num);
+
 int32_t furi_hal_cdc_receive(uint8_t if_num, uint8_t* buf, uint16_t max_len);
 
 #ifdef __cplusplus

@@ -25,6 +25,7 @@
 
 #include "tusb.h"
 #include "pico/unique_id.h"
+#include <furi_usb_config.h>
 
 /* A combination of interfaces must have a unique product id, since PC will save device driver after the first plug.
  * Same VID/PID with different interface e.g MSC (first), then CDC (later) will possibly cause system error on PC.
@@ -34,9 +35,7 @@
  */
 #define _PID_MAP(itf, n) ((CFG_TUD_##itf) << (n))
 
-// Todo: replace with your own VID
-#define USB_VID 0x37c1
-#define USB_PID 0xF101
+// USB_VID, USB_PID and USB_PRODUCT_NAME come from the target's furi_usb_config.h
 #define USB_BCD 0x0100
 
 //--------------------------------------------------------------------+
@@ -138,7 +137,7 @@ uint8_t const desc_fs_configuration[] = {
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_0, 4, EPNUM_CDC_0_NOTIF, 8, EPNUM_CDC_0_OUT, EPNUM_CDC_0_IN, 64),
 #if (CFG_TUD_CDC >= 2)
     // 2nd CDC: Interface number, string index, EP notification address and size, EP data address (out, in) and size.
-    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_1, 4, EPNUM_CDC_1_NOTIF, 8, EPNUM_CDC_1_OUT, EPNUM_CDC_1_IN, 64),
+    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_1, 5, EPNUM_CDC_1_NOTIF, 8, EPNUM_CDC_1_OUT, EPNUM_CDC_1_IN, 64),
 #endif
 };
 
@@ -153,7 +152,7 @@ uint8_t const desc_hs_configuration[] = {
     TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_0, 4, EPNUM_CDC_0_NOTIF, 8, EPNUM_CDC_0_OUT, EPNUM_CDC_0_IN, 512),
 #if (CFG_TUD_CDC >= 2)
     // 2nd CDC: Interface number, string index, EP notification address and size, EP data address (out, in) and size.
-    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_1, 4, EPNUM_CDC_1_NOTIF, 8, EPNUM_CDC_1_OUT, EPNUM_CDC_1_IN, 512),
+    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC_1, 5, EPNUM_CDC_1_NOTIF, 8, EPNUM_CDC_1_OUT, EPNUM_CDC_1_IN, 512),
 #endif
 };
 
@@ -217,7 +216,7 @@ enum {
     STRID_SERIAL,
 };
 
-#define PRODUCT_NAME "Flipper One MCU Debug"
+#define PRODUCT_NAME USB_PRODUCT_NAME
 static char usbd_product_str[] = PRODUCT_NAME " 00112233445566778899";
 static char* usbd_product_sn_pointer = usbd_product_str + sizeof(PRODUCT_NAME);
 
@@ -228,6 +227,9 @@ static char const* usbd_desc_str[] = {
     usbd_product_str, // 2: Product
     "flip_one_mcu", // 3: Serials will use unique ID if possible
     "CDC", // 4: CDC Interface
+#if(CFG_TUD_CDC >= 2)
+    "Display", // 5: second CDC Interface, the display link
+#endif
 };
 
 // Get USB Serial number string from unique ID if available. Return number of character.

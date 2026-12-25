@@ -143,6 +143,17 @@ void furi_hal_cdc_send(uint8_t if_num, uint8_t* buf, uint16_t len) {
     furi_check(furi_mutex_release(furi_hal_usb_cdc_mutex) == FuriStatusOk);
 }
 
+uint32_t furi_hal_cdc_get_tx_space(uint8_t if_num) {
+    furi_check(if_num < IF_NUM_MAX);
+    if(!tud_ready()) return 0;
+    FuriStatus status = furi_mutex_acquire(furi_hal_usb_cdc_mutex, FURI_HAL_USB_CDC_DEADLOCK_TIMEOUT_MS);
+    if(status == FuriStatusErrorTimeout) return 0;
+    furi_check(status == FuriStatusOk);
+    uint32_t space = tud_cdc_n_write_available(if_num);
+    furi_check(furi_mutex_release(furi_hal_usb_cdc_mutex) == FuriStatusOk);
+    return space;
+}
+
 int32_t furi_hal_cdc_receive(uint8_t if_num, uint8_t* buf, uint16_t length) {
     // note we perform this check outside the lock, to try and prevent possible deadlock conditions
     // with printf in IRQs (which we will escape through timeouts elsewhere, but that would be less graceful).
