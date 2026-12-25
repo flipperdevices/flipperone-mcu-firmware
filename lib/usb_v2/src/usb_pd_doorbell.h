@@ -4,6 +4,7 @@
 // (docs/integration.md §5). Every call is made under the image lock.
 
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef struct {
     bool control_pending;
@@ -37,4 +38,17 @@ static inline bool usb_pd_doorbell_take(UsbPdDoorbell* bell) {
     }
     bell->control_pending = false;
     return true;
+}
+
+// CCI in the image while a command waits for the worker: what it said of the
+// command before is over, and the host may read it before the worker runs.
+// The connector change stays, it is no answer to a command.
+static inline void usb_pd_doorbell_mask_cci(const UsbPdDoorbell* bell, uint8_t cci[4]) {
+    if(!bell->control_pending) {
+        return;
+    }
+    cci[0] &= 0xFEu;
+    cci[1] = 0u;
+    cci[2] = 0u;
+    cci[3] = 0u;
 }

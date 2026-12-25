@@ -435,6 +435,8 @@ static void usb_pd_worker_epilogue(UsbPd* instance) {
         USB_PD_UCSI_OFFSET_MESSAGE_IN,
         USB_PD_UCSI_SIZE_MESSAGE_IN,
         &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_MESSAGE_IN]);
+    // The core has not seen a command written meanwhile.
+    usb_pd_doorbell_mask_cci(&instance->doorbell, &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_CCI]);
     usb_pd_ucsi_unlock(instance, lock);
 
     // After the refresh, so the callback can serve a CCI read.
@@ -812,6 +814,7 @@ bool usb_pd_ucsi_write(UsbPd* instance, uint16_t offset, uint16_t length, const 
     memcpy(&instance->ucsi_regfile[offset], data, length);
     if(doorbell) {
         usb_pd_doorbell_ring(&instance->doorbell);
+        usb_pd_doorbell_mask_cci(&instance->doorbell, &instance->ucsi_regfile[USB_PD_UCSI_OFFSET_CCI]);
     }
     usb_pd_ucsi_unlock(instance, lock);
 

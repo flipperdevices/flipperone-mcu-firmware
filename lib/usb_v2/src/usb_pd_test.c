@@ -3,6 +3,7 @@
 #include "usb_pd_doorbell.h"
 
 #include <furi.h>
+#include <string.h>
 
 #define TAG "UsbPdTest"
 
@@ -68,11 +69,32 @@ static bool test_doorbell_reset_after_the_taken_one_is_served(void) {
     return true;
 }
 
+// A command waiting for the worker: CCI answers the one before no more, the
+// connector change in it stays.
+static bool test_doorbell_masks_the_old_cci_until_taken(void) {
+    static const uint8_t cci[4] = {0x03u, 0x10u, 0x00u, 0x80u}; // end of message, connector 1, 16 bytes, completed
+    static const uint8_t masked[4] = {0x02u, 0u, 0u, 0u};
+    UsbPdDoorbell bell = {0};
+    uint8_t image[4];
+    memcpy(image, cci, sizeof(image));
+    usb_pd_doorbell_mask_cci(&bell, image);
+    TEST_ASSERT(memcmp(image, cci, sizeof(image)) == 0);
+    usb_pd_doorbell_ring(&bell);
+    usb_pd_doorbell_mask_cci(&bell, image);
+    TEST_ASSERT(memcmp(image, masked, sizeof(image)) == 0);
+    TEST_ASSERT(usb_pd_doorbell_take(&bell));
+    memcpy(image, cci, sizeof(image));
+    usb_pd_doorbell_mask_cci(&bell, image);
+    TEST_ASSERT(memcmp(image, cci, sizeof(image)) == 0);
+    return true;
+}
+
 bool usb_pd_test_run(void) {
     bool ok = true;
     ok = test_doorbell_command_after_a_reset_runs_after_it() && ok;
     ok = test_doorbell_command_before_a_reset_goes_with_it() && ok;
     ok = test_doorbell_two_resets_are_served_once() && ok;
     ok = test_doorbell_reset_after_the_taken_one_is_served() && ok;
+    ok = test_doorbell_masks_the_old_cci_until_taken() && ok;
     return ok;
 }
