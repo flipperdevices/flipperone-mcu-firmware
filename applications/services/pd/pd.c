@@ -270,13 +270,9 @@ static void pd_queue_apply_input_limits(Pd* instance) {
 // Input Current Optimization raises the draw, up to the limit, until the
 // source sags: a partner that is still negotiating sees corrupted BMC on CC
 // and Hard Resets. So ICO only for a Type-C-only partner.
-// Such a partner at USB default Rp may be a charger good for amperes, and
-// D+/D- are not wired to the BQ25798 to tell by: ICO looks up to the whole
-// limit, and it and VINDPM find what the source can give. Without ICO nothing
-// says the source gives more than its Rp does (pd_apply_input_limits).
-// A PC port good for 500 mA gets the same 3 A ceiling, on purpose: ICO is
-// expected to settle at what the port gives. What to do should ports be seen
-// to trip on it: lib/usb/docs/type-c.md §3.
+// At USB default Rp a strong charger and a 500 mA PC port look the same (D+/D-
+// are not wired to the BQ25798): both get the whole limit, on purpose, for ICO
+// to find what the source gives (lib/usb/docs/type-c.md §3).
 // VINDPM follows the voltage the limit is for: left at vSafe5V's under a
 // higher contract the charger would not back off a collapsing source; left at
 // a high contract's after a drop to 5 V it would cut the input to nothing.
