@@ -1316,9 +1316,10 @@ static bool pe_is_src_ps_rdy(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
 }
 
 bool ucsi_ppm_pe_tx_may_write(const UcsiPpm* ppm, const UcsiPpmPhyPdMsg* msg) {
-    // The source may have gone to SinkTxNG since the message was queued; this
-    // pass takes it back (pe_take_back_first_message).
-    if(msg->ams_first && !ucsi_ppm_tc_sink_tx_allowed(ppm)) {
+    // Since the message was queued the source may have gone to SinkTxNG, or a
+    // read of the chip failed with perhaps a message of the partner's in it;
+    // this pass takes ours back (pe_take_back_first_message).
+    if(msg->ams_first && (!ucsi_ppm_tc_sink_tx_allowed(ppm) || (ppm->phy_unread && ppm->pe_contract.in_place))) {
         return false;
     }
     if(!pe_is_src_ps_rdy(ppm, msg)) {
@@ -1607,9 +1608,10 @@ static bool pe_in_ready(const UcsiPpm* ppm) {
 // Whether an AMS of ours may begin: Ready, with no answer of ours that ends
 // the partner's AMS still owed or on its way: the Not_Supported to a chunk,
 // or our DR_Swap Accept, which flips the role only once it is through, and a
-// swap started before that would undo it.
+// swap started before that would undo it. Nor with the chip unread: it may
+// hold the start of an AMS of the partner's.
 static bool pe_ams_free(const UcsiPpm* ppm) {
-    return pe_in_ready(ppm) && !ppm->pe_dr_swap_accept_pending && !ppm->pe_chunk_pending;
+    return pe_in_ready(ppm) && !ppm->pe_dr_swap_accept_pending && !ppm->pe_chunk_pending && !ppm->phy_unread;
 }
 
 bool ucsi_ppm_pe_has_contract(const UcsiPpm* ppm) {
@@ -3465,9 +3467,9 @@ void ucsi_ppm_pe_tick(UcsiPpm* ppm) {
     if(pe_dr_swap_accept_remaining_ms(ppm) == 0u) {
         pe_dr_swap_commit(ppm);
     }
-    // Rp went to SinkTxNG with our first message still unsent: it waits for
-    // SinkTxOk like one not begun.
-    if(!ucsi_ppm_tc_sink_tx_allowed(ppm)) {
+    // Rp went to SinkTxNG, or the chip is unread, with our first message still
+    // unsent: it waits like one not begun.
+    if(!ucsi_ppm_tc_sink_tx_allowed(ppm) || ppm->phy_unread) {
         (void)pe_take_back_first_message(ppm);
     }
     // First, the answer the start of an AMS of ours waits for.

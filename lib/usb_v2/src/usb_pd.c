@@ -210,14 +210,20 @@ static UcsiPpmStatus usb_pd_hal_i2c_write_read(void* context, uint8_t addr, cons
     const uint32_t t0 = time_us_32();
     furi_hal_i2c_acquire(instance->config.i2c_bus);
     const uint32_t t1 = time_us_32();
-    const int rc = furi_hal_i2c_master_trx_blocking(instance->config.i2c_bus, addr, tx, tx_len, rx, rx_len, FURI_HAL_I2C_TIMEOUT_US);
+    // The two halves of furi_hal_i2c_master_trx_blocking, to tell a failure
+    // before the read from one inside it.
+    int rc = furi_hal_i2c_master_tx_blocking_nostop(instance->config.i2c_bus, addr, tx, tx_len, FURI_HAL_I2C_TIMEOUT_US);
+    const bool read_begun = rc >= 0;
+    if(read_begun) {
+        rc = furi_hal_i2c_master_rx_blocking(instance->config.i2c_bus, addr, rx, rx_len, FURI_HAL_I2C_TIMEOUT_US);
+    }
     furi_hal_i2c_release(instance->config.i2c_bus);
     instance->tick_i2c_wait_us += t1 - t0;
     instance->tick_i2c_busy_us += time_us_32() - t1;
     instance->tick_i2c_txns++;
     if(rc < 0) {
         usb_pd_log_pushf(instance, FuriLogLevelWarn, "i2c trx failed: addr=0x%02X tx=%u rx=%u rc=%d", addr, (unsigned)tx_len, (unsigned)rx_len, rc);
-        return UcsiPpmStatusHalError;
+        return read_begun ? UcsiPpmStatusHalError : UcsiPpmStatusBusy;
     }
     return UcsiPpmStatusOk;
 }

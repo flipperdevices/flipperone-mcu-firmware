@@ -47,7 +47,9 @@ typedef UcsiPpmStatus (*UcsiPpmI2cWriteByFn)(
 /** Optional write-then-read with a repeated start, no STOP between. Needed
  * when another driver shares the bus: one that takes it between the register
  * write and the read leaves the FUSB302 reading the wrong register. NULL:
- * separate i2c_write and i2c_read calls. */
+ * separate i2c_write and i2c_read calls. UcsiPpmStatusBusy says that the
+ * failure came before the read began, so nothing was taken from the chip; any
+ * other failure may have taken a part (docs/protocol.md §4). */
 typedef UcsiPpmStatus (*UcsiPpmI2cWriteReadFn)(
     void* ctx,
     uint8_t i2c_addr,

@@ -386,6 +386,10 @@ bool ucsi_ppm_prl_tx_written(const UcsiPpm* ppm, uint32_t* at_ms) {
 }
 
 uint32_t ucsi_ppm_prl_next_timeout_ms(const UcsiPpm* ppm) {
+    // Held until the chip is read: the pump's timer brings that pass.
+    if(ppm->prl_tx_give_up_pending && ppm->phy_unread) {
+        return UCSI_PPM_NO_TIMEOUT;
+    }
     if(ppm->prl_tx_queue_count == 0u && !ppm->prl_tx_retry_pending) {
         return UCSI_PPM_NO_TIMEOUT;
     }
@@ -434,7 +438,8 @@ static void prl_send_point(UcsiPpm* ppm, bool tell) {
     // nothing in it to drain.
     if(tell) {
         prl_deliver_give_up(ppm);
-    } else if(ppm->prl_tx_give_up_pending) {
+    }
+    if(ppm->prl_tx_give_up_pending) {
         return;
     }
     if(!prl_tx_busy(ppm)) {
@@ -505,9 +510,10 @@ void ucsi_ppm_prl_send_now(UcsiPpm* ppm) {
     prl_send_point(ppm, false);
 }
 
-// Delivers the TxRetryFail prl_park_inflight_for_retry deferred.
+// Delivers the TxRetryFail prl_park_inflight_for_retry deferred, not before
+// the frame that may have collided with ours is read.
 static void prl_deliver_give_up(UcsiPpm* ppm) {
-    if(!ppm->prl_tx_give_up_pending) {
+    if(!ppm->prl_tx_give_up_pending || ppm->phy_unread) {
         return;
     }
     ppm->prl_tx_give_up_pending = false;

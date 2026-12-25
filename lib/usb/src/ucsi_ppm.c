@@ -244,7 +244,7 @@ static uint32_t phy_irq_retry_left_ms(const UcsiPpm* ppm) {
     return waited >= ppm->phy_irq_retry_ms ? 0u : ppm->phy_irq_retry_ms - waited;
 }
 
-// The tick's pumping left INT_N low, or a frame unread: when to pump next
+// The tick's pumping left INT_N low, or the chip unread: when to pump next
 // (docs/protocol.md §3).
 static void phy_irq_not_drained(UcsiPpm* ppm, bool fault, uint32_t pump_ms) {
     const uint32_t before = ppm->phy_irq_retry_ms;
@@ -304,7 +304,7 @@ UcsiPpmStatus ucsi_ppm_tick(UcsiPpm* ppm) {
             pump_ms = (uint32_t)(ppm->config.time_ms(ppm->config.hal_ctx) - start);
             ucsi_ppm_prl_flush_tx(ppm);
             // Without an INT_N pin this reads false: one pump per tick.
-            drained = !ucsi_ppm_phy_int_asserted(ppm) && !ppm->phy_rx_again;
+            drained = !ucsi_ppm_phy_int_asserted(ppm) && !ppm->phy_unread;
         }
         if(drained) {
             ppm->phy_irq_undrained_ticks = 0u;

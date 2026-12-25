@@ -19226,9 +19226,15 @@ static bool test_pe_our_ams_waits_for_an_unread_message(void) {
 // INT_N go: the chip is pumped again all the same, the message in the FIFO is
 // answered, and the levels whose edges went with the block are taken.
 static bool test_tick_pumps_again_after_a_lost_interrupt_block(void) {
-    for(unsigned k = 0u; k < 2u; k++) {
-        UcsiPpm* ppm = mock_snk_ready();
+    for(unsigned k = 0u; k < 3u; k++) {
+        UcsiPpm* ppm = k == 2u ? mock_make_ppm_with_mode(UcsiPpmCcModeDrp, false) : mock_snk_ready();
         ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        if(k == 1u) {
+            // A source's Rp to be seen, or VBUS gone is a detach at once.
+            simulate_bc_lvl_changed(ppm, 0b10u);
+            g_mock_time_ms += 20;
+            ucsi_ppm_tick(ppm);
+        }
         g_mock_time_ms += 30;
         g_mock_int_n_low = true;
         g_mock_read_fail_reg = Fusb302RegInterruptA;
@@ -19239,6 +19245,12 @@ static bool test_tick_pumps_again_after_a_lost_interrupt_block(void) {
             simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
             run_wakeups(ppm, 5u);
             TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+        } else if(k == 2u) {
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
+            simulate_toggle_done(ppm, FUSB302_STATUS1A_TOGSS_SNKON_CC1);
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateUnattached);
+            run_wakeups(ppm, 5u);
+            TEST_ASSERT(ppm->tc_state == (int)UcsiPpmTcStateAttachWait);
         } else {
             g_mock_vbus_mv = 0u;
             simulate_vbus_changed(ppm, false);
@@ -19277,6 +19289,133 @@ static bool test_pe_waiting_request_timeout_reads_the_clock_once(void) {
             ucsi_ppm_free(ppm);
         }
     }
+    return true;
+}
+
+// An interrupt block of all ones is a lost one too: with INT_N high after it
+// the chip is pumped again and the message in the FIFO is answered. A block
+// whose read never began lost nothing.
+static bool test_tick_pumps_again_after_an_implausible_block(void) {
+    for(unsigned k = 0u; k < 2u; k++) {
+        UcsiPpm* ppm = mock_snk_ready();
+        simulate_bc_lvl_changed(ppm, 0b10u);
+        ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        g_mock_time_ms += 30;
+        if(k == 0u) {
+            uint8_t good[5];
+            for(uint8_t i = 0u; i < sizeof(good); i++) {
+                good[i] = g_mock_regs[Fusb302RegInterruptA + i];
+                g_mock_regs[Fusb302RegInterruptA + i] = 0xFFu;
+            }
+            ucsi_ppm_notify_fusb302_irq(ppm);
+            (ucsi_ppm_tick)(ppm);
+            for(uint8_t i = 0u; i < sizeof(good); i++) {
+                g_mock_regs[Fusb302RegInterruptA + i] = good[i];
+            }
+        } else {
+            g_mock_addr_nack_reg = Fusb302RegInterruptA;
+            g_mock_addr_nack_count = 1;
+            ucsi_ppm_notify_fusb302_irq(ppm);
+            (ucsi_ppm_tick)(ppm);
+        }
+        TEST_ASSERT(ppm->phy_unread);
+        TEST_ASSERT(ppm->phy_block_lost == (k == 0u));
+        TEST_ASSERT(ppm->phy_irq_retry_ms != 0u);
+        uint8_t stream[64];
+        const uint16_t header = make_partner_header_rev(PD_MSG_TYPE_GET_SINK_CAP, 0u, g_test_partner_msg_id, UCSI_PPM_SPEC_REV_3_0);
+        g_test_partner_msg_id = (uint8_t)((g_test_partner_msg_id + 1u) & 0x07u);
+        mock_fifo_load(stream, build_rx_stream(stream, FUSB302_RX_TOKEN_SOP, header, NULL, 0u));
+        mock_txns_reset();
+        run_wakeups(ppm, 5u);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(PD_MSG_TYPE_SINK_CAPS_DATA) >= 0);
+        TEST_ASSERT(!ppm->phy_unread && !ppm->phy_block_lost && ppm->phy_irq_retry_ms == 0u);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The chip unread for long, our AMS begun or asked for meanwhile: the engine
+// waits in Ready with no deadline running and no tick after tick, and both the
+// answer and ours go out once the read succeeds.
+static bool test_pe_our_ams_waits_out_a_long_unread(void) {
+    for(unsigned begun = 0u; begun < 2u; begun++) {
+        uint8_t ours = PD_MSG_TYPE_DR_SWAP;
+        UcsiPpm* ppm;
+        if(begun) {
+            ppm = mock_our_ams_begun(TestOursDrSwap, true, &ours);
+            g_mock_fifos_nack_count = 0;
+        } else {
+            ppm = mock_snk_ready();
+        }
+        ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+        g_mock_time_ms += 6;
+        g_mock_addr_nack_reg = Fusb302RegFifos;
+        g_mock_addr_nack_count = 1000;
+        mock_txns_reset();
+        simulate_pd_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+        g_mock_regs[Fusb302RegInterruptB] = 0;
+        if(!begun) TEST_ASSERT(ucsi_ppm_pe_request_dr_swap(ppm, true) == UcsiPpmStatusOk);
+        unsigned ticks = 0u;
+        for(const uint32_t end = g_mock_time_ms + 200u; g_mock_time_ms < end; ticks++) {
+            const uint32_t next = ucsi_ppm_next_timeout_ms(ppm);
+            TEST_ASSERT(next != 0u);
+            g_mock_time_ms += next < end - g_mock_time_ms ? next : end - g_mock_time_ms;
+            mock_txns_reset();
+            (ucsi_ppm_tick)(ppm);
+            TEST_ASSERT(ppm->pe_state == (int)UcsiPpmPeSnkReady);
+            TEST_ASSERT(find_fifo_burst_by_msg_type(ours) < 0);
+        }
+        TEST_ASSERT(ticks < 20u);
+        g_mock_addr_nack_count = 0;
+        TestCrossing seen = {0};
+        watch_crossing(ppm, ours, PD_MSG_TYPE_SINK_CAPS_DATA, 200u, &seen);
+        TEST_ASSERT(seen.answers == 1u && seen.ours == 1u && !seen.ours_before_answer);
+        ucsi_ppm_free(ppm);
+    }
+    return true;
+}
+
+// The collision past the last retry, and the partner's message that won the
+// bus cannot be read at first: no give-up is told before it is.
+static bool test_prl_give_up_waits_for_an_unread_message(void) {
+    uint8_t ours;
+    UcsiPpm* ppm = mock_our_ams_begun(TestOursDrSwap, false, &ours);
+    ppm->config.gpio_read_fusb302_int = mock_gpio_read_int_n;
+    for(unsigned i = 0u; i < 3u; i++) {
+        mock_txns_reset();
+        g_mock_time_ms++;
+        simulate_collision_alone(ppm);
+        TEST_ASSERT(find_fifo_burst_by_msg_type(ours) >= 0);
+    }
+    mock_txns_reset();
+    g_mock_time_ms++;
+    g_mock_addr_nack_reg = Fusb302RegFifos;
+    g_mock_addr_nack_count = 3;
+    simulate_collision_with_message(ppm, PD_MSG_TYPE_GET_SINK_CAP, NULL, 0);
+    g_mock_regs[Fusb302RegInterruptB] = 0;
+    TEST_ASSERT(ppm->phy_unread);
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeWaitForSoftResetAccept);
+    // Nothing of the protocol layer's asks for a tick meanwhile.
+    ppm->prl_tx_give_up_pending = true;
+    ppm->prl_tx_retry_pending = true;
+    ppm->prl_tx_retry_msg.ams_first = false;
+    ppm->prl_tx_refused = true;
+    ppm->prl_tx_write_at_ms = g_mock_time_ms - 100u;
+    TEST_ASSERT(ucsi_ppm_prl_next_timeout_ms(ppm) == UCSI_PPM_NO_TIMEOUT);
+    ppm->prl_tx_give_up_pending = false;
+    ppm->prl_tx_retry_pending = false;
+    ppm->prl_tx_refused = false;
+    TestCrossing seen = {0};
+    watch_crossing(ppm, ours, PD_MSG_TYPE_SINK_CAPS_DATA, 60u, &seen);
+    TEST_ASSERT(seen.answers == 1u && seen.ours == 1u && !seen.ours_before_answer);
+    TEST_ASSERT(ppm->pe_state != (int)UcsiPpmPeWaitForSoftResetAccept);
+    // With no contract there is no Ready to take a first message back to.
+    UcsiPpmPhyPdMsg first = {.header = PD_MSG_TYPE_DR_SWAP, .ams_first = true};
+    ppm->phy_unread = true;
+    TEST_ASSERT(!ucsi_ppm_pe_tx_may_write(ppm, &first));
+    ppm->pe_contract.in_place = false;
+    TEST_ASSERT(ucsi_ppm_pe_tx_may_write(ppm, &first));
+    ucsi_ppm_free(ppm);
     return true;
 }
 
@@ -20214,6 +20353,9 @@ static const TestEntry k_tests[] = {
     TEST_ENTRY(test_pe_our_ams_waits_for_an_unread_message),
     TEST_ENTRY(test_tick_pumps_again_after_a_lost_interrupt_block),
     TEST_ENTRY(test_pe_waiting_request_timeout_reads_the_clock_once),
+    TEST_ENTRY(test_tick_pumps_again_after_an_implausible_block),
+    TEST_ENTRY(test_pe_our_ams_waits_out_a_long_unread),
+    TEST_ENTRY(test_prl_give_up_waits_for_an_unread_message),
     TEST_ENTRY(test_tick_stops_pumping_on_a_bus_fault),
     TEST_ENTRY(test_phy_config_dump_reads_only_to_be_printed),
     TEST_ENTRY(test_reset_finishes_on_a_chip_error),
