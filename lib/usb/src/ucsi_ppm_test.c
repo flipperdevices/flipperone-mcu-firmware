@@ -19372,11 +19372,10 @@ static bool test_pe_pr_swap_ps_rdy_read_late_gets_no_more_time(void) {
     return true;
 }
 
-// tPSSourceOff runs from when the chip told of the Accept, received or of
-// ours delivered, to when it told of the PS_RDY, not between the reads: a
-// PS_RDY that came past it is Error Recovery with no supply, whether the tick
-// looked at the timer before or not; one that came in time and was read past
-// it goes on.
+// tPSSourceOff may run out anywhere in 750..920 ms from when the chip told of
+// the Accept, received or of ours delivered. A PS_RDY read before 900 ms, the
+// tick not having seen the timer out, goes on. One read later gives no supply,
+// however old the stamp it is read under: that may be of another interrupt.
 static bool test_pe_pr_swap_ps_rdy_past_ps_source_off_gives_no_supply(void) {
     static const struct {
         uint16_t accept_lag; // the Accept or its GoodCRC read that late
@@ -19386,12 +19385,13 @@ static bool test_pe_pr_swap_ps_rdy_past_ps_source_off_gives_no_supply(void) {
     } cases[] = {
         {0u, 799u, 0u, true},
         {0u, 799u, 2u, true},
-        {10u, 799u, 0u, true},
-        {0u, 800u, 0u, false},
-        {0u, 801u, 0u, false},
+        {0u, 899u, 0u, true},
+        {10u, 899u, 0u, true},
+        {0u, 900u, 0u, false},
+        {10u, 900u, 0u, false},
+        {0u, 799u, 101u, false},
+        {0u, 799u, 126u, false},
         {0u, 950u, 0u, false},
-        {0u, 801u, 5u, false},
-        {10u, 805u, 0u, false},
     };
     for(unsigned ours = 0u; ours < 2u; ours++) {
         for(unsigned i = 0u; i < COUNT_OF(cases); i++) {
