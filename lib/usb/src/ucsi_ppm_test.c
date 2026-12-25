@@ -19401,6 +19401,7 @@ static bool test_pe_pr_swap_ps_rdy_past_ps_source_off_gives_no_supply(void) {
             g_mock_irq_age_us = 0u;
             if(ours != 0u) {
                 simulate_pd_message(ppm, PD_MSG_TYPE_PR_SWAP, NULL, 0);
+                g_mock_time_ms += 5u; // the Accept on its way
             } else {
                 TEST_ASSERT(ucsi_ppm_pe_request_pr_swap_to_source(ppm) == UcsiPpmStatusOk);
             }

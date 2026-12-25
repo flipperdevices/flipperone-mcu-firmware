@@ -69,6 +69,7 @@
 // it, and an unbounded wait leaves a port that a replug does not revive.
 #define UCSI_PPM_PE_HARD_RESET_COMPLETE_MS 20u
 #define UCSI_PPM_PE_PS_SOURCE_OFF_MS   800u // tPSSourceOff, 750..920 ms from the Accept's GoodCRC
+#define UCSI_PPM_PE_PS_SOURCE_OFF_MAX_MS 900u // a PS_RDY read later is not taken, the tick late or not
 #define UCSI_PPM_PE_PS_SOURCE_ON_MS    480u // tPSSourceOn
 // Empirical: right after a termination flip (SWITCHES0) the FUSB302 NACKs
 // FIFOS writes, and a PD_RESET does not cure it. The spec has no value.
@@ -2181,10 +2182,9 @@ static void pe_handle_control_message(UcsiPpm* ppm, uint8_t type) {
         break;
     case(int)UcsiPpmPePrSwapSnkWaitForSourceOff:
         if(type == PD_MSG_TYPE_PS_RDY && !ppm->pe_pr_swap_snk_source_off) {
-            // Too late when it came, whether or not a tick has seen the timer
-            // out. Signed: what is read with our Accept's GoodCRC may be told
-            // of before the timer started.
-            if((int32_t)(ppm->phy_heard_at_ms - ppm->pe_timer_start_ms) >= (int32_t)UCSI_PPM_PE_PS_SOURCE_OFF_MS) {
+            // By the time of the read: phy_heard_at_ms says when it came at
+            // the earliest, and may be of another interrupt.
+            if(pe_timer_expired(ppm, UCSI_PPM_PE_PS_SOURCE_OFF_MAX_MS)) {
                 pe_error_recovery(ppm, "partner's ps_rdy past tPSSourceOff");
                 break;
             }

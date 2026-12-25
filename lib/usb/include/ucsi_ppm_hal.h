@@ -18,8 +18,8 @@ typedef uint32_t (*UcsiPpmTimeMsFn)(void* ctx);
 
 /** Microseconds since INT_N fell with what the chip still holds: the first
  * fall since the pin was last read high, inside a pass or between two; 0 with
- * none. Deadlines of a PR_Swap run from it. Optional: without it a message is
- * as old as the pass that reads it. */
+ * none. A message in the chip came no earlier; PR_Swap deadlines start there.
+ * Optional: without it a message is as old as the pass that reads it. */
 typedef uint32_t (*UcsiPpmIrqAgeUsFn)(void* ctx);
 
 typedef void (*UcsiPpmAlertFn)(void* ctx);
