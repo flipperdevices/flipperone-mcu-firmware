@@ -83,7 +83,7 @@ The core's hooks run on the worker thread, inside a tick or a host command; the 
 
 The pubsub delivers connector state and contract changes on the worker thread; the service logs them. The input voltage threshold comes with the sink limits, not from these events: the charger derives it from the VBUS present when the adapter appeared, always 5 V, and never revisits it, so the service sets it from the voltage of each set. The floor while VBUS moves keeps a threshold from a higher voltage from cutting the input for the length of a move down.
 
-A limit the charger did not take (the current, the threshold or the optimisation switch) stays owed: the service writes it again from a timer, 100 ms later and then at doubling intervals up to 5 s, with whatever the latest value is by then, until it lands.
+A limit the charger did not take (the current, the threshold or the optimisation switch) stays owed: the service writes it again from a timer, 100 ms later and then at doubling intervals up to 5 s, with whatever the latest value is by then, until it lands. A set replaced while it is being written, a detach's for one, is given up at its next step and not reported as applied: the limit is never raised for a source that has gone.
 
 ## 7. The device's policy
 

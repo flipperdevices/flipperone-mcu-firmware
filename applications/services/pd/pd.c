@@ -427,6 +427,15 @@ static bool pd_handle_reset_config(Pd* instance) {
     return true;
 }
 
+// A set published since the slots were taken: the one being written is not
+// this source's any more, and the new set's apply is on its way.
+static bool pd_input_limits_replaced(Pd* instance) {
+    FURI_CRITICAL_ENTER();
+    const bool replaced = instance->input_limits_dirty != 0u;
+    FURI_CRITICAL_EXIT();
+    return replaced;
+}
+
 // The source's own limit first, and more than that only once ICO is on to look
 // for it, VINDPM set: refused either, the charger stays at the limit. The
 // raise starts ICO's search, as any change of the limit does.
@@ -449,7 +458,9 @@ static void pd_apply_input_limits(Pd* instance) {
             FURI_LOG_W(TAG, "ico disable failed");
             failed |= PD_INPUT_LIMIT_CURRENT;
         }
-        if(!power_bq2579x_set_input_current_limit_ma(instance->power, limit_ma)) {
+        if(pd_input_limits_replaced(instance)) {
+            failed |= PD_INPUT_LIMIT_CURRENT;
+        } else if(!power_bq2579x_set_input_current_limit_ma(instance->power, limit_ma)) {
             FURI_LOG_W(TAG, "input limit %u mA failed", limit_ma);
             failed |= PD_INPUT_LIMIT_CURRENT;
         }
@@ -463,11 +474,15 @@ static void pd_apply_input_limits(Pd* instance) {
             failed |= PD_INPUT_LIMIT_VOLTAGE;
         }
     }
+    // The charger calls above and the enable wait for its bus, a detach may
+    // come meanwhile: looked at before each step up.
     if((dirty & PD_INPUT_LIMIT_CURRENT) && ico_ma != 0u) {
-        if(failed) {
+        if(failed || pd_input_limits_replaced(instance)) {
             failed |= PD_INPUT_LIMIT_CURRENT;
         } else if(!power_bq2579x_ico_enable(instance->power, true)) {
             FURI_LOG_W(TAG, "ico enable failed, input limit stays at %u mA", limit_ma);
+            failed |= PD_INPUT_LIMIT_CURRENT;
+        } else if(ico_ma != limit_ma && pd_input_limits_replaced(instance)) {
             failed |= PD_INPUT_LIMIT_CURRENT;
         } else if(ico_ma != limit_ma && !power_bq2579x_set_input_current_limit_ma(instance->power, ico_ma)) {
             FURI_LOG_W(TAG, "input limit %u mA for ico failed", ico_ma);
