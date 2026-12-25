@@ -74,8 +74,9 @@ void example(void) {
     config.identity.hw_version = (uint8_t)furi_hal_version_get_hw_version();
     config.identity.fw_version = 1;
 
-    UsbPd* pd = usb_pd_alloc(&config); // spawns the thread, brings up FUSB302
-    furi_check(pd);
+    UsbPd* pd = usb_pd_alloc(&config);
+    // Subscribe to usb_pd_get_pubsub(pd) here, before the first event.
+    furi_check(usb_pd_start(pd)); // starts the thread, brings up FUSB302
 }
 ```
 

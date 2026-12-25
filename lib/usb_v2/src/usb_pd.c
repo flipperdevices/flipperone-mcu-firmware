@@ -724,27 +724,29 @@ UsbPd* usb_pd_alloc(const UsbPdConfig* config) {
     // PD runs on millisecond deadlines (tReceive 1.1 ms for our GoodCRC); at
     // Normal the worker waits out the time slices of busy services.
     furi_thread_set_priority(instance->thread, FuriThreadPriorityHigh);
-    furi_thread_start(instance->thread);
-
-    furi_event_flag_wait(instance->init_flag, USB_PD_INIT_FLAG_DONE, FuriFlagWaitAny, FuriWaitForever);
-
-    if(!instance->init_ok) {
-        furi_thread_join(instance->thread);
-        furi_thread_free(instance->thread);
-        furi_event_flag_free(instance->init_flag);
-        furi_pubsub_free(instance->pubsub);
-        free(instance);
-        return NULL;
-    }
 
     return instance;
+}
+
+bool usb_pd_start(UsbPd* instance) {
+    furi_check(instance);
+    furi_check(!instance->init_ok);
+
+    furi_thread_start(instance->thread);
+    furi_event_flag_wait(instance->init_flag, USB_PD_INIT_FLAG_DONE, FuriFlagWaitAny, FuriWaitForever);
+    if(!instance->init_ok) {
+        furi_thread_join(instance->thread);
+    }
+    return instance->init_ok;
 }
 
 void usb_pd_free(UsbPd* instance) {
     furi_check(instance);
 
-    furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventStop);
-    furi_thread_join(instance->thread);
+    if(instance->init_ok) {
+        furi_event_loop_set_custom_event(instance->event_loop, UsbPdLoopEventStop);
+        furi_thread_join(instance->thread);
+    }
     furi_thread_free(instance->thread);
 
     furi_event_flag_free(instance->init_flag);

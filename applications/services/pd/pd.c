@@ -651,12 +651,16 @@ static Pd* pd_alloc(void) {
     UsbPdConfig config;
     pd_config_fill(instance, &config);
 
+    // Known and subscribed to before the worker runs its first tick. Never
+    // unsubscribed: the service lives as long as the system.
     instance->usb_pd = usb_pd_alloc(&config);
-    if(instance->usb_pd) {
-        // Never unsubscribed: the service lives as long as the system.
-        furi_pubsub_subscribe(usb_pd_get_pubsub(instance->usb_pd), pd_usb_pd_event, instance);
-    } else {
+    FuriPubSub* pubsub = usb_pd_get_pubsub(instance->usb_pd);
+    FuriPubSubSubscription* subscription = furi_pubsub_subscribe(pubsub, pd_usb_pd_event, instance);
+    if(!usb_pd_start(instance->usb_pd)) {
         FURI_LOG_E(TAG, "Failed to initialize PD stack");
+        furi_pubsub_unsubscribe(pubsub, subscription);
+        usb_pd_free(instance->usb_pd);
+        instance->usb_pd = NULL;
         pd_no_stack_input_limit(instance);
     }
 

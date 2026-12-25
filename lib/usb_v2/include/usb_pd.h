@@ -223,9 +223,14 @@ typedef struct {
  * required callbacks and the identity. */
 void usb_pd_config_init_default(UsbPdConfig* config);
 
-/** Start the worker and bring up the FUSB302. Blocks until that is done.
- * @return NULL if the bring-up failed (I2C error, config the core refuses). */
+/** Nothing runs and no callback is called before usb_pd_start, so the caller
+ * can store the instance and subscribe to its pubsub first. */
 UsbPd* usb_pd_alloc(const UsbPdConfig* config);
+
+/** Start the worker and bring up the FUSB302. Blocks until that is done.
+ * @return false if the bring-up failed (I2C error, config the core refuses):
+ * usb_pd_free is all that is left to call. */
+bool usb_pd_start(UsbPd* instance);
 
 /** Stop the worker and free everything; blocks until the thread has joined.
  * An attached partner is fine: the chip is left with open terminations. */
