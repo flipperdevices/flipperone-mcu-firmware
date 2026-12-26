@@ -5,6 +5,7 @@
 #include <host/host.h>
 #include <updater/updater.h>
 #include <furi_hal_otp.h>
+#include <furi_hal_otp_names.h>
 
 #define TAG "SystemMenu"
 

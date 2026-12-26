@@ -31,9 +31,6 @@ typedef struct __attribute__((packed)) {
 #define FURI_HAL_OTP_PUBLIC_SIZE  64 /**< X || Y */
 #define FURI_HAL_OTP_SIGN_SIZE    64 /**< r || s */
 
-/** The volume label of the bootrom's USB drive, from the white label */
-#define FURI_HAL_OTP_USB_VOLUME_LABEL "FlipOneMCU"
-
 typedef enum {
     FuriHalOtpCurveSecp256r1 = 1, /**< ECDSA P-256 with SHA-256 */
 } FuriHalOtpCurve;
