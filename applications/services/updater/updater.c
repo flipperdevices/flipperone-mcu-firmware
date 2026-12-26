@@ -681,15 +681,15 @@ static bool updater_staged_image_valid(size_t base) {
     return base != 0 && furi_hal_flash_get_image_version(furi_hal_flash_get_read_ptr(base), &version);
 }
 
-bool updater_has_staged_image(Updater* updater) {
+bool updater_has_staged_image(Updater* updater, UpdaterSide side) {
     furi_check(updater);
-    return updater_staged_image_valid(updater->staged_base);
+    return updater->owner == side && updater_staged_image_valid(updater->staged_base);
 }
 
-void updater_activate(Updater* updater) {
+void updater_activate(Updater* updater, UpdaterSide side) {
     furi_check(updater);
     size_t base = updater->staged_base;
-    if(!updater_staged_image_valid(base)) {
+    if(updater->owner != side || !updater_staged_image_valid(base)) {
         FURI_LOG_E(TAG, "No bootable staged image");
         return;
     }

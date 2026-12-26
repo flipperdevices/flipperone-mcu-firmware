@@ -159,7 +159,7 @@ The backlight goes off after its timeout, 10 seconds by default; buttons wake it
 
 An update goes as described in [FirmwareUpdate.md](FirmwareUpdate.md) up to *Done*. Then `BOOT_STAGED` restarts the board into the new image.
 
-An update belongs to the side that started it, USB or GPIO, from *start* until *Idle*. The board refuses the other side's updater writes over USB and ignores them over I²C, and `BOOT_STAGED` boots only an image staged over USB. The other side may take over with *abort*, which also discards an image that is staged and waits for its boot, when the state is not *Busy* and for 30 seconds the owner has written nothing to the updater and the state has not changed.
+An update belongs to the side that started it, USB or GPIO, from *start* until *Idle*. The board refuses the other side's updater writes over USB and ignores them over I²C, and each side boots only the image it staged itself. The other side may take over with *abort*, which also discards an image that is staged and waits for its boot, when the state is not *Busy* and for 30 seconds the owner has written nothing to the updater and the state has not changed.
 
 ## Example
 

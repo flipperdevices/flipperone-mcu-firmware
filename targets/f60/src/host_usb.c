@@ -175,7 +175,7 @@ static const HostUsbRegisters host_usb_registers[] = {
     {.address = I2C_BACKLIGHT_REG_BASE, .length = 6, .readable = true, .writable = true},
     {.address = I2C_UPDATER_STATUS_REG_ADDRESS, .length = 14, .readable = true},
     {.address = I2C_UPDATER_CMD_REG_ADDRESS, .length = 2, .writable = true},
-    {.address = I2C_UPDATER_NEW_FW_CRC_REG_ADDRESS, .length = 4, .readable = true, .writable = true},
+    {.address = I2C_UPDATER_NEW_FW_CRC_REG_ADDRESS, .length = 4, .writable = true},
     {.address = I2C_UPDATER_DATA_ADDRESS, .length = I2C_UPDATER_DATA_LEN, .writable = true},
 };
 
@@ -505,9 +505,8 @@ static bool host_usb_register_write(HostUsb* instance, const tusb_control_reques
     return true;
 }
 
-// A staged image keeps its update's owner
 static bool host_usb_has_staged_image(HostUsb* instance) {
-    return instance->callback && updater_has_staged_image(instance->updater) && updater_accepts(instance->updater, UpdaterSideLocal, UpdaterCommandNone);
+    return instance->callback && updater_has_staged_image(instance->updater, UpdaterSideLocal);
 }
 
 static bool host_usb_request_data(HostUsb* instance, const tusb_control_request_t* request) {
@@ -597,7 +596,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
     case CONTROL_STAGE_ACK:
         // The program has its answer
         if(request->bRequest == HostUsbRequestBootStaged && host_usb_has_staged_image(instance)) {
-            updater_activate(instance->updater);
+            updater_activate(instance->updater, UpdaterSideLocal);
         }
         return true;
     default:

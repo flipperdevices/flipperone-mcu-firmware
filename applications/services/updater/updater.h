@@ -101,18 +101,19 @@ bool updater_accepts(Updater* updater, UpdaterSide side, UpdaterCommand command)
  * @brief Whether the last update staged an image that can be booted.
  *
  * @param updater Updater instance.
+ * @param[in] side Who asks: the image belongs to the side that wrote it.
  * @return true if updater_activate() would switch to it.
  */
-bool updater_has_staged_image(Updater* updater);
+bool updater_has_staged_image(Updater* updater, UpdaterSide side);
 
 /**
  * @brief Boot the image the last update staged, as a flash-update boot.
  *
- * Returns only when nothing is staged, or the slot holds no valid image.
+ * Returns only when this side has nothing staged, or the slot holds no valid image.
  *
  * @param updater Updater instance.
  */
-void updater_activate(Updater* updater);
+void updater_activate(Updater* updater, UpdaterSide side);
 
 /** Whether the other slot holds a bought image no update rewrote in this boot */
 bool updater_can_rollback(Updater* updater);

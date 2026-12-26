@@ -223,7 +223,7 @@ static void host_set_reset_response_internal(Host* instance, HostResetResponse r
 // Armed by the host, and there is an image to switch to: the mode outlives a
 // later update that fails or is aborted.
 static bool host_switch_armed(Host* instance) {
-    return instance->reset_response == HostResetResponseResetMcu && updater_has_staged_image(instance->updater);
+    return instance->reset_response == HostResetResponseResetMcu && updater_has_staged_image(instance->updater, UpdaterSideI2c);
 }
 
 // The host is down at the states the kernel sends once its devices are shut
@@ -261,7 +261,7 @@ static void host_down_timer_callback(void* context) {
 
     if(armed) {
         HOST_RESTART_MARKER = restarting ? HOST_RESTART_MARKER_MAGIC : 0;
-        updater_activate(instance->updater);
+        updater_activate(instance->updater, UpdaterSideI2c);
         HOST_RESTART_MARKER = 0;
         // Returns only if the staged image went away meanwhile: a restarting
         // host still expects to come back.
