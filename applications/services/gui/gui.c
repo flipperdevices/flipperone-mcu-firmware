@@ -81,6 +81,7 @@ struct Gui {
     // plus the popup menu overlay used to decide between the fast (direct
     // blit, menu hidden) and the Clay-composited (menu on top) render paths.
     const uint8_t* pending_frame;
+    const View* pending_frame_view; // NULL: any
 
     // TODO: keeping a direct pointer to a concrete overlay (PopupMenu) here is
     // bad practice, but it saves us a lot of CPU time by enabling the fast
@@ -176,16 +177,21 @@ static GuiFrameBase gui_frame_base(Gui* gui) {
     return base;
 }
 
+static bool gui_frame_view_is_shown(Gui* gui, const View* view) {
+    return !view || gui_frame_base(gui).view == view;
+}
+
 static void gui_redraw(Gui* gui) {
     furi_assert(gui);
     gui_lock(gui);
 
     /* A full-screen frame pushed via gui_push_frame() is blitted straight into
-     * the canvas, bypassing Clay, when nothing (e.g. the power menu) needs to
-     * be drawn on top of it. */
+     * the canvas, bypassing Clay, when its view is the one on screen and nothing
+     * (e.g. the power menu) needs to be drawn on top of it. */
     const uint8_t* frame = gui->pending_frame;
     gui->pending_frame = NULL;
-    const bool fast_frame = (frame != NULL && (gui->menu == NULL || !popup_menu_is_visible(gui->menu)));
+    const bool fast_frame =
+        (frame != NULL && gui_frame_view_is_shown(gui, gui->pending_frame_view) && (gui->menu == NULL || !popup_menu_is_visible(gui->menu)));
 
     if(fast_frame) {
         size_t size = canvas_get_width(gui->render_canvas) * canvas_get_height(gui->render_canvas);
@@ -579,15 +585,21 @@ size_t gui_get_height(Gui* gui) {
     return canvas_get_height(gui->render_canvas);
 }
 
-void gui_push_frame(Gui* gui, const uint8_t* data) {
+void gui_push_frame(Gui* gui, const View* view, const uint8_t* data) {
     furi_check(gui);
     furi_check(data);
 
     gui_lock(gui);
-    gui->pending_frame = data;
+    const bool shown = gui_frame_view_is_shown(gui, view);
+    if(shown) {
+        gui->pending_frame = data;
+        gui->pending_frame_view = view;
+    }
     gui_unlock(gui);
 
-    gui_update(gui);
+    if(shown) {
+        gui_update(gui);
+    }
 }
 
 void gui_clear_frame(Gui* gui) {

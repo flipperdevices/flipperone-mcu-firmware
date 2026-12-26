@@ -75,10 +75,14 @@ size_t gui_get_height(Gui* gui);
  * display, bypassing Clay; otherwise it is composited via Clay under the
  * overlay.
  *
+ * A frame of a view that is disabled or covered by another opaque view is dropped
+ * without a redraw: keep it in the view's model too, for the redraw that shows the
+ * view again. NULL as the view shows the frame over whatever is on screen.
+ *
  * The pointer is only used transiently (copied out during the next redraw), so
  * the caller must keep it valid until then.
  */
-void gui_push_frame(Gui* gui, const uint8_t* data);
+void gui_push_frame(Gui* gui, const View* view, const uint8_t* data);
 
 /**
  * Drop the pending full-screen frame (if any) and request a redraw.
