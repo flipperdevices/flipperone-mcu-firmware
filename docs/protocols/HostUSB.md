@@ -128,7 +128,7 @@ An event is 8 bytes. One read can return several, so read with a buffer of a mul
 | 2 | `STATE` | 1 if events were lost since the last `STATE`, else 0 | Uptime, ms |
 | 3 | `PRESS` | Button number | Uptime, ms |
 | 4 | `RELEASE` | Button number | Uptime, ms |
-| 5 | `FRAME` | 0 shown, 1 skipped | Frame ID |
+| 5 | `FRAME` | 0 shown, or covered by an app the user runs on the board; 1 skipped | Frame ID |
 | 6 | `CLOSED` | Close reason | 0 |
 
 When a program does not read, the queue fills and new events are lost. The queue holds at most one `STATE`, always with current values, and keeps a place for `CLOSED`. After a `STATE` with code 1 take the held buttons from its `buttons`, and do not wait for a `FRAME` event that may be among the lost ones. `CLOSED` does not come after `CLOSE` or a USB reset, suspend or unplug.

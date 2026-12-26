@@ -586,10 +586,11 @@ static bool host_usb_driver_deinit(void) {
 static void host_usb_driver_reset(uint8_t rhport) {
     UNUSED(rhport);
     HostUsb* instance = &host_usb;
-    host_usb_close(instance, HostUsbCloseReasonBus);
-    host_usb_events_clear(instance);
+    // First: the controller has closed them, the end of the session must not arm one
     instance->out = (HostUsbEndpoint){0};
     instance->in = (HostUsbEndpoint){0};
+    host_usb_close(instance, HostUsbCloseReasonBus);
+    host_usb_events_clear(instance);
 }
 
 static uint16_t host_usb_driver_open(uint8_t rhport, const tusb_desc_interface_t* interface, uint16_t max_length) {
