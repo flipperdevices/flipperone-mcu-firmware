@@ -18,7 +18,7 @@ targets/
     └── target.cmake      fw_base(f2), without the hardware it does not have
 ```
 
-`f1` and `f2` are the Flipper One. `f60` is flipctl: a display and buttons, on the header of a Raspberry Pi or on a USB port, with no battery and no main board.
+`f1` and `f2` are the Flipper One. `f60` is FlipCTL: a display and buttons, on the header of a Raspberry Pi or on a USB port, with no battery and no main board.
 
 The directory name is the target name and must look like `f<number>`; the number is what `version.c` reports as `TARGET`.
 

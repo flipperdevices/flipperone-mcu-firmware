@@ -147,7 +147,7 @@ def flipctl_attached():
         from serial.tools import list_ports  # type: ignore
 
         return any((port.vid, port.pid) == (MCU_VID, constants.FLIPCTL_PID) for port in list_ports.comports())
-    return bool(glob.glob("/dev/serial/by-id/*_flipctl_*-if00*"))
+    return bool(glob.glob("/dev/serial/by-id/*_FlipCTL_*-if00*"))
 
 
 def find(role):

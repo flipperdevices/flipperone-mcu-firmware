@@ -1,4 +1,4 @@
-# flipctl: a display and buttons for a Raspberry Pi header or a USB port
+# FlipCTL: a display and buttons for a Raspberry Pi header or a USB port
 fw_base(f2)
 
 fw_remove(
