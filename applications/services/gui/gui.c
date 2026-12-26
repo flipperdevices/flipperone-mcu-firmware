@@ -594,6 +594,9 @@ void gui_push_frame(Gui* gui, const View* view, const uint8_t* data) {
     if(shown) {
         gui->pending_frame = data;
         gui->pending_frame_view = view;
+    } else if(gui->pending_frame_view == view) {
+        // Replaced by this one: not to be drawn when the view is back
+        gui->pending_frame = NULL;
     }
     gui_unlock(gui);
 
