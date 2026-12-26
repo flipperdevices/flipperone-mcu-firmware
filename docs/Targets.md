@@ -51,7 +51,7 @@ Use `<>` for everything under `targets/`, SDK headers included.
 
 ### Services, apps and CLI commands
 
-What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`.
+What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`. `FLIPPER_I2C_REGISTER_OWNERS` in that file must name only services the board runs: the I²C interface starts once each of them is up, and nothing reports one that never comes.
 
 The rest of what depends on the board is in these files, and a board replaces them the same way:
 
