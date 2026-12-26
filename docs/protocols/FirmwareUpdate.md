@@ -46,7 +46,7 @@ Firmware versions are reported as two registers, the two halves of the image's v
 
 ## Sequence
 
-1. **Idle.** Read the status. If it is not *Idle* (0), send *abort* and wait for *Idle*.
+1. **Idle.** Read the status. If it is not *Idle* (0), send *abort* and wait for *Idle*. On flipctl the MCU may ignore it: the update belongs to a program on USB ([HostUSB.md](HostUSB.md#registers)).
 2. **Parameters.** Write the image CRC (`0xF020`) and the block count (`0xF022`). Both are accepted only while *Idle*.
 3. **Start.** Write command 1. The state goes *Busy* (2) while the inactive slot is erased, then *Running* (1). Erasing can take up to two minutes.
 4. **Blocks.** For each block, from 0 up and in order: wait for *Running*, then write the whole frame to `0xF040` in one transaction: 256 data bytes, the block index and the block's CRC, both 16-bit little-endian. The state is *Busy* while the MCU writes the block.

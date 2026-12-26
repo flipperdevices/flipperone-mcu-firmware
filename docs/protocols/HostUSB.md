@@ -2,9 +2,6 @@
 
 An application on a computer or a Raspberry Pi draws on the flipctl board's display and reads its buttons over USB.
 
-> [!NOTE]
-> Not implemented yet: the updater registers and `BOOT_STAGED`.
-
 ## Counterpart
 
 - The flipctl service, which runs on the system the board is plugged into.
@@ -73,7 +70,7 @@ Vendor requests to the interface: `bmRequestType` is `0x41` for OUT and `0xC1` f
 - `OPEN` is refused when the board does not support the version; `INFO` tells which one it speaks.
 - `CLOSE` outside a session does nothing and succeeds.
 - `REG_WRITE` succeeds when the board has accepted the values; they apply a moment later.
-- `BOOT_STAGED` disconnects the device, so the request itself may end in an error.
+- `BOOT_STAGED` is refused without an image staged over USB. It disconnects the device, so the request itself may end in an error.
 
 `INFO`:
 
@@ -162,7 +159,7 @@ The backlight goes off after its timeout, 10 seconds by default; buttons wake it
 
 An update goes as described in [FirmwareUpdate.md](FirmwareUpdate.md) up to *Done*. Then `BOOT_STAGED` restarts the board into the new image.
 
-An update belongs to the side that started it, USB or GPIO, from *start* until *Idle*. The board refuses the other side's updater writes, and `BOOT_STAGED` boots only an image staged over USB. The other side may take over with *abort* once the owner has written nothing to the updater for 30 seconds and the state is not *Busy*.
+An update belongs to the side that started it, USB or GPIO, from *start* until *Idle*. The board refuses the other side's updater writes, and `BOOT_STAGED` boots only an image staged over USB. The other side may take over with *abort* when the state is not *Busy* and for 30 seconds the owner has written nothing to the updater and the state has not changed.
 
 ## Example
 

@@ -21,6 +21,9 @@
 
 #define UPDATER_CUSTOM_EVENT_ERROR (1 << 0)
 
+// Without a sign of life from the owner of an update, the other side may abort it
+#define UPDATER_OWNER_TIMEOUT_MS (30000)
+
 // Switch-in-progress marker: set before a flash-update boot, cleared by the
 // image that boots next. POWMAN scratch survives every reset but power-on.
 #define UPDATER_SWITCH_MARKER       (powman_hw->scratch[0])
@@ -63,6 +66,10 @@ struct Updater {
     size_t inactive_partition_size;
     uint8_t first_sector_buf[FLASH_SECTOR_SIZE];
 
+    // The side whose update this is, None while Idle. Written by the updater thread.
+    volatile UpdaterSide owner;
+    volatile uint32_t owner_alive_at;
+
     // Set by the I2C ISR callbacks, read and cleared by the event loop thread
     volatile uint32_t isr_error;
     bool update_supported;
@@ -90,6 +97,7 @@ typedef struct {
         UpdaterMessageWriteBlockDone,
         UpdaterMessageRollback,
     } type;
+    UpdaterSide side; // of Start and Abort
     union {
         struct {
             FuriApiLock lock;
@@ -104,6 +112,25 @@ typedef struct {
         } block;
     };
 } UpdaterMessage;
+
+bool updater_accepts(Updater* updater, UpdaterSide side, UpdaterCommand command) {
+    furi_check(updater);
+    const UpdaterSide owner = updater->owner;
+    if(owner == UpdaterSideNone || owner == side) {
+        return true;
+    }
+    return command == UpdaterCommandAbort && updater->state != UpdaterStateBusy &&
+           furi_get_tick() - updater->owner_alive_at >= furi_ms_to_ticks(UPDATER_OWNER_TIMEOUT_MS);
+}
+
+// For the write callbacks. A write of the owner counts as a sign of life.
+static UpdaterSide updater_write_side(Updater* updater) {
+    const UpdaterSide side = i2c_registers_write_is_local() ? UpdaterSideLocal : UpdaterSideI2c;
+    if(updater->owner == side) {
+        updater->owner_alive_at = furi_get_tick();
+    }
+    return side;
+}
 
 // ISR queue put: overflow records an error instead of crashing
 static void __isr __not_in_flash_func(updater_message_queue_put_from_isr)(Updater* updater, const UpdaterMessage* msg) {
@@ -120,6 +147,9 @@ static void __isr __not_in_flash_func(updater_on_i2c_crc_reg_write)(void* contex
     UNUSED(address);
     Updater* updater = context;
     furi_check(updater);
+    if(!updater_accepts(updater, updater_write_side(updater), UpdaterCommandNone)) {
+        return;
+    }
 
     const UpdaterMessage msg = {
         .type = UpdaterMessageSetCrc,
@@ -132,6 +162,9 @@ static void __isr __not_in_flash_func(updater_on_i2c_blocks_reg_write)(void* con
     UNUSED(address);
     Updater* updater = context;
     furi_check(updater);
+    if(!updater_accepts(updater, updater_write_side(updater), UpdaterCommandNone)) {
+        return;
+    }
 
     const UpdaterMessage msg = {
         .type = UpdaterMessageSetSize,
@@ -149,9 +182,14 @@ static void __isr __not_in_flash_func(updater_on_i2c_command_reg_write)(void* co
     if(value != UpdaterCommandStart && value != UpdaterCommandAbort) {
         return;
     }
+    const UpdaterSide side = updater_write_side(updater);
+    if(!updater_accepts(updater, side, value)) {
+        return;
+    }
 
     const UpdaterMessage msg = {
         .type = (value == UpdaterCommandStart) ? UpdaterMessageStartUpdate : UpdaterMessageAbortUpdate,
+        .side = side,
     };
     updater_message_queue_put_from_isr(updater, &msg);
 }
@@ -163,6 +201,9 @@ static bool __isr __not_in_flash_func(updater_on_i2c_data_write)(void* context, 
     furi_check(updater);
 
     if((size_t)offset + length > sizeof(updater->i2c_rx.raw)) {
+        return false;
+    }
+    if(!updater_accepts(updater, updater_write_side(updater), UpdaterCommandNone)) {
         return false;
     }
 
@@ -211,6 +252,7 @@ static void updater_state_change(Updater* updater, UpdaterState new_state, Updat
     furi_check(updater);
     if(updater->state != new_state) {
         updater->state = new_state;
+        updater->owner_alive_at = furi_get_tick();
         if(new_state == UpdaterStateError) {
             updater_unstage(updater);
         }
@@ -416,6 +458,7 @@ static void updater_abort_update(Updater* updater) {
     updater->update_params.crc_set = false;
     updater->update_params.size_set = false;
     updater->update_params.blocks = 0;
+    updater->owner = UpdaterSideNone;
     updater_state_change(updater, UpdaterStateIdle, UpdaterErrorNone);
 }
 
@@ -464,11 +507,14 @@ static void updater_handle_message(Updater* updater, const UpdaterMessage* msg) 
     switch(msg->type) {
     case UpdaterMessageStartUpdate:
         if(updater->state == UpdaterStateIdle) {
+            updater->owner_alive_at = furi_get_tick();
+            updater->owner = msg->side;
             updater_start_update(updater);
         }
         break;
     case UpdaterMessageAbortUpdate:
-        if(updater->state != UpdaterStateIdle) {
+        // Checked again: a start may have come before it
+        if(updater->state != UpdaterStateIdle && updater_accepts(updater, msg->side, UpdaterCommandAbort)) {
             updater_abort_update(updater);
         }
         break;
