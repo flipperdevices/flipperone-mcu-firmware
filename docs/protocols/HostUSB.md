@@ -102,9 +102,9 @@ A frame is a 16-byte header and its payload, sent to bulk OUT as one stream. Tra
 
 The board shows a frame only when it is complete. While it has no free buffer it stops accepting data, and the write takes longer. A program that draws faster than that should skip to its newest frame before starting a write.
 
-A raw frame from a Mac is on the display about 75 ms after the start of the write, an LZ4 one of a simple screen after about 10 ms.
+Measured with a Mac, not guaranteed: a raw frame is on the display about 75 ms after the start of the write, an LZ4 one of a simple screen after about 10 ms.
 
-- **A frame that cannot be shown,** of an unknown format or with a payload that does not decode to a whole frame, is skipped and reported in the `FRAME` event. Reserved bytes are ignored.
+- **A frame that cannot be shown,** of an unknown format or with a payload that does not decode to a whole frame, is skipped and reported in the `FRAME` event, which may come before that of an earlier frame still to be shown. Reserved bytes are ignored.
 - **A broken header,** with a wrong magic or length, closes the session: the board cannot find the next frame.
 - **A write that failed or timed out** leaves part of a frame in the board. Send `OPEN` before the next frame.
 
@@ -155,7 +155,7 @@ Two combinations act in hardware whatever the program does: Left and Back held t
 
 Any other address is refused.
 
-The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and the board clears a bit set over USB when the session closes. Every change of the level is written to flash, so do not animate it.
+The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and when the session that set it closes, the board clears the bit, also if the host on the header had set it too. Every change of the level is written to flash, so do not animate it.
 
 An update goes as described in [FirmwareUpdate.md](FirmwareUpdate.md) up to *Done*. Then `BOOT_STAGED` restarts the board into the new image.
 

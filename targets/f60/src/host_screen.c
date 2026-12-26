@@ -202,6 +202,11 @@ static void host_screen_usb_update_session(HostScreen* instance) {
     } else if(!session) {
         host_screen_usb_give_back(instance);
     }
+    if(session) {
+        FURI_LOG_I(TAG, "USB session %lu opened", (unsigned long)session);
+    } else {
+        FURI_LOG_I(TAG, "USB session closed");
+    }
 }
 
 int32_t host_screen_srv(void* p) {
