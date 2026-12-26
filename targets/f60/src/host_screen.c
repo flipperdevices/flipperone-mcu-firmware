@@ -6,6 +6,8 @@
 #include <host/host.h>
 #include <drivers/display/display_jd9853_reg.h>
 #include <drivers/pio_get_frame/pio_get_frame.h>
+#include <i2c_intercom/i2c_registers.h>
+#include <i2c_intercom/i2c_registers_map.h>
 
 // Shows the frames of the host on the header, over the desktop's own screen.
 // A host that only sends frames and never reports its state is shown too; its
@@ -78,6 +80,10 @@ static void host_screen_hide(HostScreen* instance) {
     gui_clear_frame(instance->gui);
 }
 
+static void host_screen_request_frame(void) {
+    with_i2c_register({ i2c_register_set_interrupt(I2C_SYSTEM_INTERRUPT_REG_ADDRESS, 1 << I2C_SYSTEM_INTERRUPT_REG_BIT_FRAME); });
+}
+
 int32_t host_screen_srv(void* p) {
     UNUSED(p);
     HostScreen* instance = malloc(sizeof(HostScreen));
@@ -104,6 +110,10 @@ int32_t host_screen_srv(void* p) {
 
     PioGetFrame* receiver = pio_get_frame_init(&gpio_cpu_spi_cs, &gpio_cpu_spi_sck, &gpio_cpu_spi_mosi);
     pio_get_frame_set_callback_rx(receiver, host_screen_frame_isr, instance);
+    // The host may have answered an earlier request before the receiver was on
+    if(host_get_state(instance->host) == HostStateRunning) {
+        host_screen_request_frame();
+    }
 
     while(1) {
         HostScreenMessage message;
