@@ -185,7 +185,9 @@ static void host_usb_endpoint_arm(HostUsbEndpoint* endpoint, uint8_t* packet, si
     endpoint->packet = packet;
     endpoint->length = length;
     endpoint->armed = true;
-    usbd_edpt_xfer(BOARD_TUD_RHPORT, endpoint->address, packet, length);
+    if(!endpoint->halted) { // else host_usb_endpoint_restart() does it
+        usbd_edpt_xfer(BOARD_TUD_RHPORT, endpoint->address, packet, length);
+    }
 }
 
 // After CLEAR_FEATURE(ENDPOINT_HALT) the program's side is at DATA0, while a
@@ -193,6 +195,8 @@ static void host_usb_endpoint_arm(HostUsbEndpoint* endpoint, uint8_t* packet, si
 // a repeated one and lost. TinyUSB resets the toggle only for the next packet,
 // so give the controller this one again.
 static void host_usb_endpoint_restart(uint8_t rhport, HostUsbEndpoint* endpoint) {
+    const bool halted = endpoint->halted;
+    endpoint->halted = false;
     if(!endpoint->armed) {
         return;
     }
@@ -206,11 +210,10 @@ static void host_usb_endpoint_restart(uint8_t rhport, HostUsbEndpoint* endpoint)
     while(!(usb_hw->abort_done & abort)) {
     }
     // Neither: the packet has just gone through, or waits for the next frame
-    if(endpoint->halted || (*control & USB_BUF_CTRL_AVAIL)) {
+    if(halted || (*control & USB_BUF_CTRL_AVAIL)) {
         *control = 0;
         host_usb_endpoint_arm(endpoint, endpoint->packet, endpoint->length);
     }
-    endpoint->halted = false;
     hw_clear_alias(usb_hw)->abort_done = abort;
     hw_clear_alias(usb_hw)->abort = abort;
     dcd_int_enable(rhport);
@@ -613,10 +616,11 @@ static bool host_usb_driver_deinit(void) {
 static void host_usb_driver_reset(uint8_t rhport) {
     UNUSED(rhport);
     HostUsb* instance = &host_usb;
-    host_usb_close(instance, HostUsbCloseReasonBus);
-    host_usb_events_clear(instance);
+    // First: the controller has closed them, the end of the session must not arm one
     instance->out = (HostUsbEndpoint){0};
     instance->in = (HostUsbEndpoint){0};
+    host_usb_close(instance, HostUsbCloseReasonBus);
+    host_usb_events_clear(instance);
 }
 
 static uint16_t host_usb_driver_open(uint8_t rhport, const tusb_desc_interface_t* interface, uint16_t max_length) {

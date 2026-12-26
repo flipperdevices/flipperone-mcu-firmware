@@ -72,6 +72,8 @@ Vendor requests to the interface: `bmRequestType` is `0x41` for OUT and `0xC1` f
 - `REG_WRITE` succeeds when the board has accepted the values; they apply a moment later.
 - `BOOT_STAGED` is refused without an image staged over USB. It disconnects the device, so the request itself may end in an error.
 
+Close reasons: 0 none yet, 1 `CLOSE`, 2 the program is gone, 3 broken frame header, 4 USB reset, suspend or unplug.
+
 `INFO`:
 
 | Offset | Size | Field |
@@ -82,8 +84,6 @@ Vendor requests to the interface: `bmRequestType` is `0x41` for OUT and `0xC1` f
 | 6 | 2 | Frame formats, bit N for format N |
 | 8 | 2 | Buttons the board has, as in `buttons` below |
 | 10 | 6 | Reserved, 0 |
-
-Close reasons: 0 none yet, 1 `CLOSE`, 2 the program is gone, 3 broken frame header, 4 USB reset, suspend or unplug.
 
 ## Frames
 
@@ -125,7 +125,7 @@ An event is 8 bytes. One read can return several, so read with a buffer of a mul
 | 2 | `STATE` | 1 if events were lost since the last `STATE`, else 0 | Uptime, ms |
 | 3 | `PRESS` | Button number | Uptime, ms |
 | 4 | `RELEASE` | Button number | Uptime, ms |
-| 5 | `FRAME` | 0 shown, 1 skipped | Frame ID |
+| 5 | `FRAME` | 0 shown, or covered by an app the user runs on the board; 1 skipped | Frame ID |
 | 6 | `CLOSED` | Close reason | 0 |
 
 When a program does not read, the queue fills and new events are lost. The queue holds at most one `STATE`, always with current values, and keeps a place for `CLOSED`. After a `STATE` with code 1 take the held buttons from its `buttons`, and do not wait for a `FRAME` event that may be among the lost ones. `CLOSED` does not come after `CLOSE` or a USB reset, suspend or unplug.
@@ -155,11 +155,11 @@ Two combinations act in hardware whatever the program does: Left and Back held t
 
 Any other address is refused.
 
-The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB the bit can be set only within a session, and the board clears it when the session closes. Every change of the level is written to flash, so do not animate it.
+The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and the board clears a bit set over USB when the session closes. Every change of the level is written to flash, so do not animate it.
 
 An update goes as described in [FirmwareUpdate.md](FirmwareUpdate.md) up to *Done*. Then `BOOT_STAGED` restarts the board into the new image.
 
-An update belongs to the side that started it, USB or GPIO, from *start* until *Idle*. The board refuses the other side's updater writes, and `BOOT_STAGED` boots only an image staged over USB. The other side may take over with *abort* when the state is not *Busy* and for 30 seconds the owner has written nothing to the updater and the state has not changed.
+An update belongs to the side that started it, USB or GPIO, from *start* until *Idle*. The board refuses the other side's updater writes over USB and ignores them over I²C, and `BOOT_STAGED` boots only an image staged over USB. The other side may take over with *abort*, which also discards an image that is staged and waits for its boot, when the state is not *Busy* and for 30 seconds the owner has written nothing to the updater and the state has not changed.
 
 ## Example
 

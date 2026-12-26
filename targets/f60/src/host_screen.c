@@ -12,7 +12,8 @@
 #include <drivers/pio_get_frame/pio_get_frame.h>
 
 // Shows the frames of the host on the header, over the desktop's own screen.
-// A host that only sends frames and never reports its state is shown too.
+// A host that only sends frames and never reports its state is shown too; its
+// last frame stays when it goes, which the board cannot see.
 // A program with a session over USB takes the screen and the buttons from it.
 
 #define TAG "HostScreen"
@@ -53,6 +54,7 @@ typedef struct {
     FuriMessageQueue* queue;
     uint32_t usb_session; // the one that has the screen, 0: none
     uint32_t usb_frame;
+    uint32_t usb_frame_at;
     volatile uint32_t usb_shown_frame;
 } HostScreen;
 
@@ -113,7 +115,7 @@ static void __isr __not_in_flash_func(host_screen_frame_isr)(uint8_t* data, size
     UNUSED(size);
     HostScreen* instance = context;
     const HostScreenMessage message = {.type = HostScreenMessageFrame, .frame = data};
-    // Full: the frames before it are still to be shown
+    // Full: this frame is lost, the ones before it are still to be shown
     furi_message_queue_put(instance->queue, &message, 0);
 }
 
@@ -132,8 +134,8 @@ static void host_screen_usb_callback(void* context) {
     furi_message_queue_put(instance->queue, &changed, 0);
 }
 
-// A host that boots, restarts or went down has no screen; a frame sent on the
-// way down does not bring it back
+// A host that boots or restarts has no screen: a frame sent on the way down does
+// not bring it back
 static bool host_screen_is_expected(HostState state) {
     return state == HostStateOff || state == HostStateRunning || state == HostStateNotResponding;
 }
@@ -174,12 +176,16 @@ static void host_screen_usb_update_frame(HostScreen* instance) {
         return;
     }
     instance->usb_frame = frame;
+    instance->usb_frame_at = furi_get_tick();
     with_view_model(
         instance->usb_view,
         HostScreenUsbModel * model,
         {
             model->frame = frame;
-            model->image.data = frame ? host_usb_get_frame_data(frame) : NULL;
+            // Kept for black: a redraw reads it after the layout, without the lock
+            if(frame) {
+                model->image.data = host_usb_get_frame_data(frame);
+            }
         },
         true);
 }
@@ -248,11 +254,18 @@ int32_t host_screen_srv(void* p) {
     host_usb_start(host_screen_usb_callback, instance);
 
     while(1) {
-        const bool usb_frame_waits = instance->usb_frame && instance->usb_shown_frame != instance->usb_frame;
-        const uint32_t timeout = usb_frame_waits ? furi_ms_to_ticks(HOST_SCREEN_USB_COVERED_MS) : FuriWaitForever;
+        uint32_t timeout = FuriWaitForever;
+        if(instance->usb_frame && instance->usb_shown_frame != instance->usb_frame) {
+            const uint32_t covered = furi_ms_to_ticks(HOST_SCREEN_USB_COVERED_MS);
+            const uint32_t waited = furi_get_tick() - instance->usb_frame_at;
+            if(waited >= covered) {
+                host_screen_usb_shown(instance, instance->usb_frame);
+                continue;
+            }
+            timeout = covered - waited;
+        }
         HostScreenMessage message;
         if(furi_message_queue_get(instance->queue, &message, timeout) != FuriStatusOk) {
-            host_screen_usb_shown(instance, instance->usb_frame);
             continue;
         }
 
