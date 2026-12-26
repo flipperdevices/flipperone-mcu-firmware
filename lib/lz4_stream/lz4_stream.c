@@ -1,4 +1,4 @@
-#include <lz4_stream.h>
+#include "lz4_stream.h"
 #include <string.h>
 
 #define LZ4_MATCH_MIN   (4)

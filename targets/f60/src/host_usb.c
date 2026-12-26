@@ -1,6 +1,5 @@
 #include <host_usb.h>
 #include <usb_descriptors.h>
-#include <lz4_stream.h>
 #include <furi.h>
 #include <device/dcd.h>
 #include <device/usbd_pvt.h>
@@ -10,6 +9,7 @@
 #include <furi_hal_resources.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
+#include <lz4_stream/lz4_stream.h>
 
 // Everything here belongs to the USB service thread, where TinyUSB calls the
 // driver and the request callbacks. Other threads leave what they have in the
