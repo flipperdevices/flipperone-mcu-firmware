@@ -70,6 +70,11 @@ void host_enter_bootloader(Host* instance);
  * first. Returns false when the charger refuses; PD and the charger stay reset. */
 bool host_system_reboot(Host* instance);
 
+/** Read the persistent host-screen autostart setting (enabled by default). */
+bool host_get_cpu_app_autostart(bool* enabled);
+/** Change autostart for future automatic launches. Returns true on successful storage. */
+bool host_set_cpu_app_autostart(bool enabled);
+
 HostState host_get_state(Host* instance);
 
 /** Publishes the new HostState on every change, from the host thread. On entering

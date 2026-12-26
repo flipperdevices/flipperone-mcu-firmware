@@ -16,6 +16,8 @@ extern "C" {
 #define SETTINGS_HAPTIC_CALIB_DATA "HapticCalibrationData"
 #define SETTINGS_HAPTIC_ENABLED    "HapticEnabled"
 
+#define SETTINGS_FLIPCTL_AUTOSTART "FlipCtlAutostart"
+
 #define SETTINGS_POWER_AUTO_OFF_TIME "PowerAutoOffTime"
 #define SETTINGS_POWER_GPIO_5V0      "PowerGpio5v0Enabled"
 #define SETTINGS_POWER_GPIO_3V3      "PowerGpio3v3Enabled"

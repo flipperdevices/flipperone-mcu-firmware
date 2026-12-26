@@ -11,6 +11,8 @@
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <hardware/structs/powman.h>
+#include <furi_hal_nvm.h>
+#include <settings/settings.h>
 #include <furi_hal_power.h>
 
 #define TAG "Host"
@@ -420,11 +422,28 @@ static bool host_state_is_live(CpuState cpu_state) {
     return cpu_state == CpuStateBootloader || cpu_state == CpuStateKernelInit || cpu_state == CpuStateOnline;
 }
 
+bool host_get_cpu_app_autostart(bool* enabled) {
+    FuriHalNvmStorage status = furi_hal_nvm_get_bool(SETTINGS_FLIPCTL_AUTOSTART, enabled);
+    if(status == FuriHalNvmStorageItemNotFound) {
+        *enabled = true;
+        return true;
+    }
+    return status == FuriHalNvmStorageOK;
+}
+
+bool host_set_cpu_app_autostart(bool enabled) {
+    return furi_hal_nvm_set_bool(SETTINGS_FLIPCTL_AUTOSTART, enabled) == FuriHalNvmStorageOK;
+}
+
 // Start the CPU app unless the user is in another app; stops self_check and
 // retries on a timer until it releases the slot.
 static void host_start_cpu_app(Host* instance) {
     // A state queued before a cut must not bring the app, and with it the power, back
     if(instance->state == HostStateOff || host_cpu_app_running()) {
+        return;
+    }
+    bool autostart;
+    if(!host_get_cpu_app_autostart(&autostart) || !autostart) {
         return;
     }
     const char* appid = desktop_get_running_app_id();
