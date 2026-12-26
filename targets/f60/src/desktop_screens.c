@@ -27,7 +27,8 @@ static bool desktop_screens_layout(void* model) {
                     .childGap = 8,
                 },
         }) {
-        desktop_screens_text(CLAY_STRING("FlipCTL Control Board"), FontBig2x);
+        desktop_screens_text(CLAY_STRING("FlipCTL"), FontBig2x);
+        desktop_screens_text(CLAY_STRING("Control Board"), FontBig2x);
         desktop_screens_text(clay_helper_string_from_chars(version_get_version(NULL)), FontBody);
         desktop_screens_text(CLAY_STRING("Waiting for host"), FontBody);
     }
