@@ -139,6 +139,17 @@ def _find_mcu_usb():
     return matches[0] if len(matches) == 1 else None
 
 
+def flipctl_attached():
+    """Unlike a Flipper One, it is on USB whatever its host does."""
+    if sys.platform == "darwin":
+        return bool(_macos_usb_devices(MCU_VID, constants.FLIPCTL_PID))
+    if os.name == "nt":
+        from serial.tools import list_ports  # type: ignore
+
+        return any((port.vid, port.pid) == (MCU_VID, constants.FLIPCTL_PID) for port in list_ports.comports())
+    return bool(glob.glob("/dev/serial/by-id/*_flipctl_*-if00*"))
+
+
 def find(role):
     """Return the device path for a role, or None if it is not connected."""
     override = os.environ.get("F1_PORT_" + role.upper().replace("-", "_"))

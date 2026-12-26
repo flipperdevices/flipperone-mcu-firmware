@@ -96,7 +96,8 @@ extern const GpioPin gpio_uart0_rx;
 
 extern const GpioPin gpio_debug_tx;
 
-/** Spare pins: outputs, low from the start, set with the gpio CLI command */
+/** Outputs the gpio CLI command sets, low from the start. For debugging: the
+ * firmware may drive them too. */
 extern const GpioPinRecord gpio_pins[];
 extern const size_t gpio_pins_count;
 
