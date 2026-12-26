@@ -164,10 +164,14 @@ static void host_screen_usb_take(HostScreen* instance) {
     });
 }
 
+static void host_screen_request_frame(void) {
+    with_i2c_register({ i2c_register_set_interrupt(I2C_SYSTEM_INTERRUPT_REG_ADDRESS, 1 << I2C_SYSTEM_INTERRUPT_REG_BIT_FRAME); });
+}
+
 static void host_screen_usb_give_back(HostScreen* instance) {
     view_set_enabled(instance->usb_view, false);
     gui_clear_frame(instance->gui);
-    with_i2c_register({ i2c_register_set_interrupt(I2C_SYSTEM_INTERRUPT_REG_ADDRESS, 1 << I2C_SYSTEM_INTERRUPT_REG_BIT_FRAME); });
+    host_screen_request_frame();
 }
 
 static void host_screen_usb_update_frame(HostScreen* instance) {
@@ -251,6 +255,10 @@ int32_t host_screen_srv(void* p) {
 
     PioGetFrame* receiver = pio_get_frame_init(&gpio_cpu_spi_cs, &gpio_cpu_spi_sck, &gpio_cpu_spi_mosi);
     pio_get_frame_set_callback_rx(receiver, host_screen_frame_isr, instance);
+    // The host may have answered an earlier request before the receiver was on
+    if(host_get_state(instance->host) == HostStateRunning) {
+        host_screen_request_frame();
+    }
 
     gui_add_framebuffer_callback(instance->gui, host_screen_framebuffer_callback, instance);
 
