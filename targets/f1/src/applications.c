@@ -48,6 +48,7 @@ extern void saradc_command_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void desktop_command_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void load_image_test_command_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void hmi_test_command_cli(PipeSide* pipe, FuriString* args, void* context);
+extern void cli_command_expander_ext(PipeSide* pipe, FuriString* args, void* context);
 
 const FlipperInternalApplication FLIPPER_SERVICES[] = {
     {
@@ -339,6 +340,12 @@ const FlipperInternalCommandApplication FLIPPER_CLI_COMMANDS[] = {
         .callback = hmi_test_command_cli,
         .name = "hmi_test",
         .stack_size = 1024 * 2,
+        .flags = CliCommandFlagParallelSafe,
+    },
+    {
+        .callback = cli_command_expander_ext,
+        .name = "expander_ext",
+        .stack_size = 1024 * 4,
         .flags = CliCommandFlagParallelSafe,
     },
 };
