@@ -17,10 +17,12 @@
 
 #define TAG "HostScreen"
 
-#define HOST_SCREEN_QUEUE_SIZE   8
+#define HOST_SCREEN_QUEUE_SIZE     8
+// A frame not drawn in this time is covered by a test app
+#define HOST_SCREEN_USB_COVERED_MS 100
 // Under the test apps: they keep the display while they run
-#define HOST_SCREEN_USB_PRIORITY (GuiViewPriorityApplication - 1)
-#define HOST_SCREEN_PRIORITY     (GuiViewPriorityApplication - 2)
+#define HOST_SCREEN_USB_PRIORITY   (GuiViewPriorityApplication - 1)
+#define HOST_SCREEN_PRIORITY       (GuiViewPriorityApplication - 2)
 
 typedef struct {
     Image frame;
@@ -29,8 +31,14 @@ typedef struct {
 typedef enum {
     HostScreenMessageFrame,
     HostScreenMessageHostState,
-    HostScreenMessageUsbSession,
+    HostScreenMessageUsb,
 } HostScreenMessageType;
+
+typedef struct {
+    Image image;
+    uint32_t frame; // 0: none yet, black
+    uint32_t drawn_frame;
+} HostScreenUsbModel;
 
 typedef struct {
     HostScreenMessageType type;
@@ -44,6 +52,8 @@ typedef struct {
     Host* host;
     FuriMessageQueue* queue;
     uint32_t usb_session; // the one that has the screen, 0: none
+    uint32_t usb_frame;
+    volatile uint32_t usb_shown_frame;
 } HostScreen;
 
 static bool host_screen_layout(void* context) {
@@ -58,16 +68,37 @@ static bool host_screen_layout(void* context) {
     return false;
 }
 
+static void host_screen_usb_shown(HostScreen* instance, uint32_t frame) {
+    // Not again, and not an older one after a newer one was covered
+    if((int32_t)(frame - instance->usb_shown_frame) > 0) {
+        instance->usb_shown_frame = frame;
+        host_usb_frame_shown(frame);
+    }
+}
+
 static bool host_screen_usb_layout(void* context) {
-    UNUSED(context);
+    HostScreenUsbModel* model = context;
+    model->drawn_frame = model->frame;
     CLAY(
         CLAY_APP_ID("Usb"),
         {
             .backgroundColor = COLOR_BLACK,
             .layout = {.sizing = {.width = CLAY_SIZING_GROW(0), .height = CLAY_SIZING_GROW(0)}},
+            .image = {.imageData = model->frame ? &model->image : NULL},
         }) {
     }
     return false;
+}
+
+// In the GUI thread, once a redraw has gone to the display
+static void host_screen_framebuffer_callback(const uint8_t* data, size_t width, size_t height, void* context) {
+    UNUSED(data);
+    UNUSED(width);
+    UNUSED(height);
+    HostScreen* instance = context;
+    uint32_t drawn_frame;
+    with_view_model(instance->usb_view, HostScreenUsbModel * model, { drawn_frame = model->drawn_frame; }, false);
+    host_screen_usb_shown(instance, drawn_frame);
 }
 
 static bool host_screen_usb_input(InputEvent* event, void* context) {
@@ -94,10 +125,10 @@ static void host_screen_state_callback(const void* message, void* context) {
 }
 
 // In the USB service thread
-static void host_screen_usb_session_callback(void* context) {
+static void host_screen_usb_callback(void* context) {
     HostScreen* instance = context;
-    const HostScreenMessage changed = {.type = HostScreenMessageUsbSession};
-    // Full: the session is looked at after every message
+    const HostScreenMessage changed = {.type = HostScreenMessageUsb};
+    // Full: the session and the frame are looked at after every message
     furi_message_queue_put(instance->queue, &changed, 0);
 }
 
@@ -137,7 +168,23 @@ static void host_screen_usb_give_back(HostScreen* instance) {
     with_i2c_register({ i2c_register_set_interrupt(I2C_SYSTEM_INTERRUPT_REG_ADDRESS, 1 << I2C_SYSTEM_INTERRUPT_REG_BIT_FRAME); });
 }
 
-static void host_screen_usb_update(HostScreen* instance) {
+static void host_screen_usb_update_frame(HostScreen* instance) {
+    const uint32_t frame = host_usb_get_frame();
+    if(frame == instance->usb_frame) {
+        return;
+    }
+    instance->usb_frame = frame;
+    with_view_model(
+        instance->usb_view,
+        HostScreenUsbModel * model,
+        {
+            model->frame = frame;
+            model->image.data = frame ? host_usb_get_frame_data(frame) : NULL;
+        },
+        true);
+}
+
+static void host_screen_usb_update_session(HostScreen* instance) {
     const uint32_t session = host_usb_get_session();
     if(session == instance->usb_session) {
         return;
@@ -173,6 +220,16 @@ int32_t host_screen_srv(void* p) {
     gui_add_view(instance->gui, instance->view, HOST_SCREEN_PRIORITY);
 
     instance->usb_view = view_alloc();
+    view_allocate_model(instance->usb_view, ViewModelTypeLocking, sizeof(HostScreenUsbModel));
+    with_view_model(
+        instance->usb_view,
+        HostScreenUsbModel * model,
+        {
+            model->image.format = ImageFormatRawGray8;
+            model->image.width = JD9853_WIDTH;
+            model->image.height = JD9853_HEIGHT;
+        },
+        false);
     view_set_layout_callback(instance->usb_view, host_screen_usb_layout);
     view_set_input_callback(instance->usb_view, host_screen_usb_input, instance);
     view_set_enabled(instance->usb_view, false);
@@ -184,13 +241,21 @@ int32_t host_screen_srv(void* p) {
     PioGetFrame* receiver = pio_get_frame_init(&gpio_cpu_spi_cs, &gpio_cpu_spi_sck, &gpio_cpu_spi_mosi);
     pio_get_frame_set_callback_rx(receiver, host_screen_frame_isr, instance);
 
+    gui_add_framebuffer_callback(instance->gui, host_screen_framebuffer_callback, instance);
+
     // The registers a program reaches over USB
     furi_record_open(RECORD_I2C_NEGOTIATOR);
-    host_usb_start(host_screen_usb_session_callback, instance);
+    host_usb_start(host_screen_usb_callback, instance);
 
     while(1) {
+        const bool usb_frame_waits = instance->usb_frame && instance->usb_shown_frame != instance->usb_frame;
+        const uint32_t timeout = usb_frame_waits ? furi_ms_to_ticks(HOST_SCREEN_USB_COVERED_MS) : FuriWaitForever;
         HostScreenMessage message;
-        furi_check(furi_message_queue_get(instance->queue, &message, FuriWaitForever) == FuriStatusOk);
+        if(furi_message_queue_get(instance->queue, &message, timeout) != FuriStatusOk) {
+            host_screen_usb_shown(instance, instance->usb_frame);
+            continue;
+        }
+
         const HostState state = host_get_state(instance->host);
         if(message.type == HostScreenMessageFrame) {
             if(host_screen_is_expected(state)) {
@@ -202,7 +267,8 @@ int32_t host_screen_srv(void* p) {
                 host_screen_hide(instance);
             }
         }
-        host_screen_usb_update(instance);
+        host_screen_usb_update_frame(instance);
+        host_screen_usb_update_session(instance);
     }
 
     return 0;

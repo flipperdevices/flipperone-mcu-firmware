@@ -3,7 +3,7 @@
 An application on a computer or a Raspberry Pi draws on the flipctl board's display and reads its buttons over USB.
 
 > [!NOTE]
-> Not implemented yet: frames, which the board discards, the updater registers and `BOOT_STAGED`. `INFO` lists no frame formats.
+> Not implemented yet: the updater registers and `BOOT_STAGED`.
 
 ## Counterpart
 
@@ -105,7 +105,7 @@ A frame is a 16-byte header and its payload, sent to bulk OUT as one stream. Tra
 
 The board shows a frame only when it is complete. While it has no free buffer it stops accepting data, and the write takes longer. A program that draws faster than that should skip to its newest frame before starting a write.
 
-A raw frame takes at least 30.5 ms on the bus.
+A raw frame from a Mac is on the display about 75 ms after the start of the write, an LZ4 one of a simple screen after about 10 ms.
 
 - **A frame that cannot be shown,** of an unknown format or with a payload that does not decode to a whole frame, is skipped and reported in the `FRAME` event. Reserved bytes are ignored.
 - **A broken header,** with a wrong magic or length, closes the session: the board cannot find the next frame.
