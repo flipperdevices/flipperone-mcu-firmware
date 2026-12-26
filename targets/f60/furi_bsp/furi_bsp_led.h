@@ -18,7 +18,6 @@ extern "C" {
 FuriBspLed* furi_bsp_led_alloc(void);
 void furi_bsp_led_free(FuriBspLed* instance);
 
-/** A color is on or off: green shares its PWM output with the backlight */
 void furi_bsp_led_set(FuriBspLed* instance, FuriBspLedType type, uint8_t r, uint8_t g, uint8_t b);
 
 /** The type's place in an array of LED_TOTAL_LEDS_COUNT */
