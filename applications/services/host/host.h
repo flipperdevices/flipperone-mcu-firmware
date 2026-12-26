@@ -34,10 +34,9 @@ typedef enum {
     HostResetResponseCount,
 } HostResetResponse;
 
-/** The host as its screen shows it; published on host_get_pubsub(). Its frames
- * are shown only in Running and NotResponding. */
+/** The host as its screen shows it; published on host_get_pubsub(). */
 typedef enum {
-    HostStateOff, /**< Rails off */
+    HostStateOff, /**< Rails off; a self-powered host has not reported or went down */
     HostStateStarting, /**< Powered or restarted, by the MCU or by itself: until a kernel reports a live state */
     HostStateRunning, /**< A kernel reported, or the host was found powered after an MCU reset */
     HostStateNotResponding, /**< Powered, but Linux has not written its CPU state in time */
