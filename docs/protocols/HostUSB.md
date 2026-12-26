@@ -131,7 +131,7 @@ An event is 8 bytes. One read can return several, so read with a buffer of a mul
 | 5 | `FRAME` | 0 shown, 1 skipped | Frame ID |
 | 6 | `CLOSED` | Close reason | 0 |
 
-When a program does not read, the queue fills and new events are lost. The queue holds at most one `STATE`, always with current values, and keeps a place for `CLOSED`. After a `STATE` with code 1 take the held buttons from its `buttons`, and do not wait for a `FRAME` event that may be among the lost ones. `CLOSED` does not come after `CLOSE` or a USB reset, suspend or unplug.
+When a program does not read, the queue fills and new events are lost. The queue holds at most one `STATE`, always with current values, and keeps a place for `CLOSED`. `OPEN` empties it, so `OPENED` is never lost and comes first. After a `STATE` with code 1 take the held buttons from its `buttons`, and do not wait for a `FRAME` event that may be among the lost ones. `CLOSED` does not come after `CLOSE` or a USB reset, suspend or unplug.
 
 A button number is the bit of that button in `buttons`, the same as in the buttons register `0x0200`:
 
@@ -171,10 +171,14 @@ Python with [pyusb](https://github.com/pyusb/pyusb): draws a gradient and prints
 ```python
 import os
 import struct
-import usb.core
 import usb.util
 
-dev = usb.core.find(idVendor=0x37C1, idProduct=0xF160)
+try:
+    from libusb_package import find
+except ImportError:
+    from usb.core import find
+
+dev = find(idVendor=0x37C1, idProduct=0xF160)
 if dev is None:
     raise SystemExit("no FlipCTL board")
 itf = usb.util.find_descriptor(dev.get_active_configuration(), bInterfaceClass=0xFF)
@@ -195,6 +199,7 @@ try:
     stream = events()
     while next(stream)[::3] != (1, int.from_bytes(nonce, "little")):  # OPENED
         pass
+    dev.ctrl_transfer(0x41, 0x11, 0x0354, num, b"\x01\x00")  # backlight Override: on until the session closes
     pixels = bytes(x * 255 // 257 for y in range(144) for x in range(258))
     ep_out.write(struct.pack("<4sB3xII", b"FCTL", 0, 1, len(pixels)) + pixels)
     for kind, code, buttons, value in stream:
