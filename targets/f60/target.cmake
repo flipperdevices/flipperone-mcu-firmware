@@ -41,6 +41,9 @@ fw_remove(
     applications/services/desktop/scenes/*.c
 )
 
+# The board has a vendor interface besides the CLI port: src/usb_descriptors.c
+fw_remove(lib/tusb/usb_descriptors.c)
+
 fw_target_remove(
     src/cli_command_expander_ext.c
     furi_bsp/furi_bsp_linux.c

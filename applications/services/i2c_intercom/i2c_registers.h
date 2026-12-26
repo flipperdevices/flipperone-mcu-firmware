@@ -1,3 +1,6 @@
+/** @file
+ * The registers the host reads and writes over I2C.
+ */
 #pragma once
 
 #include <stdbool.h>
@@ -114,6 +117,15 @@ bool i2c_register_update(uint16_t address, uint16_t value, uint16_t mask);
  * @warning Must be called inside with_i2c_register: FURI_CRITICAL does not mask the I2C ISR.
  */
 uint16_t i2c_register_get_value(uint16_t address);
+
+/**
+ * Write registers for a host on another interface: the same checks and
+ * callbacks as over I2C, in the same context. Applied on return. Call from a
+ * thread, outside of critical sections and with_i2c_register.
+ *
+ * @param[in] length Up to I2C_REGISTERS_TRANSACTION_MAX.
+ */
+void i2c_registers_write(uint16_t address, const uint8_t* data, size_t length);
 
 /**
  * @brief Begin registering an owner's registers, from the owner's thread.

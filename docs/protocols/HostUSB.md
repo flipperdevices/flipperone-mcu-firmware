@@ -3,7 +3,7 @@
 An application on a computer or a Raspberry Pi draws on the FlipCTL board's display and reads its buttons over USB.
 
 > [!NOTE]
-> Draft: the firmware does not implement it yet.
+> Not implemented yet: frames, which the board discards, the updater registers and `BOOT_STAGED`. `INFO` lists no frame formats.
 
 ## Counterpart
 
@@ -39,7 +39,7 @@ Claim the interface before any request. While the FlipCTL service holds it, anot
 
 ## Source of truth
 
-This document, until the firmware has a header for the protocol.
+[`host_usb.c`](../../targets/f60/src/host_usb.c); the descriptors are in [`usb_descriptors.c`](../../targets/f60/src/usb_descriptors.c).
 
 ## Versioning
 
@@ -49,7 +49,7 @@ The protocol version is `1`. A program passes the version it speaks to `OPEN`, a
 
 The board shows a program's frames and sends it button events only within a session.
 
-- **Opening:** the program sends `OPEN` with a random number. The board takes the screen and the buttons from the host on the GPIO header, drops any unfinished frame and sends an `OPENED` event with that number. Ignore every event before it: it belongs to an earlier session. `OPEN` within a session starts a new one.
+- **Opening:** the program sends `OPEN` with a random number. The board takes the screen and the buttons from the host on the GPIO header, drops any unfinished frame, turns black until the first one and sends an `OPENED` event with that number. Ignore every event before it: it belongs to an earlier session. `OPEN` within a session starts a new one.
 - **Closing** happens on `CLOSE`, on USB reset, suspend or unplug, on a broken frame header, and when the program is gone. The screen and the buttons go back to the GPIO host, which is asked for a new frame. Without a GPIO host the board shows its own screen.
 - **A program is gone** when for 2 seconds it has neither read an event nor finished sending a frame. The board sends a `STATE` event every 500 ms, so a program that keeps reading events needs no other keep-alive.
 - **Outside a session** the board accepts frame data and discards it. A program that gets no events for 2 seconds, for example after the computer slept, sends `OPEN` again.
@@ -158,7 +158,7 @@ Two combinations act in hardware whatever the program does: Left and Back held t
 
 Any other address is refused.
 
-The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and the board clears a bit set over USB when the session closes. Every change of the level is written to flash, so do not animate it.
+The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and when the session that set it closes, the board clears the bit, also if the host on the header had set it too. Every change of the level is written to flash, so do not animate it.
 
 An update goes as described in [FirmwareUpdate.md](FirmwareUpdate.md) up to *Done*. Then `BOOT_STAGED` restarts the board into the new image.
 

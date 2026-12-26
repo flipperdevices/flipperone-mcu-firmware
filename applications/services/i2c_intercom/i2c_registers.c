@@ -104,6 +104,11 @@ typedef struct {
     uint8_t transaction[I2C_REGISTERS_TRANSACTION_MAX];
     volatile uint32_t invalid_writes; ///< Consumer: bytes to unmapped or read-only addresses
 
+    // A write from a thread, see i2c_registers_write()
+    const uint8_t* volatile local_data;
+    uint16_t local_address;
+    uint16_t local_length;
+
     // I2C ISR only: high byte latched by a low-byte read, served to the
     // high-byte read that follows it (see i2c_register_read_start)
     uint16_t read_latch_address;
@@ -363,6 +368,11 @@ I2C_ISR_FUNC(bool, i2c_register_read_commit)(uint16_t address) {
     return result;
 }
 
+// Pend the software interrupt; it runs once BASEPRI lets it through
+I2C_ISR_FUNC(static inline void, i2c_registers_ring_pend)(void) {
+    nvic_hw->ispr[I2C_REGISTERS_RING_IRQ / 32] = 1u << (I2C_REGISTERS_RING_IRQ % 32);
+}
+
 /* --- Producer: the I2C ISR ----------------------------------------------- */
 
 I2C_ISR_FUNC(void, i2c_registers_write_begin)(uint16_t address) {
@@ -411,8 +421,7 @@ I2C_ISR_FUNC(void, i2c_registers_write_commit)(void) {
     RING_AT(ring->record + 3) = ring->length >> 8;
     __atomic_thread_fence(__ATOMIC_RELEASE);
     ring->head = ring->write;
-    // Pend the software interrupt; it runs once BASEPRI lets it through
-    nvic_hw->ispr[I2C_REGISTERS_RING_IRQ / 32] = 1u << (I2C_REGISTERS_RING_IRQ % 32);
+    i2c_registers_ring_pend();
 }
 
 /* --- Consumer: the ring software interrupt -------------------------------- */
@@ -493,6 +502,28 @@ static void i2c_registers_ring_isr(void* context) {
 
         i2c_registers_dispatch(address, i2c.transaction, length);
     }
+
+    if(i2c.local_data) {
+        i2c_registers_dispatch(i2c.local_address, i2c.local_data, i2c.local_length);
+        i2c.local_data = NULL;
+    }
+}
+
+void i2c_registers_write(uint16_t address, const uint8_t* data, size_t length) {
+    furi_check(data);
+    furi_check(length > 0 && length <= I2C_REGISTERS_TRANSACTION_MAX);
+    furi_check(!FURI_IS_IRQ_MODE());
+
+    // The software interrupt preempts the critical section's end, before
+    // another thread gets here
+    FURI_CRITICAL_ENTER();
+    i2c.local_address = address;
+    i2c.local_length = length;
+    i2c.local_data = data;
+    i2c_registers_ring_pend();
+    FURI_CRITICAL_EXIT();
+    __asm volatile("dsb\n isb" : : : "memory");
+    furi_check(!i2c.local_data); // called with the interrupt masked
 }
 
 uint32_t i2c_registers_dropped_transactions_get(void) {
