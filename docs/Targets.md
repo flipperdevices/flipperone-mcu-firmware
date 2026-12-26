@@ -68,7 +68,7 @@ The rest of what depends on the board is in these files, and a board replaces th
 | `furi_hal/furi_hal_resources_pins.c` | The pins, and the ones the `gpio` command sets |
 | `furi_hal/furi_hal_usb.h` | USB VID, PID and product name |
 
-The screens are in `applications/services/desktop/desktop_screens.c`, a shared source: a board with its own drops that one with `fw_remove()` and implements `desktop_screens.h` in its `src/`.
+The screens are in `applications/services/desktop/desktop_screens.c`, a shared source: a board with its own drops that one with `fw_remove()` and implements `desktop_screens.h` in its `src/`. `f60` does the same with the `power` command and with the touch input it does not have.
 
 ## API
 
