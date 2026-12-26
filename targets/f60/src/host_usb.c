@@ -1,0 +1,533 @@
+#include <host_usb.h>
+#include <usb_descriptors.h>
+#include <furi.h>
+#include <device/dcd.h>
+#include <device/usbd_pvt.h>
+#include <hardware/structs/usb.h>
+#include <hardware/structs/usb_dpram.h>
+#include <drivers/display/display_jd9853_reg.h>
+#include <furi_hal_resources.h>
+#include <i2c_intercom/i2c_registers.h>
+#include <i2c_intercom/i2c_registers_map.h>
+
+// Everything here belongs to the USB service thread, where TinyUSB calls the
+// driver and the request callbacks. Other threads leave what they have in the
+// button queue or in `tick` and get host_usb_process() called there.
+
+#define TAG "HostUsb"
+
+#define HOST_USB_VERSION           (1)
+#define HOST_USB_PACKET_SIZE       (64)
+#define HOST_USB_STATE_MS          (500)
+#define HOST_USB_TIMEOUT_MS        (2000)
+#define HOST_USB_BUTTON_QUEUE      (16)
+#define HOST_USB_EVENT_QUEUE       (32)
+// One less than fits: a packet is always short and ends the program's read
+#define HOST_USB_EVENTS_PER_PACKET (HOST_USB_PACKET_SIZE / sizeof(HostUsbEvent) - 1)
+
+typedef enum {
+    HostUsbRequestInfo = 0x01,
+    HostUsbRequestOpen = 0x02,
+    HostUsbRequestClose = 0x03,
+    HostUsbRequestStatus = 0x04,
+    HostUsbRequestRegRead = 0x10,
+    HostUsbRequestRegWrite = 0x11,
+} HostUsbRequest;
+
+typedef enum {
+    HostUsbCloseReasonNone = 0,
+    HostUsbCloseReasonRequest = 1,
+    HostUsbCloseReasonTimeout = 2,
+    HostUsbCloseReasonBus = 4,
+} HostUsbCloseReason;
+
+typedef enum {
+    HostUsbEventOpened = 1,
+    HostUsbEventState = 2,
+    HostUsbEventPress = 3,
+    HostUsbEventRelease = 4,
+    HostUsbEventClosed = 6,
+} HostUsbEventType;
+
+typedef struct {
+    uint8_t type;
+    uint8_t code;
+    uint16_t buttons;
+    uint32_t value;
+} HostUsbEvent;
+static_assert(sizeof(HostUsbEvent) == 8);
+
+typedef struct {
+    uint16_t version;
+    uint16_t width;
+    uint16_t height;
+    uint16_t formats;
+    uint16_t buttons;
+    uint8_t reserved[6];
+} HostUsbInfo;
+static_assert(sizeof(HostUsbInfo) == 16);
+
+typedef struct {
+    InputKey key;
+    bool pressed;
+} HostUsbButton;
+
+typedef struct {
+    uint16_t address;
+    uint16_t length;
+    bool writable;
+} HostUsbRegisters;
+
+// TinyUSB's own "busy" is of no use here: it is dropped with a halt, while the
+// controller still has the buffer
+typedef struct {
+    uint8_t address; // 0: not open
+    bool armed; // a packet is with the controller
+    bool halted; // by the program, which takes that packet back
+    uint8_t* packet;
+    size_t length;
+} HostUsbEndpoint;
+
+typedef struct {
+    HostUsbSessionCallback callback; // NULL until host_usb_start()
+    void* callback_context;
+    FuriMessageQueue* buttons_queue;
+    FuriTimer* timer;
+    bool tick;
+    bool process_pending;
+
+    volatile uint32_t session; // 0: none
+    uint32_t last_session;
+    HostUsbCloseReason close_reason;
+    uint32_t alive_at; // when the program last read an event
+    uint16_t buttons; // pressed in this session and still held
+    bool override_set; // the backlight override, by this session
+
+    HostUsbEvent events[HOST_USB_EVENT_QUEUE];
+    size_t events_head;
+    size_t events_count;
+    bool events_lost;
+    // Sent once the queue is empty, with the values of that moment
+    bool state_due;
+    bool closed_due;
+
+    HostUsbEndpoint out;
+    HostUsbEndpoint in;
+} HostUsb;
+
+static HostUsb host_usb;
+
+CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t host_usb_out_packet[HOST_USB_PACKET_SIZE];
+CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t host_usb_in_packet[HOST_USB_PACKET_SIZE];
+static uint8_t host_usb_control[HOST_USB_PACKET_SIZE] __attribute__((aligned(4)));
+
+static const HostUsbRegisters host_usb_registers[] = {
+    {.address = I2C_INTERCOM_VERSION_REG_BASE, .length = 2, .writable = false},
+    {.address = I2C_BACKLIGHT_REG_BASE, .length = 6, .writable = true},
+};
+
+static void host_usb_endpoint_arm(HostUsbEndpoint* endpoint, uint8_t* packet, size_t length) {
+    endpoint->packet = packet;
+    endpoint->length = length;
+    endpoint->armed = true;
+    usbd_edpt_xfer(BOARD_TUD_RHPORT, endpoint->address, packet, length);
+}
+
+// After CLEAR_FEATURE(ENDPOINT_HALT) the program's side is at DATA0, while a
+// packet the controller already has keeps the old toggle and would be taken for
+// a repeated one and lost. TinyUSB resets the toggle only for the next packet,
+// so give the controller this one again.
+static void host_usb_endpoint_restart(uint8_t rhport, HostUsbEndpoint* endpoint) {
+    if(!endpoint->armed) {
+        return;
+    }
+    const bool in = tu_edpt_dir(endpoint->address) == TUSB_DIR_IN;
+    const uint8_t number = tu_edpt_number(endpoint->address);
+    const uint32_t abort = 1u << (number * 2 + (in ? 0 : 1));
+    io_rw_32* control = in ? &usb_dpram->ep_buf_ctrl[number].in : &usb_dpram->ep_buf_ctrl[number].out;
+
+    dcd_int_disable(rhport);
+    hw_set_alias(usb_hw)->abort = abort;
+    while(!(usb_hw->abort_done & abort)) {
+    }
+    // Neither: the packet has just gone through, or waits for the next frame
+    if(endpoint->halted || (*control & USB_BUF_CTRL_AVAIL)) {
+        *control = 0;
+        host_usb_endpoint_arm(endpoint, endpoint->packet, endpoint->length);
+    }
+    endpoint->halted = false;
+    hw_clear_alias(usb_hw)->abort_done = abort;
+    hw_clear_alias(usb_hw)->abort = abort;
+    dcd_int_enable(rhport);
+}
+
+static void host_usb_event_put(HostUsb* instance, HostUsbEventType type, uint8_t code, uint32_t value) {
+    if(instance->events_count == HOST_USB_EVENT_QUEUE) {
+        instance->events_lost = true;
+        return;
+    }
+    const size_t index = (instance->events_head + instance->events_count) % HOST_USB_EVENT_QUEUE;
+    instance->events[index] = (HostUsbEvent){.type = type, .code = code, .buttons = instance->buttons, .value = value};
+    instance->events_count++;
+}
+
+static void host_usb_events_clear(HostUsb* instance) {
+    instance->events_count = 0;
+    instance->events_lost = false;
+    instance->state_due = false;
+    instance->closed_due = false;
+}
+
+static void host_usb_events_send(HostUsb* instance) {
+    if(!instance->in.address || instance->in.armed) {
+        return;
+    }
+
+    HostUsbEvent* packet = (HostUsbEvent*)host_usb_in_packet;
+    size_t count = 0;
+    while(instance->events_count && count < HOST_USB_EVENTS_PER_PACKET) {
+        packet[count++] = instance->events[instance->events_head];
+        instance->events_head = (instance->events_head + 1) % HOST_USB_EVENT_QUEUE;
+        instance->events_count--;
+    }
+    if(instance->state_due && count < HOST_USB_EVENTS_PER_PACKET) {
+        packet[count++] = (HostUsbEvent){
+            .type = HostUsbEventState,
+            .code = instance->events_lost,
+            .buttons = instance->buttons,
+            .value = furi_get_tick(),
+        };
+        instance->state_due = false;
+        instance->events_lost = false;
+    }
+    if(instance->closed_due && count < HOST_USB_EVENTS_PER_PACKET) {
+        packet[count++] = (HostUsbEvent){.type = HostUsbEventClosed, .code = instance->close_reason};
+        instance->closed_due = false;
+    }
+
+    if(count) {
+        host_usb_endpoint_arm(&instance->in, host_usb_in_packet, count * sizeof(HostUsbEvent));
+    }
+}
+
+static void host_usb_backlight_control(HostUsb* instance, uint16_t value) {
+    i2c_registers_write(I2C_BACKLIGHT_CONTROL, (const uint8_t*)&value, sizeof(value));
+    instance->override_set = value & (1 << I2C_BACKLIGHT_CONTROL_REG_BIT_OVERRIDE);
+}
+
+static void host_usb_end(HostUsb* instance) {
+    host_usb_events_clear(instance);
+    instance->buttons = 0;
+    if(instance->override_set) {
+        // With a ping: the timeout counts from now
+        host_usb_backlight_control(instance, 1 << I2C_BACKLIGHT_CONTROL_REG_BIT_PING);
+    }
+}
+
+static void host_usb_close(HostUsb* instance, HostUsbCloseReason reason) {
+    if(!instance->session) {
+        return;
+    }
+    FURI_LOG_I(TAG, "Session %lu closed, reason %d", instance->session, reason);
+    host_usb_end(instance);
+    instance->session = 0;
+    instance->close_reason = reason;
+    // The program knows of its own request, and nobody reads after a reset
+    instance->closed_due = reason == HostUsbCloseReasonTimeout;
+    furi_timer_stop(instance->timer);
+    instance->callback(instance->callback_context);
+}
+
+static void host_usb_open(HostUsb* instance, uint32_t nonce) {
+    host_usb_end(instance);
+    instance->last_session++;
+    instance->session = instance->last_session;
+    instance->alive_at = furi_get_tick();
+    FURI_LOG_I(TAG, "Session %lu opened", instance->session);
+    host_usb_event_put(instance, HostUsbEventOpened, 0, nonce);
+    furi_timer_start(instance->timer, furi_ms_to_ticks(HOST_USB_STATE_MS));
+    instance->callback(instance->callback_context);
+}
+
+static void host_usb_button_event(HostUsb* instance, const HostUsbButton* button) {
+    const uint16_t mask = button->key;
+    // Held since before the session: not pressed for the program
+    if(!instance->session || !!(instance->buttons & mask) == button->pressed) {
+        return;
+    }
+    instance->buttons ^= mask;
+    host_usb_event_put(instance, button->pressed ? HostUsbEventPress : HostUsbEventRelease, __builtin_ctz(mask), furi_get_tick());
+}
+
+static void host_usb_tick(HostUsb* instance) {
+    if(!instance->session) {
+        return;
+    }
+    if(tud_suspended()) {
+        host_usb_close(instance, HostUsbCloseReasonBus); // unplugged looks the same
+    } else if(furi_get_tick() - instance->alive_at >= furi_ms_to_ticks(HOST_USB_TIMEOUT_MS)) {
+        host_usb_close(instance, HostUsbCloseReasonTimeout);
+    } else {
+        instance->state_due = true;
+    }
+}
+
+static void host_usb_process(void* context) {
+    HostUsb* instance = context;
+    // First: what comes from here on calls this again
+    __atomic_store_n(&instance->process_pending, false, __ATOMIC_SEQ_CST);
+
+    HostUsbButton button;
+    while(furi_message_queue_get(instance->buttons_queue, &button, 0) == FuriStatusOk) {
+        host_usb_button_event(instance, &button);
+    }
+    if(__atomic_exchange_n(&instance->tick, false, __ATOMIC_SEQ_CST)) {
+        host_usb_tick(instance);
+    }
+    host_usb_events_send(instance);
+}
+
+static void host_usb_call_process(HostUsb* instance) {
+    if(!__atomic_exchange_n(&instance->process_pending, true, __ATOMIC_SEQ_CST)) {
+        usbd_defer_func(host_usb_process, instance, false);
+    }
+}
+
+static void host_usb_timer_callback(void* context) {
+    HostUsb* instance = context;
+    __atomic_store_n(&instance->tick, true, __ATOMIC_SEQ_CST);
+    host_usb_call_process(instance);
+}
+
+static bool host_usb_registers_allowed(HostUsb* instance, const tusb_control_request_t* request, bool write) {
+    const uint32_t address = request->wValue;
+    const uint32_t length = request->wLength;
+    if(address % 2 || length % 2 || length == 0) {
+        return false;
+    }
+    for(size_t i = 0; i < COUNT_OF(host_usb_registers); i++) {
+        const HostUsbRegisters* block = &host_usb_registers[i];
+        if(address >= block->address && address + length <= (uint32_t)block->address + block->length) {
+            return instance->callback && (block->writable || !write);
+        }
+    }
+    return false;
+}
+
+static bool host_usb_register_read(HostUsb* instance, uint8_t rhport, const tusb_control_request_t* request) {
+    if(!host_usb_registers_allowed(instance, request, false)) {
+        return false;
+    }
+    uint16_t* values = (uint16_t*)host_usb_control;
+    with_i2c_register({
+        for(size_t i = 0; i < request->wLength / sizeof(uint16_t); i++) {
+            values[i] = i2c_register_get_value(request->wValue + i * sizeof(uint16_t));
+        }
+    });
+    return tud_control_xfer(rhport, request, values, request->wLength);
+}
+
+static bool host_usb_register_write(HostUsb* instance, const tusb_control_request_t* request) {
+    const uint32_t control = I2C_BACKLIGHT_CONTROL - request->wValue;
+    if(request->wValue <= I2C_BACKLIGHT_CONTROL && control < request->wLength) {
+        // Left set by a program that is gone, it would keep the backlight on
+        const bool override = host_usb_control[control] & (1 << I2C_BACKLIGHT_CONTROL_REG_BIT_OVERRIDE);
+        if(override && !instance->session) {
+            return false;
+        }
+        instance->override_set = override;
+    }
+    i2c_registers_write(request->wValue, host_usb_control, request->wLength);
+    return true;
+}
+
+static bool host_usb_request_data(HostUsb* instance, const tusb_control_request_t* request) {
+    switch(request->bRequest) {
+    case HostUsbRequestOpen: {
+        uint32_t nonce;
+        memcpy(&nonce, host_usb_control, sizeof(nonce));
+        host_usb_open(instance, nonce);
+        host_usb_events_send(instance);
+        return true;
+    }
+    case HostUsbRequestRegWrite:
+        return host_usb_register_write(instance, request);
+    default:
+        return true;
+    }
+}
+
+static bool host_usb_request_setup(HostUsb* instance, uint8_t rhport, const tusb_control_request_t* request) {
+    const bool in = request->bmRequestType_bit.direction == TUSB_DIR_IN;
+
+    switch(request->bRequest) {
+    case HostUsbRequestInfo: {
+        if(!in || request->wValue) {
+            return false;
+        }
+        HostUsbInfo* info = (HostUsbInfo*)host_usb_control;
+        *info = (HostUsbInfo){.version = HOST_USB_VERSION, .width = JD9853_WIDTH, .height = JD9853_HEIGHT};
+        for(size_t i = 0; i < input_pins_count; i++) {
+            info->buttons |= input_pins[i].key;
+        }
+        return tud_control_xfer(rhport, request, info, sizeof(HostUsbInfo));
+    }
+    case HostUsbRequestOpen:
+        if(in || request->wValue != HOST_USB_VERSION || request->wLength != sizeof(uint32_t) || !instance->callback) {
+            return false;
+        }
+        return tud_control_xfer(rhport, request, host_usb_control, request->wLength);
+    case HostUsbRequestClose:
+        if(in || request->wValue || request->wLength) {
+            return false;
+        }
+        host_usb_close(instance, HostUsbCloseReasonRequest);
+        return tud_control_status(rhport, request);
+    case HostUsbRequestStatus:
+        if(!in || request->wValue) {
+            return false;
+        }
+        host_usb_control[0] = instance->session != 0;
+        host_usb_control[1] = instance->close_reason;
+        return tud_control_xfer(rhport, request, host_usb_control, 2);
+    case HostUsbRequestRegRead:
+        return in && host_usb_register_read(instance, rhport, request);
+    case HostUsbRequestRegWrite:
+        if(in || !host_usb_registers_allowed(instance, request, true)) {
+            return false;
+        }
+        return tud_control_xfer(rhport, request, host_usb_control, request->wLength);
+    default:
+        return false;
+    }
+}
+
+// Every vendor request of the device comes here. False is a STALL.
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_control_request_t* request) {
+    HostUsb* instance = &host_usb;
+    if(request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_DEVICE) {
+        if(stage != CONTROL_STAGE_SETUP) {
+            return true;
+        }
+        return request->bRequest == USB_VENDOR_REQUEST_MS_OS_20 && usb_descriptors_ms_os_20_request(rhport, request);
+    }
+    if(request->bmRequestType_bit.recipient != TUSB_REQ_RCPT_INTERFACE || request->wIndex != USB_ITF_HOST) {
+        return false;
+    }
+
+    switch(stage) {
+    case CONTROL_STAGE_SETUP:
+        return host_usb_request_setup(instance, rhport, request);
+    case CONTROL_STAGE_DATA:
+        return host_usb_request_data(instance, request);
+    default:
+        return true;
+    }
+}
+
+static void host_usb_receive(HostUsb* instance) {
+    host_usb_endpoint_arm(&instance->out, host_usb_out_packet, sizeof(host_usb_out_packet));
+}
+
+static void host_usb_driver_init(void) {
+}
+
+static bool host_usb_driver_deinit(void) {
+    return true;
+}
+
+// A bus reset, or another configuration
+static void host_usb_driver_reset(uint8_t rhport) {
+    UNUSED(rhport);
+    HostUsb* instance = &host_usb;
+    host_usb_close(instance, HostUsbCloseReasonBus);
+    host_usb_events_clear(instance);
+    instance->out = (HostUsbEndpoint){0};
+    instance->in = (HostUsbEndpoint){0};
+}
+
+static uint16_t host_usb_driver_open(uint8_t rhport, const tusb_desc_interface_t* interface, uint16_t max_length) {
+    HostUsb* instance = &host_usb;
+    const uint16_t length = TUD_VENDOR_DESC_LEN;
+    if(interface->bInterfaceNumber != USB_ITF_HOST || max_length < length) {
+        return 0;
+    }
+    if(!usbd_open_edpt_pair(rhport, tu_desc_next(interface), 2, TUSB_XFER_BULK, &instance->out.address, &instance->in.address)) {
+        return 0;
+    }
+    host_usb_receive(instance);
+    return length;
+}
+
+static bool host_usb_driver_control(uint8_t rhport, uint8_t stage, const tusb_control_request_t* request) {
+    HostUsb* instance = &host_usb;
+    if(stage != CONTROL_STAGE_SETUP) {
+        return true;
+    }
+    if(request->bmRequestType_bit.type == TUSB_REQ_TYPE_STANDARD && request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_ENDPOINT &&
+       request->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
+        // TinyUSB has done its part and answers after this
+        HostUsbEndpoint* endpoint = tu_u16_low(request->wIndex) == instance->out.address ? &instance->out : &instance->in;
+        if(request->bRequest == TUSB_REQ_CLEAR_FEATURE) {
+            host_usb_endpoint_restart(rhport, endpoint);
+        } else if(request->bRequest == TUSB_REQ_SET_FEATURE) {
+            endpoint->halted = true;
+        }
+    }
+    return false;
+}
+
+static bool host_usb_driver_xfer(uint8_t rhport, uint8_t address, xfer_result_t result, uint32_t length) {
+    UNUSED(rhport);
+    UNUSED(result);
+    UNUSED(length);
+    HostUsb* instance = &host_usb;
+    if(address == instance->out.address) {
+        instance->out.armed = false;
+        host_usb_receive(instance); // frames are not shown yet
+    } else if(address == instance->in.address) {
+        instance->in.armed = false;
+        instance->alive_at = furi_get_tick();
+        host_usb_events_send(instance);
+    }
+    return true;
+}
+
+const usbd_class_driver_t* usbd_app_driver_get_cb(uint8_t* driver_count) {
+    static const usbd_class_driver_t driver = {
+        .name = TAG,
+        .init = host_usb_driver_init,
+        .deinit = host_usb_driver_deinit,
+        .reset = host_usb_driver_reset,
+        .open = host_usb_driver_open,
+        .control_xfer_cb = host_usb_driver_control,
+        .xfer_cb = host_usb_driver_xfer,
+    };
+    *driver_count = 1;
+    return &driver;
+}
+
+void host_usb_start(HostUsbSessionCallback callback, void* context) {
+    furi_check(callback);
+    HostUsb* instance = &host_usb;
+    furi_check(!instance->callback);
+    instance->buttons_queue = furi_message_queue_alloc(HOST_USB_BUTTON_QUEUE, sizeof(HostUsbButton));
+    instance->timer = furi_timer_alloc(host_usb_timer_callback, FuriTimerTypePeriodic, instance);
+    instance->callback_context = context;
+    // The USB service runs already: with this it takes requests
+    __atomic_store_n(&instance->callback, callback, __ATOMIC_RELEASE);
+}
+
+uint32_t host_usb_get_session(void) {
+    return host_usb.session;
+}
+
+void host_usb_button(InputKey key, bool pressed) {
+    HostUsb* instance = &host_usb;
+    if(!instance->session) {
+        return;
+    }
+    const HostUsbButton button = {.key = key, .pressed = pressed};
+    furi_check(furi_message_queue_put(instance->buttons_queue, &button, FuriWaitForever) == FuriStatusOk);
+    host_usb_call_process(instance);
+}
