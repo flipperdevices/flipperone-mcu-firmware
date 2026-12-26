@@ -119,6 +119,7 @@ Before writing anything, the device refuses:
 - a block that is not valid by itself: wrong size, magic, index, version or CRC;
 - a block whose rows hold other data;
 - a block 1 made for another chip;
+- a block 1 whose `target` is not that of the running firmware: the white label and the BOOTSEL LED are the firmware's;
 - a block 1 when the white label or the BOOTSEL LED rows hold other data.
 
 All checks run before the first write, so a refused block leaves the OTP unchanged.
@@ -166,6 +167,7 @@ A block made again differs from the one that was cut short, at least in its time
 | --- | --- | --- |
 | `Not a valid block: size, magic, index, version or CRC` | Nothing | Send a valid block |
 | `Block 1 is made for another chip` | Nothing | Send a block 1 with this chip's id |
+| `Block 1 is made for another target than this firmware` | Nothing | Flash the firmware of the board's target, then send the same block, or send a block 1 of this target |
 | `Already written with other data` | Nothing | None: the rows hold another block for good |
 | `Holds other data from a write cut short` | Nothing | Send the block that was cut short, byte for byte; no other block can be written there |
 | `Reading OTP failed; nothing written` | Nothing | Send the same block |
