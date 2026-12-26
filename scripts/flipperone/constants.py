@@ -9,7 +9,8 @@ PROBE_VID, PROBE_PID = 0x37C1, 0xF131
 PROBE_SERIAL = "f1_debug"  # a real serial is f1_debug_<16 bits of the chip ID>_
 PROBE_SERIAL_PATTERN = r"f1_debug_[0-9a-f]{4}_"
 OLD_PROBE = "its firmware is older than 0.7.0, which these tools do not support: update the probe"
-MCU_VID, MCU_PID, MCU_SERIAL = 0x37C1, 0xF101, "flip_one_mcu"
+MCU_VID, MCU_SERIAL = 0x37C1, "flip_one_mcu"
+MCU_PIDS = (0xF101, 0xF160)  # Flipper One, flipctl
 
 # role: (USB serial number, CDC control interface, baud rate, description)
 ROLES = {
