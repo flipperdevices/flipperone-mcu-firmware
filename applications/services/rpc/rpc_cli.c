@@ -5,8 +5,7 @@
 
 typedef struct {
     PipeSide* pipe;
-    bool session_close_request;
-    FuriSemaphore* terminate_semaphore;
+    volatile bool session_close_request;
 } CliRpc;
 
 #define CLI_READ_BUFFER_SIZE 64
@@ -26,9 +25,9 @@ static void rpc_cli_session_close_callback(void* context) {
 }
 
 static void rpc_cli_session_terminated_callback(void* context) {
-    furi_check(context);
+    furi_assert(context);
     CliRpc* cli_rpc = (CliRpc*)context;
-    furi_semaphore_release(cli_rpc->terminate_semaphore);
+    cli_rpc->session_close_request = true;
 }
 
 void rpc_cli_command_start_session(PipeSide* pipe, FuriString* args, void* context) {
@@ -77,7 +76,6 @@ void rpc_cli_command_start_session(PipeSide* pipe, FuriString* args, void* conte
     rpc_add_handler(rpc_session, Flipper_One_Rpc_RpcMessage_rpc_session_close_request_tag, &close_handler);
 
     CliRpc cli_rpc = {.pipe = pipe, .session_close_request = false};
-    cli_rpc.terminate_semaphore = furi_semaphore_alloc(1, 0);
     rpc_session_set_context(rpc_session, &cli_rpc);
     rpc_session_set_send_bytes_callback(rpc_session, rpc_cli_send_bytes_callback);
     rpc_session_set_close_callback(rpc_session, rpc_cli_session_close_callback);
@@ -109,23 +107,22 @@ void rpc_cli_command_start_session(PipeSide* pipe, FuriString* args, void* conte
                 pipe_receive(pipe, buffer + size_received, chunk);
                 size_received += chunk;
             }
+            if(rpc_session_is_terminated(rpc_session)) {
+                break;
+            }
             size_t fed_bytes = rpc_session_feed(rpc_session, buffer, size_received, 3000);
-            furi_assert(fed_bytes == size_received);
+            if(fed_bytes != size_received) {
+                if(rpc_session_is_terminated(rpc_session)) {
+                    break;
+                }
+                furi_assert(fed_bytes == size_received);
+            }
         }
     }
 
-    /* Stop screen streaming if active (handles USB disconnect case;
-     * clean remote close already stops it via rpc_session_close_handler). */
-    rpc_stop_virtual_display_handler(NULL, NULL);
-
     rpc_session_close(rpc_session);
-
-    furi_check(
-        furi_semaphore_acquire(cli_rpc.terminate_semaphore, FuriWaitForever) ==
-        FuriStatusOk);
 
     FURI_LOG_I(TAG, "Pipe session ended");
 
-    furi_semaphore_free(cli_rpc.terminate_semaphore);
     free(buffer);
 }
