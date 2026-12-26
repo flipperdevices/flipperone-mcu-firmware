@@ -178,7 +178,7 @@ A block made again differs from the one that was cut short, at least in its time
 
 ## USB white label
 
-The white label sets what the bootrom shows over USB in BOOTSEL mode: VID `0x37C1`, PID `0xF102`, manufacturer, product, the mass storage volume label and SCSI strings, the link of the update page, the model and the board id. The table and its strings start at row `0x400`; `USB_WHITE_LABEL_ADDR` points to it, and `USB_BOOT_FLAGS` marks each entry as valid.
+The white label sets what the bootrom shows over USB in BOOTSEL mode: VID `0x37C1`, PID `0xF102` (`0xF161` on `f60`), manufacturer, product, the mass storage volume label and SCSI strings, the link of the update page, the model and the board id. The table and its strings start at row `0x400`; `USB_WHITE_LABEL_ADDR` points to it, and `USB_BOOT_FLAGS` marks each entry as valid. What differs between boards is in the target's `furi_hal_otp_names.h`.
 
 It is written together with block 1, as described above. Every row is checked first, so a white label that holds other data makes the device refuse block 1 without writing anything.
 

@@ -1,6 +1,7 @@
 // What the bootrom reads in BOOTSEL mode: the USB white label and the BOOTSEL LED.
 // Block 1 writes both before itself (furi_hal_otp.c).
 #include <furi_hal_otp_i.h>
+#include <furi_hal_otp_names.h>
 
 #include <furi.h>
 #include <furi_hal_resources.h>
@@ -34,19 +35,19 @@ typedef struct {
 // left out, so the bootrom keeps its own.
 static const FuriHalOtpWhiteLabelEntry furi_hal_otp_white_label_entries[] = {
     WL_VALUE(USB_DEVICE_VID_VALUE, 0x37C1),
-    WL_VALUE(USB_DEVICE_PID_VALUE, 0xF102),
+    WL_VALUE(USB_DEVICE_PID_VALUE, FURI_HAL_OTP_USB_PID),
     WL_VALUE(USB_DEVICE_SERIAL_NUMBER_VALUE, 0x0100), // bcdDevice, whatever the flag's name says
     WL_VALUE(USB_DEVICE_LANG_ID_VALUE, 0x0409),
     WL_STRING(USB_DEVICE_MANUFACTURER_STRDEF, "Flipper FZCO", 30),
-    WL_STRING(USB_DEVICE_PRODUCT_STRDEF, "Flipper One MCU Bootloader", 30),
+    WL_STRING(USB_DEVICE_PRODUCT_STRDEF, FURI_HAL_OTP_USB_PRODUCT, 30),
     WL_VALUE(USB_CONFIG_ATTRIBUTES_MAX_POWER_VALUES, 0xFA80), // 500 mA, bus powered
     WL_STRING(VOLUME_LABEL_STRDEF, FURI_HAL_OTP_USB_VOLUME_LABEL, 11),
     WL_STRING(SCSI_INQUIRY_VENDOR_STRDEF, "Flipper", 8),
-    WL_STRING(SCSI_INQUIRY_PRODUCT_STRDEF, "One", 16),
+    WL_STRING(SCSI_INQUIRY_PRODUCT_STRDEF, FURI_HAL_OTP_USB_SCSI_PRODUCT, 16),
     WL_STRING(SCSI_INQUIRY_VERSION_STRDEF, "1.00", 4),
-    WL_STRING(INDEX_HTM_REDIRECT_URL_STRDEF, "https://r.flipper.net/flipper_one_mcu_update", 127),
+    WL_STRING(INDEX_HTM_REDIRECT_URL_STRDEF, FURI_HAL_OTP_USB_UPDATE_URL, 127),
     WL_STRING(INDEX_HTM_REDIRECT_NAME_STRDEF, "How to Update Firmware", 127),
-    WL_STRING(INFO_UF2_TXT_MODEL_STRDEF, "Flipper One", 127),
+    WL_STRING(INFO_UF2_TXT_MODEL_STRDEF, FURI_HAL_OTP_USB_MODEL, 127),
 };
 
 void furi_hal_otp_board_id(const FuriHalOtpBlock1Data* block1, char board_id[FURI_HAL_OTP_BOARD_ID_SIZE]) {
