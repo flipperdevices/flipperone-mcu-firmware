@@ -685,7 +685,11 @@ uint8_t* host_usb_get_frame_data(uint32_t frame) {
 
 void host_usb_frame_shown(uint32_t frame) {
     HostUsb* instance = &host_usb;
-    instance->shown_frame = frame;
+    // Two threads report: the older frame's report may come last
+    uint32_t shown = __atomic_load_n(&instance->shown_frame, __ATOMIC_SEQ_CST);
+    while((int32_t)(frame - shown) > 0 &&
+          !__atomic_compare_exchange_n(&instance->shown_frame, &shown, frame, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
     host_usb_call_process(instance);
 }
 
