@@ -5,6 +5,7 @@ The interfaces where the firmware meets code it does not own: the Linux side, ho
 | Document | Contract | Counterpart |
 | --- | --- | --- |
 | [HostI2C](HostI2C.md) | The I²C register interface | Linux MCU driver |
+| [HostUSB](HostUSB.md) | Display and buttons of the FlipCTL board over USB | FlipCTL service, any program |
 | [FirmwareUpdate](FirmwareUpdate.md) | Updating the MCU firmware from Linux | [flipperos-installer](https://github.com/flipperdevices/flipperos-installer) |
 | [HostLifecycle](HostLifecycle.md) | CPU states, host power, BOOT and IRQ lines | Linux MCU driver |
 | [Display](Display.md) | Frames from Linux over SPI, screen handover | Linux display driver |
