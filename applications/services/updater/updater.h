@@ -110,6 +110,7 @@ bool updater_has_staged_image(Updater* updater, UpdaterSide side);
  * @brief Boot the image the last update staged, as a flash-update boot.
  *
  * Returns only when this side has nothing staged, or the slot holds no valid image.
+ * Does not log: the USB thread, which must not, calls it too.
  *
  * @param updater Updater instance.
  */

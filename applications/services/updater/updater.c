@@ -119,8 +119,10 @@ bool updater_accepts(Updater* updater, UpdaterSide side, UpdaterCommand command)
     if(owner == UpdaterSideNone || owner == side) {
         return true;
     }
+    // Before the tick: a write of the owner in between must not look like a wrap
+    const uint32_t owner_alive_at = updater->owner_alive_at;
     return command == UpdaterCommandAbort && updater->state != UpdaterStateBusy &&
-           furi_get_tick() - updater->owner_alive_at >= furi_ms_to_ticks(UPDATER_OWNER_TIMEOUT_MS);
+           furi_get_tick() - owner_alive_at >= furi_ms_to_ticks(UPDATER_OWNER_TIMEOUT_MS);
 }
 
 // For the write callbacks. A write of the owner counts as a sign of life.
@@ -690,11 +692,9 @@ void updater_activate(Updater* updater, UpdaterSide side) {
     furi_check(updater);
     size_t base = updater->staged_base;
     if(updater->owner != side || !updater_staged_image_valid(base)) {
-        FURI_LOG_E(TAG, "No bootable staged image");
         return;
     }
 
-    FURI_LOG_I(TAG, "Booting the staged image at 0x%08lX", (unsigned long)base);
     UPDATER_SWITCH_MARKER = UPDATER_SWITCH_MARKER_MAGIC;
     furi_hal_power_reboot_to_partition((uint32_t)base);
 }

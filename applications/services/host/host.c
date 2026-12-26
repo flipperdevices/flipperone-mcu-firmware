@@ -261,7 +261,9 @@ static void host_down_timer_callback(void* context) {
 
     if(armed) {
         HOST_RESTART_MARKER = restarting ? HOST_RESTART_MARKER_MAGIC : 0;
+        FURI_LOG_I(TAG, "Booting the staged image");
         updater_activate(instance->updater, UpdaterSideI2c);
+        FURI_LOG_E(TAG, "No bootable staged image");
         HOST_RESTART_MARKER = 0;
         // Returns only if the staged image went away meanwhile: a restarting
         // host still expects to come back.
