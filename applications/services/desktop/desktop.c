@@ -1,24 +1,14 @@
 #include "desktop.h"
 #include "desktop_i.h"
 #include <applications.h>
-#include <power/power.h>
-#include <gui/clay_helper.h>
 #include <gui/gui.h>
-#include <assets.h>
 #include <api_lock.h>
-#include "scenes/scenes.h"
+#include "desktop_screens.h"
 
 #define DESKTOP_APP_MESSAGE_QUEUE_SIZE         4
 #define DESKTOP_SCENE_EVENT_MESSAGE_QUEUE_SIZE 16
 
-// The auto power off countdown shows seconds in its last minute
-#define DESKTOP_POWER_UPDATE_PERIOD_MS 1000
-
 #define TAG "DesktopSrv"
-
-#define DESKTOP_MENU_ID(x) CLAY_SIDI(CLAY_STRING("DesktopMenu"), x)
-
-#define DESKTOP_FRAME_BASE_FLAG (1U << 0)
 
 typedef enum {
     DesktopMessageTypeAppStart,
@@ -57,45 +47,14 @@ typedef struct {
 } DesktopApp;
 
 struct Desktop {
-    Gui* gui;
-
-    Scene* main_scene;
-    Scene* header_scene;
-    Scene* power_menu_scene;
-    Scene* help_menu_scene;
-    Scene* settings_menu_scene;
-    Scene* display_settings_scene;
-    Scene* power_settings_scene;
-    Scene* system_menu_scene;
-    Scene* about_scene;
-    Scene* battery_info_scene;
-    Scene* haptics_leds_menu_scene;
-    Scene* cpu_recovery_menu_scene;
-    Scene* testing_menu_scene;
-    Scene* leds_menu_scene;
-
     FuriEventLoop* event_loop;
     DesktopApp app;
     FuriMessageQueue* app_message_queue;
     FuriMessageQueue* scene_event_message_queue;
-
-    FuriEventLoopTimer* power_update_timer;
-
-    // After Start, until a frame stands on the started app's view
-    bool power_menu_awaits_app;
-    FuriPubSubSubscription* frame_base_subscription;
-    FuriEventFlag* frame_base_flag;
-    FuriThread* frame_base_owner; // set by the GUI thread
+    DesktopScreens* screens;
 };
 
 static void desktop_send_message(Desktop* instance, const DesktopAppMessage* message);
-
-static void desktop_power_menu_close(Desktop* desktop) {
-    desktop->power_menu_awaits_app = false;
-    if(scene_is_active(desktop->power_menu_scene)) {
-        scene_exit(desktop->power_menu_scene, desktop);
-    }
-}
 
 static void desktop_app_thread_state_callback(FuriThread* thread, FuriThreadState thread_state, void* context) {
     UNUSED(thread);
@@ -257,10 +216,7 @@ static void desktop_app_message_logic(FuriEventLoopObject* object, void* context
         break;
     case DesktopMessageTypeAppClosed:
         furi_check(desktop->app.running);
-        // Closed before it drew a frame
-        if(desktop->power_menu_awaits_app) {
-            desktop_power_menu_close(desktop);
-        }
+        desktop_screens_app_closed(desktop->screens);
         desktop_do_app_closed(desktop);
         desktop->app.running = false;
         desktop->app.external = false;
@@ -342,7 +298,7 @@ void desktop_send_scene_event(Desktop* desktop, uint32_t event, void* data) {
     furi_check(furi_message_queue_put(desktop->scene_event_message_queue, &message, 0) == FuriStatusOk);
 }
 
-static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
+bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
     furi_assert(appid);
     furi_assert(desktop);
 
@@ -377,79 +333,19 @@ static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
     return result;
 }
 
-static bool desktop_home_is_foreground(Desktop* desktop) {
-    return scene_is_active(desktop->main_scene) && !scene_is_active(desktop->power_menu_scene) && !scene_is_active(desktop->help_menu_scene) &&
-           !desktop->app.running;
+bool desktop_app_is_running(Desktop* desktop) {
+    furi_check(desktop);
+    return desktop->app.running;
 }
 
-// Keys keep coming until this thread handles their events: one queued behind
-// an event that changed the screen comes from a scene no longer in front
-static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneEventMessage* message) {
-    switch(message->event) {
-    case DesktopSceneEventTypeTogglePowerMenu:
-        return message->data ? scene_is_active(desktop->power_menu_scene) : desktop_home_is_foreground(desktop);
-    case DesktopSceneEventTypeToggleHelpMenu:
-        return message->data ? scene_is_active(desktop->help_menu_scene) : desktop_home_is_foreground(desktop);
-    case DesktopSceneEventTypeReturnToDesktop:
-    case DesktopSceneEventTypeEnterSettingsMenu:
-    case DesktopSceneEventTypeEnterDisplaySettings:
-    case DesktopSceneEventTypeEnterPowerSettings:
-    case DesktopSceneEventTypeEnterSystemMenu:
-    case DesktopSceneEventTypeEnterAbout:
-    case DesktopSceneEventTypeEnterHapticsLedsMenu:
-    case DesktopSceneEventTypeEnterCpuRecoveryMenu:
-    case DesktopSceneEventTypeEnterTestingMenu:
-    case DesktopSceneEventTypeEnterLedsMenu:
-    case DesktopSceneEventTypeEnterBatteryInfo:
-        // Their data is the scene they leave
-        if(message->data == desktop->main_scene) {
-            return desktop_home_is_foreground(desktop);
-        }
-        return !message->data || scene_is_active(message->data);
-    case DesktopSceneEventTypeStartSelfCheckApp:
-    case DesktopSceneEventTypeStartMaskromApp:
-    case DesktopSceneEventTypeStartKeypadApp:
-    case DesktopSceneEventTypeStartTouchpadApp:
-    case DesktopSceneEventTypeStartHapticApp:
-    case DesktopSceneEventTypeStartDisplayTestApp:
-        // Their data is the menu they are picked in
-        return !message->data || scene_is_active(message->data);
-    case DesktopSceneEventTypeStartCpuApp:
-        // Picked in the power menu, not again while it waits for the app
-        return scene_is_active(desktop->power_menu_scene) && !desktop->power_menu_awaits_app;
-    default:
-        return true;
-    }
+FuriThread* desktop_get_app_thread(Desktop* desktop) {
+    furi_check(desktop);
+    return desktop->app.thread;
 }
 
-// The home screen draws its own top line
-static void desktop_update_header(Desktop* desktop) {
-    const bool shown = !scene_is_active(desktop->main_scene);
-    if(shown == scene_is_active(desktop->header_scene)) {
-        return;
-    }
-    if(shown) {
-        scene_enter(desktop->header_scene, desktop);
-    } else {
-        scene_exit(desktop->header_scene, desktop);
-    }
-}
-
-// From home the settings start at the top
-static void desktop_settings_reset_positions(Desktop* desktop) {
-    Scene* const scenes[] = {
-        desktop->settings_menu_scene,
-        desktop->display_settings_scene,
-        desktop->power_settings_scene,
-        desktop->system_menu_scene,
-        desktop->haptics_leds_menu_scene,
-        desktop->cpu_recovery_menu_scene,
-        desktop->testing_menu_scene,
-        desktop->leds_menu_scene,
-    };
-    for(size_t i = 0; i < COUNT_OF(scenes); i++) {
-        scene_set_state(scenes[i], 0);
-    }
+FuriEventLoop* desktop_get_event_loop(Desktop* desktop) {
+    furi_check(desktop);
+    return desktop->event_loop;
 }
 
 static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context) {
@@ -459,249 +355,23 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
 
     DesktopSceneEventMessage message;
     furi_check(furi_message_queue_get(desktop->scene_event_message_queue, &message, 0) == FuriStatusOk);
-
-    if(!desktop_scene_event_is_current(desktop, &message)) {
-        FURI_LOG_D(TAG, "Stale scene event %lu dropped", message.event);
-        return;
-    }
-
-    bool consumed = false;
-
-    // TODO: think about a better way to handle this, maybe a scene stack or something
-    switch(message.event) {
-    case DesktopSceneEventTypeTogglePowerMenu:
-        if(message.data) {
-            desktop_power_menu_close(desktop);
-        } else {
-            scene_enter(desktop->power_menu_scene, desktop);
-        }
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeToggleHelpMenu:
-        if(message.data) {
-            scene_exit(desktop->help_menu_scene, desktop);
-        } else {
-            scene_enter(desktop->help_menu_scene, desktop);
-        }
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeReturnToDesktop:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->main_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterSettingsMenu:
-        if(message.data == desktop->main_scene) {
-            desktop_settings_reset_positions(desktop);
-        }
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->settings_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterDisplaySettings:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->display_settings_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterPowerSettings:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->power_settings_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterSystemMenu:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->system_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterHapticsLedsMenu:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->haptics_leds_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterAbout:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->about_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterBatteryInfo:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->battery_info_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterCpuRecoveryMenu:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->cpu_recovery_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterTestingMenu:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->testing_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeEnterLedsMenu:
-        if(message.data) {
-            scene_exit(message.data, desktop);
-        }
-        scene_enter(desktop->leds_menu_scene, desktop);
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartSelfCheckApp:
-        desktop_start_app_by_id(desktop, "self_check");
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartMaskromApp:
-        desktop_start_app_by_id(desktop, "cpu_app_maskrom");
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartCpuApp:
-        if(desktop_start_app_by_id(desktop, "cpu_app_start")) {
-            desktop->power_menu_awaits_app = true;
-        } else {
-            desktop_power_menu_close(desktop);
-        }
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartKeypadApp:
-        desktop_start_app_by_id(desktop, "keypad_test");
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartTouchpadApp:
-        desktop_start_app_by_id(desktop, "touchpad_test");
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartHapticApp:
-        desktop_start_app_by_id(desktop, "haptic_test");
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartDisplayTestApp:
-        desktop_start_app_by_id(desktop, "display_test");
-        consumed = true;
-        break;
-    case DesktopSceneEventTypeStartAppById: {
-        const char* appid = (const char*)message.data;
-        furi_check(appid);
-        desktop_start_app_by_id(desktop, appid);
-        consumed = true;
-        break;
-    }
-    }
-
-    desktop_update_header(desktop);
-
-    if(message.event == DesktopSceneEventTypePowerUpdate) {
-        scene_event(desktop->main_scene, message.event, message.data);
-    }
-    if(!consumed) {
-        consumed = scene_event(desktop->header_scene, message.event, message.data);
-    }
-}
-
-static void desktop_frame_base_callback(const void* message, void* context) {
-    const GuiFrameBase* base = message;
-    Desktop* desktop = context;
-    __atomic_store_n(&desktop->frame_base_owner, base->owner, __ATOMIC_RELEASE);
-    furi_event_flag_set(desktop->frame_base_flag, DESKTOP_FRAME_BASE_FLAG);
-}
-
-static void desktop_frame_base_logic(FuriEventLoopObject* object, void* context) {
-    furi_check(context);
-    Desktop* desktop = context;
-    furi_check(object == desktop->frame_base_flag);
-    furi_event_flag_clear(desktop->frame_base_flag, DESKTOP_FRAME_BASE_FLAG);
-
-    FuriThread* owner = __atomic_load_n(&desktop->frame_base_owner, __ATOMIC_ACQUIRE);
-    if(desktop->power_menu_awaits_app && desktop->app.running && owner == desktop->app.thread) {
-        desktop_power_menu_close(desktop);
-    }
-}
-
-static void desktop_power_update_timer_callback(void* context) {
-    furi_check(context);
-    Desktop* desktop = context;
-    desktop_send_scene_event(desktop, DesktopSceneEventTypePowerUpdate, NULL);
+    desktop_screens_event(desktop->screens, message.event, message.data);
 }
 
 static Desktop* desktop_alloc(void) {
     Desktop* desktop = malloc(sizeof(Desktop));
-    desktop->gui = furi_record_open(RECORD_GUI);
     desktop->event_loop = furi_event_loop_alloc();
     desktop->app_message_queue = furi_message_queue_alloc(DESKTOP_APP_MESSAGE_QUEUE_SIZE, sizeof(DesktopAppMessage));
     desktop->scene_event_message_queue = furi_message_queue_alloc(DESKTOP_SCENE_EVENT_MESSAGE_QUEUE_SIZE, sizeof(DesktopSceneEventMessage));
-    desktop->power_update_timer =
-        furi_event_loop_timer_alloc(desktop->event_loop, desktop_power_update_timer_callback, FuriEventLoopTimerTypePeriodic, desktop);
-
     desktop->app.running = false;
     desktop->app.external = false;
 
     furi_event_loop_subscribe_message_queue(desktop->event_loop, desktop->app_message_queue, FuriEventLoopEventIn, desktop_app_message_logic, desktop);
     furi_event_loop_subscribe_message_queue(desktop->event_loop, desktop->scene_event_message_queue, FuriEventLoopEventIn, desktop_scene_event_logic, desktop);
 
-    desktop->power_menu_awaits_app = false;
-    desktop->frame_base_owner = NULL;
-    desktop->frame_base_flag = furi_event_flag_alloc();
-    furi_event_loop_subscribe_event_flag(desktop->event_loop, desktop->frame_base_flag, FuriEventLoopEventIn, desktop_frame_base_logic, desktop);
-    desktop->frame_base_subscription = furi_pubsub_subscribe(gui_get_frame_base_pubsub(desktop->gui), desktop_frame_base_callback, desktop);
-
-    desktop->header_scene = scene_alloc(&scene_header_callbacks, desktop);
-    desktop->main_scene = scene_alloc(&scene_desktop_callbacks, desktop);
-    desktop->power_menu_scene = scene_alloc(&scene_power_menu_callbacks, desktop);
-    desktop->help_menu_scene = scene_alloc(&scene_help_menu_callbacks, desktop);
-    desktop->settings_menu_scene = scene_alloc(&scene_settings_menu_callbacks, desktop);
-    desktop->display_settings_scene = scene_alloc(&scene_display_settings_callbacks, desktop);
-    desktop->power_settings_scene = scene_alloc(&scene_power_settings_callbacks, desktop);
-    desktop->system_menu_scene = scene_alloc(&scene_system_menu_callbacks, desktop);
-    desktop->about_scene = scene_alloc(&scene_about_callbacks, desktop);
-    desktop->battery_info_scene = scene_alloc(&scene_battery_info_callbacks, desktop);
-    desktop->haptics_leds_menu_scene = scene_alloc(&scene_haptics_leds_menu_callbacks, desktop);
-    desktop->cpu_recovery_menu_scene = scene_alloc(&scene_cpu_recovery_menu_callbacks, desktop);
-    desktop->testing_menu_scene = scene_alloc(&scene_testing_menu_callbacks, desktop);
-    desktop->leds_menu_scene = scene_alloc(&scene_leds_menu_callbacks, desktop);
-
-    scene_add_to_gui(desktop->header_scene, desktop->gui, GuiViewPriorityStatusBar);
-
-    scene_add_to_gui(desktop->main_scene, desktop->gui, GuiViewPriorityDesktop);
-
-    scene_add_to_gui(desktop->settings_menu_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->display_settings_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->power_settings_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->system_menu_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->about_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->battery_info_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->haptics_leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->cpu_recovery_menu_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->testing_menu_scene, desktop->gui, GuiViewPriorityDesktop);
-    scene_add_to_gui(desktop->leds_menu_scene, desktop->gui, GuiViewPriorityDesktop);
-    // Over the home screen it opens from
-    scene_add_to_gui(desktop->help_menu_scene, desktop->gui, GuiViewPriorityDesktop + 1);
-
-    scene_add_to_gui(desktop->power_menu_scene, desktop->gui, GuiViewPriorityPowerMenu);
-
-    scene_enter(desktop->main_scene, desktop);
-    desktop_update_header(desktop);
+    desktop->screens = desktop_screens_alloc(desktop);
 
     furi_record_create(RECORD_DESKTOP, desktop);
-
-    furi_event_loop_timer_start(desktop->power_update_timer, DESKTOP_POWER_UPDATE_PERIOD_MS);
 
     return desktop;
 }

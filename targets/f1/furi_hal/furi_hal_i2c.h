@@ -1,3 +1,6 @@
+/** @file
+ * The MCU's I2C buses, as a master and as a slave.
+ */
 #pragma once
 
 #include <furi_hal_i2c_types.h>

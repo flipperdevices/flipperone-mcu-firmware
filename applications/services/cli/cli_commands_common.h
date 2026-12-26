@@ -1,3 +1,6 @@
+/** @file
+ * CLI commands about the MCU itself.
+ */
 #pragma once
 
 #include <containers/pipe.h>

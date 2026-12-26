@@ -1,3 +1,6 @@
+/** @file
+ * Handles of the board's I2C buses.
+ */
 #pragma once
 
 #include <furi_hal_i2c_types.h>

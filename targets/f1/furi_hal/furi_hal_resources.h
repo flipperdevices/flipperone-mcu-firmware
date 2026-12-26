@@ -1,6 +1,5 @@
-/**
- * @file furi_hal_resources.h
- * @brief Hardware resources API
+/** @file
+ * The board's pins and buttons.
  */
 #pragma once
 

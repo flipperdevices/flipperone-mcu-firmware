@@ -53,6 +53,14 @@ Use `<>` for everything under `targets/`, SDK headers included.
 
 What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`.
 
+The parts of the shared services that depend on the board are next to it, and a board replaces them the same way:
+
+| File | What the board decides |
+| --- | --- |
+| `src/host_board.c` | How the host is powered, or that it is not |
+| `src/i2c_negotiator_board.c` | Which hardware the host sees over I²C besides the buttons and the backlight |
+| `src/cli_command_device_info_board.c` | The device's name and board-specific lines of `device_info` |
+
 ## API
 
 The rule for paths: **without a prefix they are relative to the repository root**, like everywhere else in the project. The `fw_target_` ones are relative to the target directory and are looked up along the inheritance chain.
