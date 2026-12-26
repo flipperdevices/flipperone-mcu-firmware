@@ -9,5 +9,5 @@
 #define FURI_HAL_OTP_USB_PRODUCT      "Flipper One MCU Bootloader" /**< Up to 30 chars */
 #define FURI_HAL_OTP_USB_VOLUME_LABEL "FlipOneMCU" /**< Up to 11 chars */
 #define FURI_HAL_OTP_USB_SCSI_PRODUCT "One" /**< Up to 16 chars */
-#define FURI_HAL_OTP_USB_UPDATE_URL   "https://go.flipper.net/flipper_one_mcu_update"
+#define FURI_HAL_OTP_USB_UPDATE_URL   "https://r.flipper.net/flipper_one_mcu_update"
 #define FURI_HAL_OTP_USB_MODEL        "Flipper One"
