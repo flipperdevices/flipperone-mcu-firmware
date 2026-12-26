@@ -114,6 +114,12 @@ static void host_response_timer_callback(void* context) {
 
 static void host_reported(Host* instance, CpuState cpu_state) {
     if(instance->state == HostStateOff) {
+        if(host_board_is_self_powered(instance->board) && host_state_is_live(cpu_state)) {
+            instance->reported = true;
+            host_set_state(instance, HostStateRunning);
+            // It may have drawn before the board was there
+            host_request_frame();
+        }
         return;
     }
     // A kernel booted after maskrom too: flashed, then reset from the PC
@@ -407,9 +413,9 @@ static void host_start_cpu_app(Host* instance) {
     }
 
     if(appid == NULL) {
-        FURI_LOG_I(TAG, "Host live, starting CPU app");
         for(size_t i = 0; i < FLIPPER_APPS_COUNT; i++) {
             if(strcmp(FLIPPER_APPS[i].appid, "cpu_app_start") == 0) {
+                FURI_LOG_I(TAG, "Host live, starting CPU app");
                 // self_check autorun may register in between: try again then
                 if(!desktop_start_app(&FLIPPER_APPS[i])) {
                     furi_event_loop_timer_start(instance->cpu_app_retry_timer, HOST_CPU_APP_RETRY_MS);

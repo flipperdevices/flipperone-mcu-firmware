@@ -16,6 +16,7 @@ extern int32_t cli_uart_srv(void* p);
 extern int32_t cli_vcp_srv(void* p);
 extern int32_t updater_srv(void* p);
 extern int32_t host_srv(void* p);
+extern int32_t host_screen_srv(void* p);
 
 extern int32_t keypad_test_app(void* p);
 extern int32_t font_test_app(void* p);
@@ -108,6 +109,13 @@ const FlipperInternalApplication FLIPPER_SERVICES[] = {
         .app = host_srv,
         .name = "HostSrv",
         .appid = "host_srv",
+        .stack_size = 1024 * 2,
+        .flags = FlipperInternalApplicationFlagDefault,
+    },
+    {
+        .app = host_screen_srv,
+        .name = "HostScreenSrv",
+        .appid = "host_screen_srv",
         .stack_size = 1024 * 2,
         .flags = FlipperInternalApplicationFlagDefault,
     },

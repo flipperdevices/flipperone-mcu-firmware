@@ -19,6 +19,10 @@ void host_board_wait_ready(HostBoard* instance);
 
 bool host_board_is_powered(HostBoard* instance);
 
+/** The host is powered by itself: it comes and goes without the board, and is
+ * there once it reports. host_board_is_powered() is false then. */
+bool host_board_is_self_powered(HostBoard* instance);
+
 /** Cut the host's rails. The outputs stay with the host: follow with a start,
  * a maskrom or host_board_release(). */
 void host_board_cut(HostBoard* instance);
