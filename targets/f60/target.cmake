@@ -10,7 +10,6 @@ fw_remove(
     applications/main/cpu/*.c
     applications/main/saradc/*.c
     applications/main/self_check/*.c
-    applications/services/cli/cli_command_expander_ext.c
     applications/services/haptic/*.c
     applications/services/headphones/*.c
     applications/services/i2c_negotiator/i2c_negotiator_haptic.c
@@ -44,6 +43,7 @@ fw_remove(
 fw_remove(lib/tusb/usb_descriptors.c)
 
 fw_target_remove(
+    src/cli_command_expander_ext.c
     furi_bsp/furi_bsp_linux.c
     furi_bsp/furi_bsp_saradc.c
     furi_bsp/furi_bsp_vci.c

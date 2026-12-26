@@ -12,7 +12,8 @@
 #include <drivers/pio_get_frame/pio_get_frame.h>
 
 // Shows the frames of the host on the header, over the desktop's own screen.
-// A host that only sends frames and never reports its state is shown too.
+// A host that only sends frames and never reports its state is shown too; its
+// last frame stays when it goes, which the board cannot see.
 // A program with a session over USB takes the screen and the buttons from it.
 
 #define TAG "HostScreen"
@@ -113,7 +114,7 @@ static void __isr __not_in_flash_func(host_screen_frame_isr)(uint8_t* data, size
     UNUSED(size);
     HostScreen* instance = context;
     const HostScreenMessage message = {.type = HostScreenMessageFrame, .frame = data};
-    // Full: the frames before it are still to be shown
+    // Full: this frame is lost, the ones before it are still to be shown
     furi_message_queue_put(instance->queue, &message, 0);
 }
 
@@ -132,8 +133,8 @@ static void host_screen_usb_callback(void* context) {
     furi_message_queue_put(instance->queue, &changed, 0);
 }
 
-// A host that boots, restarts or went down has no screen; a frame sent on the
-// way down does not bring it back
+// A host that boots or restarts has no screen: a frame sent on the way down does
+// not bring it back
 static bool host_screen_is_expected(HostState state) {
     return state == HostStateOff || state == HostStateRunning || state == HostStateNotResponding;
 }
