@@ -11,12 +11,8 @@
 extern "C" {
 #endif
 
-void furi_hal_i2c_init_control(void);
-void furi_hal_i2c_deinit_control(void);
-void furi_hal_i2c_init_main(void);
-void furi_hal_i2c_deinit_main(void);
-void furi_hal_i2c_init_cpu(void);
-void furi_hal_i2c_deinit_cpu(void);
+void furi_hal_i2c_init(void);
+void furi_hal_i2c_deinit(void);
 
 void furi_hal_i2c_acquire(const FuriHalI2cBusHandle* handle);
 void furi_hal_i2c_release(const FuriHalI2cBusHandle* handle);

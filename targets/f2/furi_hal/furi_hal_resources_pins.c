@@ -85,7 +85,10 @@ const GpioPin gpio_expander_int = {.pin = 46};
 
 const GpioPin gpio_audio_key = {.pin = 47};
 
-const GpioPinRecord gpio_pins[] = {};
+const GpioPinRecord gpio_pins[] = {
+    {.pin = &gpio_m40, .name = "m40", .number = 40, .debug = true},
+    {.pin = &gpio_m41, .name = "m41", .number = 41, .debug = true},
+};
 const size_t gpio_pins_count = COUNT_OF(gpio_pins);
 
 const InputPin input_pins[] = {

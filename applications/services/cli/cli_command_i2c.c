@@ -8,9 +8,6 @@
 #include <furi_hal_i2c_types.h>
 #include <furi_hal_i2c_config.h>
 
-#define I2C_BUS_CONTROL "control"
-#define I2C_BUS_MAIN    "main"
-
 typedef struct {
     const char* name;
     const char* arg_spec;
@@ -18,22 +15,12 @@ typedef struct {
     bool (*execute)(PipeSide*, FuriString*);
 } I2CCmd;
 
-typedef struct {
-    const char* name;
-    const FuriHalI2cBusHandle* handle;
-} I2CBusInfo;
-
-static const I2CBusInfo i2c_buses[] = {
-    {I2C_BUS_CONTROL, &furi_hal_i2c_handle_control},
-    {I2C_BUS_MAIN, &furi_hal_i2c_handle_main},
-};
-
-static const I2CBusInfo* cli_command_i2c_bus_by_name(FuriString* name) {
-    for(size_t i = 0; i < COUNT_OF(i2c_buses); i++) {
+static const FuriHalI2cMasterBus* cli_command_i2c_bus_by_name(FuriString* name) {
+    for(size_t i = 0; i < furi_hal_i2c_master_buses_count; i++) {
         char name_buffer[16];
         snprintf(name_buffer, sizeof(name_buffer), "%zu", i); // The buffer name can be specified by its index in the array.
-        if(furi_string_cmp(name, i2c_buses[i].name) == 0 || furi_string_cmp(name, name_buffer) == 0) {
-            return &i2c_buses[i];
+        if(furi_string_cmp(name, furi_hal_i2c_master_buses[i].name) == 0 || furi_string_cmp(name, name_buffer) == 0) {
+            return &furi_hal_i2c_master_buses[i];
         }
     }
     return NULL;
@@ -63,8 +50,8 @@ static bool cli_command_i2c_list(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
     UNUSED(args);
     printf("Available I2C buses:\r\n");
-    for(size_t i = 0; i < COUNT_OF(i2c_buses); i++) {
-        printf(" %zu - %s\r\n", i, i2c_buses[i].name);
+    for(size_t i = 0; i < furi_hal_i2c_master_buses_count; i++) {
+        printf(" %zu - %s\r\n", i, furi_hal_i2c_master_buses[i].name);
     }
     return true;
 }
@@ -72,7 +59,7 @@ static bool cli_command_i2c_list(PipeSide* pipe, FuriString* args) {
 static bool cli_command_i2c_search(PipeSide* pipe, FuriString* args) {
     UNUSED(pipe);
 
-    const I2CBusInfo* bus_info = cli_command_i2c_bus_by_name(args);
+    const FuriHalI2cMasterBus* bus_info = cli_command_i2c_bus_by_name(args);
     if(!bus_info) {
         printf(ANSI_FG_RED "Unknown I2C bus:" ANSI_RESET " %s\r\n", furi_string_get_cstr(args));
         return false;
@@ -94,7 +81,7 @@ static bool cli_command_i2c_write(PipeSide* pipe, FuriString* args) {
         uint8_t device_address;
         uint8_t device_register;
         size_t data_length;
-        const I2CBusInfo* bus_info;
+        const FuriHalI2cMasterBus* bus_info;
 
         if(!furi_string_size(args)) {
             break;
@@ -172,7 +159,7 @@ static bool cli_command_i2c_read(PipeSide* pipe, FuriString* args) {
         uint8_t device_address;
         uint8_t device_register;
         uint8_t length;
-        const I2CBusInfo* bus_info;
+        const FuriHalI2cMasterBus* bus_info;
 
         if(!furi_string_size(args)) {
             break;

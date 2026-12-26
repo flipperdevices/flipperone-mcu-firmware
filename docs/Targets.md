@@ -53,13 +53,16 @@ Use `<>` for everything under `targets/`, SDK headers included.
 
 What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`.
 
-The parts of the shared services that depend on the board are next to it, and a board replaces them the same way:
+The rest of what depends on the board is in these files, and a board replaces them the same way:
 
 | File | What the board decides |
 | --- | --- |
 | `src/host_board.c` | How the host is powered, or that it is not |
 | `src/i2c_negotiator_board.c` | Which hardware the host sees over I²C besides the buttons and the backlight |
 | `src/cli_command_device_info_board.c` | The device's name and board-specific lines of `device_info` |
+| `furi_hal/furi_hal_i2c_buses.c` | The I²C buses the MCU is the master of |
+| `furi_hal/furi_hal_resources_pins.c` | The pins, and the spare ones the `gpio` command sets |
+| `furi_hal/furi_hal_usb.h` | USB VID, PID and product name |
 
 ## API
 

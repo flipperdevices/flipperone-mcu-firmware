@@ -20,6 +20,24 @@ static FURI_ALWAYS_INLINE void furi_hal_i2c_check_handle_is_acquired_slave(const
     furi_check(handle->bus->mode == FuriHalI2cModeSlave);
 }
 
+void furi_hal_i2c_init(void) {
+    for(size_t i = 0; i < furi_hal_i2c_master_buses_count; i++) {
+        FuriHalI2cBus* bus = furi_hal_i2c_master_buses[i].handle->bus;
+        bus->api.event(bus, FuriHalI2cBusEventInit);
+    }
+    FuriHalI2cBus* cpu = furi_hal_i2c_handle_cpu.bus;
+    cpu->api.event(cpu, FuriHalI2cBusEventInit);
+}
+
+void furi_hal_i2c_deinit(void) {
+    for(size_t i = 0; i < furi_hal_i2c_master_buses_count; i++) {
+        FuriHalI2cBus* bus = furi_hal_i2c_master_buses[i].handle->bus;
+        bus->api.event(bus, FuriHalI2cBusEventDeinit);
+    }
+    FuriHalI2cBus* cpu = furi_hal_i2c_handle_cpu.bus;
+    cpu->api.event(cpu, FuriHalI2cBusEventDeinit);
+}
+
 void furi_hal_i2c_acquire(const FuriHalI2cBusHandle* handle) {
     furi_hal_power_insomnia_enter();
     // Lock bus access
