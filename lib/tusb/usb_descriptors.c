@@ -25,6 +25,7 @@
 
 #include "tusb.h"
 #include "pico/unique_id.h"
+#include <furi_hal_usb.h>
 
 /* A combination of interfaces must have a unique product id, since PC will save device driver after the first plug.
  * Same VID/PID with different interface e.g MSC (first), then CDC (later) will possibly cause system error on PC.
@@ -34,9 +35,8 @@
  */
 #define _PID_MAP(itf, n) ((CFG_TUD_##itf) << (n))
 
-// Todo: replace with your own VID
-#define USB_VID 0x37c1
-#define USB_PID 0xF101
+#define USB_VID FURI_HAL_USB_VID
+#define USB_PID FURI_HAL_USB_PID
 #define USB_BCD 0x0100
 
 //--------------------------------------------------------------------+
@@ -217,7 +217,7 @@ enum {
     STRID_SERIAL,
 };
 
-#define PRODUCT_NAME "Flipper One MCU Debug"
+#define PRODUCT_NAME FURI_HAL_USB_PRODUCT
 static char usbd_product_str[] = PRODUCT_NAME " 00112233445566778899";
 static char* usbd_product_sn_pointer = usbd_product_str + sizeof(PRODUCT_NAME);
 

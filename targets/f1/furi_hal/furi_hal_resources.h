@@ -1,6 +1,5 @@
-/**
- * @file furi_hal_resources.h
- * @brief Hardware resources API
+/** @file
+ * The board's pins and buttons.
  */
 #pragma once
 
@@ -144,6 +143,8 @@ extern const GpioPin gpio_uart0_rx;
 
 extern const GpioPin gpio_debug_tx;
 
+/** Outputs the gpio CLI command sets, low from the start. For debugging: the
+ * firmware may drive them too. */
 extern const GpioPinRecord gpio_pins[];
 extern const size_t gpio_pins_count;
 

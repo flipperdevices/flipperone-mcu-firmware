@@ -11,15 +11,11 @@ void furi_hal_init_early(void) {
     furi_hal_cortex_init_early();
     furi_hal_nvm_init();
     furi_hal_os_init();
-    furi_hal_i2c_init_control();
-    furi_hal_i2c_init_main();
-    furi_hal_i2c_init_cpu();
+    furi_hal_i2c_init();
 }
 
 void furi_hal_deinit_early(void) {
-    furi_hal_i2c_deinit_control();
-    furi_hal_i2c_deinit_main();
-    furi_hal_i2c_deinit_cpu();
+    furi_hal_i2c_deinit();
 }
 
 void furi_hal_init(void) {

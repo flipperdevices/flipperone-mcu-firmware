@@ -53,6 +53,19 @@ Use `<>` for everything under `targets/`, SDK headers included.
 
 What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`. `FLIPPER_I2C_REGISTER_OWNERS` in that file must name only services the board runs: the I²C interface starts once each of them is up, and nothing reports one that never comes.
 
+The rest of what depends on the board is in these files, and a board replaces them the same way:
+
+| File | What the board decides |
+| --- | --- |
+| `src/host_board.c` | How the host is powered, or that it is not |
+| `src/i2c_negotiator_board.c` | Which hardware the host sees over I²C besides the buttons and the backlight |
+| `src/cli_command_device_info_board.c` | The device's name and board-specific lines of `device_info` |
+| `furi_hal/furi_hal_i2c_buses.c` | The I²C buses the MCU is the master of |
+| `furi_hal/furi_hal_resources_pins.c` | The pins, and the ones the `gpio` command sets |
+| `furi_hal/furi_hal_usb.h` | USB VID, PID and product name |
+
+The screens are in `applications/services/desktop/desktop_screens.c`, a shared source: a board with its own drops that one with `fw_remove()` and implements `desktop_screens.h` in its `src/`.
+
 ## API
 
 The rule for paths: **without a prefix they are relative to the repository root**, like everywhere else in the project. The `fw_target_` ones are relative to the target directory and are looked up along the inheritance chain.

@@ -3,11 +3,6 @@
 #include <furi_hal_resources.h>
 #include <cli/args.h>
 
-typedef struct {
-    const char* name;
-    const GpioPin* pin;
-} CliGpioPinNamePair;
-
 static bool cli_command_gpio_parse_value(FuriString* args, uint8_t* value) {
     bool ret = false;
 
@@ -20,22 +15,10 @@ static bool cli_command_gpio_parse_value(FuriString* args, uint8_t* value) {
     return ret;
 }
 
-static const CliGpioPinNamePair gpios[] = {
-    {
-        .name = "m40",
-        .pin = &gpio_m40,
-    },
-    {
-        .name = "m41",
-        .pin = &gpio_m41,
-    },
-};
-
 static void gpio_print_pins(void) {
-    uint8_t n = COUNT_OF(gpios);
-    for(uint8_t i = 0; i < n; i++) {
-        const char* format = i + 1 == n ? "%s" : "%s, ";
-        printf(format, gpios[i].name);
+    for(size_t i = 0; i < gpio_pins_count; i++) {
+        const char* format = i + 1 == gpio_pins_count ? "%s" : "%s, ";
+        printf(format, gpio_pins[i].name);
     }
 }
 
@@ -46,15 +29,15 @@ static void cli_command_gpio_print_usage(void) {
     gpio_print_pins();
 }
 
-static bool cli_command_gpio_parse_pin(FuriString* args, const CliGpioPinNamePair** pin) {
+static bool cli_command_gpio_parse_pin(FuriString* args, const GpioPinRecord** pin) {
     bool result = false;
     FuriString* pin_name = furi_string_alloc();
     do {
         if(!args_read_string_and_trim(args, pin_name)) break;
 
-        for(uint8_t i = 0; i < COUNT_OF(gpios); i++) {
-            if(!furi_string_equal_str(pin_name, gpios[i].name)) continue;
-            *pin = &gpios[i];
+        for(size_t i = 0; i < gpio_pins_count; i++) {
+            if(!furi_string_equal_str(pin_name, gpio_pins[i].name)) continue;
+            *pin = &gpio_pins[i];
             result = true;
             break;
         }
@@ -69,7 +52,7 @@ void cli_command_gpio(PipeSide* pipe, FuriString* args, void* context) {
     UNUSED(context);
 
     do {
-        const CliGpioPinNamePair* pin_description = NULL;
+        const GpioPinRecord* pin_description = NULL;
         if(!cli_command_gpio_parse_pin(args, &pin_description)) {
             cli_command_gpio_print_usage();
             break;

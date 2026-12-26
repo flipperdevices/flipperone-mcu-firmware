@@ -64,7 +64,10 @@ const GpioPin gpio_uart0_rx = {.pin = 33};
 
 const GpioPin gpio_debug_tx = {.pin = 41}; // Todo: In the new version, this needs to be corrected to GPIO 44.
 
-const GpioPinRecord gpio_pins[] = {};
+const GpioPinRecord gpio_pins[] = {
+    {.pin = &gpio_m40, .name = "m40", .number = 40, .debug = true},
+    {.pin = &gpio_m41, .name = "m41", .number = 41, .debug = true},
+};
 const size_t gpio_pins_count = COUNT_OF(gpio_pins);
 
 const InputPin input_pins[] = {

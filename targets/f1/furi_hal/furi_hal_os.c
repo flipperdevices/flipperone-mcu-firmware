@@ -20,10 +20,10 @@ void furi_hal_os_init(void) {
     furi_hal_gpio_init_simple(&gpio_nboot_disable, GpioModeOutputPushPull);
     furi_hal_gpio_write(&gpio_nboot_disable, true);
 
-    furi_hal_gpio_init_simple(&gpio_m40, GpioModeOutputPushPull);
-    furi_hal_gpio_write(&gpio_m40, false);
-    furi_hal_gpio_init_simple(&gpio_m41, GpioModeOutputPushPull);
-    furi_hal_gpio_write(&gpio_m41, false);
+    for(size_t i = 0; i < gpio_pins_count; i++) {
+        furi_hal_gpio_init_simple(gpio_pins[i].pin, GpioModeOutputPushPull);
+        furi_hal_gpio_write(gpio_pins[i].pin, false);
+    }
     FURI_LOG_I(TAG, "Init OK");
 }
 
