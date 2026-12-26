@@ -190,13 +190,13 @@ The signatures do not cover the white label. In `device_info`:
 
 ## BOOTSEL LED
 
-The bootrom lights an LED in BOOTSEL mode when `BOOTSEL_LED_CFG` holds its pin and the `ENABLE_BOOTSEL_LED` flag of `BOOT_FLAGS0` is set. Only boards whose `furi_hal_resources.h` defines `FURI_HAL_RESOURCES_BOOTSEL_LED` have one: f2, with the blue DFU LED on GPIO 35. On f1 that pin is the CPU interrupt line, and firmware built for f1 never writes it.
+The bootrom lights an LED in BOOTSEL mode when `BOOTSEL_LED_CFG` holds its pin and the `ENABLE_BOOTSEL_LED` flag of `BOOT_FLAGS0` is set. Only boards whose `furi_hal_resources.h` defines `FURI_HAL_RESOURCES_BOOTSEL_LED` have one, the blue DFU LED: f2 on GPIO 35, f60 on GPIO 24. On f1 GPIO 35 is the CPU interrupt line, and firmware built for f1 never writes it.
 
 It is written with block 1, after the white label and before the block itself, as active high (active low is broken in the bootrom). The enable flag is set only once the config row reads back correctly. A write cut short is finished the same way as a block; a config row that holds another pin makes the device refuse block 1 without writing anything. Page 1 is not locked, because it holds the rest of the boot configuration.
 
 The signatures do not cover the LED. In `device_info`:
 
-- `rp2350_otp_bootsel_led_supported`: this firmware's board has a BOOTSEL LED (f2).
+- `rp2350_otp_bootsel_led_supported`: this firmware's board has a BOOTSEL LED (f2, f60).
 - `rp2350_otp_bootsel_led`: the pin and the enable flag are both written; false on a board without the LED.
 
 ## device_info

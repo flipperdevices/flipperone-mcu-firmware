@@ -21,7 +21,7 @@ PROBE_VID, PROBE_PID = constants.PROBE_VID, constants.PROBE_PID
 PROBE_SERIAL = constants.PROBE_SERIAL
 PROBE_SERIAL_PATTERN = constants.PROBE_SERIAL_PATTERN
 OLD_PROBE = constants.OLD_PROBE
-MCU_VID, MCU_PID, MCU_SERIAL = constants.MCU_VID, constants.MCU_PID, constants.MCU_SERIAL
+MCU_VID, MCU_PIDS, MCU_SERIAL = constants.MCU_VID, constants.MCU_PIDS, constants.MCU_SERIAL
 ROLES = constants.ROLES
 
 
@@ -34,9 +34,9 @@ def _find_windows(serial, control_itf):
         from serial.tools import list_ports  # type: ignore
     except ImportError as exc:
         raise RuntimeError("Port lookup on Windows needs pyserial: pip install pyserial") from exc
-    wanted = (PROBE_VID, PROBE_PID) if serial == PROBE_SERIAL else (MCU_VID, MCU_PID)
+    wanted = [(PROBE_VID, PROBE_PID)] if serial == PROBE_SERIAL else [(MCU_VID, pid) for pid in MCU_PIDS]
     for port in list_ports.comports():
-        if (port.vid, port.pid) != wanted:
+        if (port.vid, port.pid) not in wanted:
             continue
         if f"MI_{control_itf:02d}" in (port.hwid or "").upper() or (port.location or "").endswith(f".{control_itf}"):
             return port.device
@@ -131,12 +131,23 @@ def selected_probe():
 
 def _find_mcu_usb():
     if sys.platform == "darwin":
-        devices = _macos_usb_devices(MCU_VID, MCU_PID)
+        devices = [device for pid in MCU_PIDS for device in _macos_usb_devices(MCU_VID, pid)]
         if len(devices) != 1:
             return None  # with several boards there is no telling which MCU belongs to the probe
         return _macos_ports(devices[0][1]).get(0)
     matches = glob.glob(f"/dev/serial/by-id/*{MCU_SERIAL}-if00*")
     return matches[0] if len(matches) == 1 else None
+
+
+def flipctl_attached():
+    """Unlike a Flipper One, it is on USB whatever its host does."""
+    if sys.platform == "darwin":
+        return bool(_macos_usb_devices(MCU_VID, constants.FLIPCTL_PID))
+    if os.name == "nt":
+        from serial.tools import list_ports  # type: ignore
+
+        return any((port.vid, port.pid) == (MCU_VID, constants.FLIPCTL_PID) for port in list_ports.comports())
+    return bool(glob.glob("/dev/serial/by-id/*_FlipCTL_*-if00*"))
 
 
 def find(role):

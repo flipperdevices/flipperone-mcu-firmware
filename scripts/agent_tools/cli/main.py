@@ -73,10 +73,14 @@ def probe_info():
     return {"connected": True, "id": probe["id"], "firmware": firmware, "text": text}
 
 
+def linux_is_off():
+    return bool(ports.find("mcu-usb")) and not ports.flipctl_attached()
+
+
 def ports_data():
     attached = ports.probes()
     several = len(attached) > 1 and not os.environ.get("F1_PROBE")
-    data = {"probes": attached, "several": several, "roles": {}, "mcu_usb_present": bool(ports.find("mcu-usb"))}
+    data = {"probes": attached, "several": several, "roles": {}, "mcu_usb_present": bool(ports.find("mcu-usb")), "linux_is_off": linux_is_off()}
     if not several:
         for role in ports.ROLES:
             data["roles"][role] = {"path": ports.find(role), "baud": ports.baud(role), "description": ports.ROLES[role][3]}
@@ -91,7 +95,7 @@ def render_ports(data):
         return
     for role, info in data["roles"].items():
         print(f"{role:8} {info['path'] or '-':44} {info['baud']:>8}  {info['description']}")
-    if data["mcu_usb_present"]:
+    if data["linux_is_off"]:
         print("mcu-usb is present: Linux is not running")
 
 
@@ -103,7 +107,7 @@ def serial_data():
     return {
         "probe": probe_info(),
         "ports": {role: ports.find(role) for role in ports.ROLES},
-        "linux": "not_running" if ports.find("mcu-usb") else "may_be_running",
+        "linux": "not_running" if linux_is_off() else "may_be_running",
     }
 
 
@@ -121,7 +125,7 @@ def render_serial(data):
     if data["linux"] == "not_running":
         print("linux    not running (mcu-usb port is present)")
     else:
-        print("linux    may be running (no mcu-usb port)")
+        print("linux    may be running")
 
 
 def render_swd(state):
