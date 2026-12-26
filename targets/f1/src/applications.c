@@ -1,5 +1,5 @@
-#include "furi.h"
-#include "applications.h"
+#include <furi.h>
+#include <applications.h>
 #include <host/host.h>
 #include <i2c_negotiator/i2c_negotiator.h>
 #include <updater/updater.h>
