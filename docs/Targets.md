@@ -61,7 +61,7 @@ The rest of what depends on the board is in these files, and a board replaces th
 
 | File | What the board decides |
 | --- | --- |
-| `src/host_board.c` | How the host is powered, or that it is not |
+| `src/host_board.c` | How the host is powered, or that it powers itself |
 | `src/i2c_negotiator_board.c` | Which hardware the host sees over I²C besides the buttons and the backlight |
 | `src/cli_command_device_info_board.c` | The device's name and board-specific lines of `device_info` |
 | `furi_hal/furi_hal_i2c_buses.c` | The I²C buses the MCU is the master of |

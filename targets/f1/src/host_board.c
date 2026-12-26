@@ -33,6 +33,11 @@ bool host_board_is_powered(HostBoard* instance) {
     return furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu;
 }
 
+bool host_board_is_self_powered(HostBoard* instance) {
+    UNUSED(instance);
+    return false;
+}
+
 void host_board_cut(HostBoard* instance) {
     furi_check(instance);
     power_output_hand_over(instance->power);

@@ -21,6 +21,11 @@ bool host_board_is_powered(HostBoard* instance) {
     return false;
 }
 
+bool host_board_is_self_powered(HostBoard* instance) {
+    UNUSED(instance);
+    return true;
+}
+
 void host_board_cut(HostBoard* instance) {
     UNUSED(instance);
 }
