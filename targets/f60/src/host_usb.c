@@ -13,6 +13,8 @@
 // Everything here belongs to the USB service thread, where TinyUSB calls the
 // driver and the request callbacks. Other threads leave what they have in the
 // button queue or in `tick` and get host_usb_process() called there.
+// It must not log: a writer holds the log while `log` on the USB CLI waits for
+// this thread to send.
 
 #define TAG "HostUsb"
 
@@ -231,7 +233,6 @@ static void host_usb_close(HostUsb* instance, HostUsbCloseReason reason) {
     if(!instance->session) {
         return;
     }
-    FURI_LOG_I(TAG, "Session %lu closed, reason %d", instance->session, reason);
     host_usb_end(instance);
     instance->session = 0;
     instance->close_reason = reason;
@@ -246,7 +247,6 @@ static void host_usb_open(HostUsb* instance, uint32_t nonce) {
     instance->last_session++;
     instance->session = instance->last_session;
     instance->alive_at = furi_get_tick();
-    FURI_LOG_I(TAG, "Session %lu opened", instance->session);
     host_usb_event_put(instance, HostUsbEventOpened, 0, nonce);
     furi_timer_start(instance->timer, furi_ms_to_ticks(HOST_USB_STATE_MS));
     instance->callback(instance->callback_context);

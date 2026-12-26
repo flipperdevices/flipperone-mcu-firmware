@@ -158,7 +158,7 @@ Two combinations act in hardware whatever the program does: Left and Back held t
 
 Any other address is refused.
 
-The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and the board clears a bit set over USB when the session closes. Every change of the level is written to flash, so do not animate it.
+The backlight goes off after its timeout, 10 seconds by default; buttons wake it, frames do not. A program that shows something without input, such as a clock, sets the Override bit. Over USB a write that sets the bit is refused outside a session, and when the session that set it closes, the board clears the bit, also if the host on the header had set it too. Every change of the level is written to flash, so do not animate it.
 
 An update goes as described in [FirmwareUpdate.md](FirmwareUpdate.md) up to *Done*. Then `BOOT_STAGED` restarts the board into the new image.
 
