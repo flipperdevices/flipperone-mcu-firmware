@@ -22,7 +22,7 @@ They are connected by SPI, I²C and UART, plus GPIO lines for BOOT_0, BOOT_1 and
 | `applications/debug/` | Hardware test apps and the unit tests (`unit_test_app`) |
 | `applications/template/app.c` | The minimal app: `app_alloc`, `app_body`, `app_free` |
 | `lib/` | First-party `toolbox`, `cli`, `containers`, `drivers`, `uart_pio`, `tusb`; submodules `corelibs`, `freertos`, `micro-ecc`, `nanopb`, `pico-kvstore`, `rtt` |
-| `targets/` | Board support, one directory per board (`f1` base, `f2` derived), and the generated flash layout: [Targets.md](Targets.md) |
+| `targets/` | Board support, one directory per board (`f1` base, `f2` and `f60` derived), and the generated flash layout: [Targets.md](Targets.md) |
 | `targets/f1/src/applications.c` | The registry of services, apps and CLI commands; a board with a different set has its own |
 | `assets/` | Images, fonts and protobuf definitions (the `assets/proto` submodule), and their generators |
 | `docs/` | This documentation, one file per topic: [README.md](README.md) |

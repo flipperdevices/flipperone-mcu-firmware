@@ -12,9 +12,13 @@ targets/
 │   ├── furi_bsp/
 │   ├── src/
 │   └── linker_symbols.ld
-└── f2/
-    └── target.cmake      fw_base(f1), nothing of its own yet
+├── f2/
+│   └── target.cmake      fw_base(f1) and the files that differ
+└── f60/
+    └── target.cmake      fw_base(f2), without the hardware it does not have
 ```
+
+`f1` and `f2` are the Flipper One. `f60` is flipctl: a display and buttons, on the header of a Raspberry Pi or on a USB port, with no battery and no main board.
 
 The directory name is the target name and must look like `f<number>`; the number is what `version.c` reports as `TARGET`.
 
@@ -51,7 +55,7 @@ Use `<>` for everything under `targets/`, SDK headers included.
 
 ### Services, apps and CLI commands
 
-What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`.
+What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`, `f60` has its own. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`.
 
 The rest of what depends on the board is in these files, and a board replaces them the same way:
 

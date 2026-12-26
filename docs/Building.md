@@ -35,6 +35,8 @@ Each preset builds in its own `build/<preset>/`, so switching boards needs no re
 | `f2-debug` | f2 firmware, debug: `-Og`, `furi_assert` on |
 | `f1-release` | f1 firmware |
 | `f1-debug` | f1 firmware, debug |
+| `f60-release` | f60 (flipctl) firmware |
+| `f60-debug` | f60 (flipctl) firmware, debug |
 
 `cmake --workflow --preset <name>` configures and builds in one command. CI ships the release presets for a tag and the debug ones for everything else, with the same flags. A pull request and `dev` also build the release presets and throw the output away: a release preset that stops compiling fails on the pull request that broke it, not at the next tag. Every non-fork run publishes its build to the update server: under the branch name for a branch, under the tag name for a tag, `-rcN` tags included. Without a preset, pass `-DFW_TARGET=<name>` to CMake. Boards and how to add one: [Targets.md](Targets.md).
 
