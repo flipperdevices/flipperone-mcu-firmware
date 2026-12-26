@@ -49,6 +49,10 @@ Headers are overridden by include order, not by copying — both directories sta
 
 Use `<>` for everything under `targets/`, SDK headers included.
 
+### Services, apps and CLI commands
+
+What runs on a board is listed in `src/applications.c` of its target. `f2` inherits the list of `f1`. A board without some of the hardware puts its own `src/applications.c` in its directory and drops the sources it leaves out with `fw_remove()`.
+
 ## API
 
 The rule for paths: **without a prefix they are relative to the repository root**, like everywhere else in the project. The `fw_target_` ones are relative to the target directory and are looked up along the inheritance chain.
