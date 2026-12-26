@@ -2,7 +2,6 @@
 #include <furi_hal_resources.h>
 #include <gui/gui.h>
 #include <gui/clay_helper.h>
-#include <desktop/desktop.h>
 #include <host/host.h>
 #include <host_usb.h>
 #include <i2c_intercom/i2c_registers.h>
@@ -143,9 +142,7 @@ static bool host_screen_is_expected(HostState state) {
 static void host_screen_show(HostScreen* instance, uint8_t* data) {
     with_view_model(instance->view, HostScreenModel * model, { model->frame.data = data; }, false);
     view_set_enabled(instance->view, true);
-    if(!instance->usb_session && !desktop_get_running_app_id()) {
-        gui_push_frame(instance->gui, data);
-    }
+    gui_push_frame(instance->gui, instance->view, data);
 }
 
 static void host_screen_hide(HostScreen* instance) {

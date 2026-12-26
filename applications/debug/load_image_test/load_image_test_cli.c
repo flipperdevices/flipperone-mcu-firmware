@@ -150,7 +150,7 @@ static LoadImageTestReadFrameStatus load_image_test_wait_for_stop(PipeSide* pipe
         }
 
         if(furi_get_tick() - last_keepalive >= furi_ms_to_ticks(LOAD_IMAGE_TEST_KEEPALIVE_MS)) {
-            gui_push_frame(gui, frame);
+            gui_push_frame(gui, NULL, frame);
             last_keepalive = furi_get_tick();
         }
 
@@ -212,7 +212,7 @@ void load_image_test_command_cli(PipeSide* pipe, FuriString* args, void* context
 
     if(status == LoadImageTestReadFrameOk) {
         FURI_LOG_I(TAG, "frame ready in %lu ms, heap_free=%zu", (unsigned long)read_ms, memmgr_get_free_heap());
-        gui_push_frame(gui, frame);
+        gui_push_frame(gui, NULL, frame);
         printf(ANSI_FG_GREEN "Displayed. Press CTRL+C to stop (other input is ignored)." ANSI_RESET "\r\n" CLI_STATUS_OK);
 
         status = load_image_test_wait_for_stop(pipe, gui, frame);

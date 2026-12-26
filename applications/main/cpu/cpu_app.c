@@ -255,7 +255,7 @@ static void cpu_app_own_screen_done(CpuApp* instance) {
  * directly when the menu is hidden, or composites it via Clay under the menu. */
 static void cpu_app_show_frame(CpuApp* instance, uint8_t* data) {
     cpu_app_model_set_frame(instance, data);
-    gui_push_frame(instance->gui, data);
+    gui_push_frame(instance->gui, instance->display_view, data);
 }
 
 /* One of our screens, over whatever is on screen, until the host draws
