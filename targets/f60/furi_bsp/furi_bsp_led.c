@@ -23,6 +23,7 @@ FuriBspLed* furi_bsp_led_alloc(void) {
     instance->red_pwm = furi_hal_pwm_init(&gpio_power_led_red, LED_PWM_RESOLUTION, LED_PWM_FREQ_HZ, false);
     instance->blue_pwm = furi_hal_pwm_init(&gpio_power_led_blue_dfu, LED_PWM_RESOLUTION, LED_PWM_FREQ_HZ, true);
     instance->green_pwm = pio_pwm_init(&gpio_power_led_green, LED_PWM_RESOLUTION, LED_PWM_FREQ_HZ, true);
+    furi_bsp_led_all_off(instance);
     furi_bsp_led_update(instance);
     return instance;
 }
