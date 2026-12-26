@@ -1,13 +1,13 @@
 # Host USB interface
 
-An application on a computer or a Raspberry Pi draws on the flipctl board's display and reads its buttons over USB.
+An application on a computer or a Raspberry Pi draws on the FlipCTL board's display and reads its buttons over USB.
 
 > [!NOTE]
 > Not implemented yet: frames, which the board discards, the updater registers and `BOOT_STAGED`. `INFO` lists no frame formats.
 
 ## Counterpart
 
-- The flipctl service, which runs on the system the board is plugged into.
+- The FlipCTL service, which runs on the system the board is plugged into.
 - Any other program: a script needs a USB library and this document.
 
 ## Transport
@@ -35,7 +35,7 @@ All values are little-endian. The board ends every IN transfer with a short or z
 | macOS | No driver to install |
 | Linux | A udev rule gives access without root and keeps ModemManager off the CLI port |
 
-Claim the interface before any request. While the flipctl service holds it, another program's claim fails with a "busy" or "access" error. On Linux this is a convention: the kernel does not stop requests sent without a claim.
+Claim the interface before any request. While the FlipCTL service holds it, another program's claim fails with a "busy" or "access" error. On Linux this is a convention: the kernel does not stop requests sent without a claim.
 
 ## Source of truth
 
@@ -176,7 +176,7 @@ import usb.util
 
 dev = usb.core.find(idVendor=0x37C1, idProduct=0xF160)
 if dev is None:
-    raise SystemExit("no flipctl board")
+    raise SystemExit("no FlipCTL board")
 itf = usb.util.find_descriptor(dev.get_active_configuration(), bInterfaceClass=0xFF)
 num = itf.bInterfaceNumber
 usb.util.claim_interface(dev, num)
@@ -214,6 +214,6 @@ SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="37c1", ATTR{idPro
 
 ## Changing it
 
-- The firmware, the Python library and the flipctl service change with this document.
+- The firmware, the Python library and the FlipCTL service change with this document.
 - The device interface GUID never changes.
 - The buttons and registers are shared with [HostI2C.md](HostI2C.md): a change there may change this contract too.
