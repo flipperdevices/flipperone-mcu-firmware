@@ -37,13 +37,13 @@
     },
     {
       "name": "f60-release",
-      "displayName": "f60 (flipctl), release",
+      "displayName": "f60 (FlipCTL), release",
       "inherits": "base",
       "cacheVariables": {"FW_TARGET": "f60"}
     },
     {
       "name": "f60-debug",
-      "displayName": "f60 (flipctl), debug",
+      "displayName": "f60 (FlipCTL), debug",
       "inherits": "base",
       "cacheVariables": {"FW_TARGET": "f60", "CMAKE_BUILD_TYPE": "Debug"}
     }
