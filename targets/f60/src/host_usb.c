@@ -9,10 +9,11 @@
 #include <furi_hal_resources.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
+#include <lz4_stream/lz4_stream.h>
 
 // Everything here belongs to the USB service thread, where TinyUSB calls the
 // driver and the request callbacks. Other threads leave what they have in the
-// button queue or in `tick` and get host_usb_process() called there.
+// button queue, in `tick` or in `shown_frame` and get host_usb_process() called there.
 // It must not log: a writer holds the log while `log` on the USB CLI waits for
 // this thread to send.
 
@@ -27,6 +28,10 @@
 // One less than fits: a packet is always short and ends the program's read
 #define HOST_USB_EVENTS_PER_PACKET (HOST_USB_PACKET_SIZE / sizeof(HostUsbEvent) - 1)
 
+#define HOST_USB_FRAME_SIZE  (JD9853_WIDTH * JD9853_HEIGHT)
+#define HOST_USB_FRAME_COUNT (2)
+#define HOST_USB_FRAME_MAGIC (0x4C544346) // "FCTL"
+
 typedef enum {
     HostUsbRequestInfo = 0x01,
     HostUsbRequestOpen = 0x02,
@@ -40,6 +45,7 @@ typedef enum {
     HostUsbCloseReasonNone = 0,
     HostUsbCloseReasonRequest = 1,
     HostUsbCloseReasonTimeout = 2,
+    HostUsbCloseReasonBadHeader = 3,
     HostUsbCloseReasonBus = 4,
 } HostUsbCloseReason;
 
@@ -48,6 +54,7 @@ typedef enum {
     HostUsbEventState = 2,
     HostUsbEventPress = 3,
     HostUsbEventRelease = 4,
+    HostUsbEventFrame = 5,
     HostUsbEventClosed = 6,
 } HostUsbEventType;
 
@@ -58,6 +65,22 @@ typedef struct {
     uint32_t value;
 } HostUsbEvent;
 static_assert(sizeof(HostUsbEvent) == 8);
+
+typedef enum {
+    HostUsbFrameFormatRaw = 0,
+    HostUsbFrameFormatLz4 = 1,
+
+    HostUsbFrameFormatMax,
+} HostUsbFrameFormat;
+
+typedef struct {
+    uint32_t magic;
+    uint8_t format;
+    uint8_t reserved[3];
+    uint32_t id;
+    uint32_t length;
+} HostUsbFrameHeader;
+static_assert(sizeof(HostUsbFrameHeader) == 16);
 
 typedef struct {
     uint16_t version;
@@ -90,8 +113,21 @@ typedef struct {
     size_t length;
 } HostUsbEndpoint;
 
+// The stream of frames from the program, cut into packets anywhere
 typedef struct {
-    HostUsbSessionCallback callback; // NULL until host_usb_start()
+    size_t packet_length; // of the last packet
+    size_t packet_used; // the rest waits for a buffer
+    union {
+        HostUsbFrameHeader header;
+        uint8_t header_bytes[sizeof(HostUsbFrameHeader)];
+    };
+    size_t header_used; // all of it: the payload is next
+    size_t payload_used;
+    Lz4Stream lz4;
+} HostUsbReceiver;
+
+typedef struct {
+    HostUsbCallback callback; // NULL until host_usb_start()
     void* callback_context;
     FuriMessageQueue* buttons_queue;
     FuriTimer* timer;
@@ -113,6 +149,15 @@ typedef struct {
     bool state_due;
     bool closed_due;
 
+    // Frame N is in buffer N % 2: one is with the screen, the next one comes into the other
+    uint8_t* frames[HOST_USB_FRAME_COUNT];
+    uint32_t last_frame;
+    volatile uint32_t frame; // the last one if it is of this session, else 0
+    uint32_t frame_id; // the program's
+    bool frame_waits; // to be shown; until then the other buffer may be on the display
+    volatile uint32_t shown_frame;
+    HostUsbReceiver receiver;
+
     HostUsbEndpoint out;
     HostUsbEndpoint in;
 } HostUsb;
@@ -127,6 +172,8 @@ static const HostUsbRegisters host_usb_registers[] = {
     {.address = I2C_INTERCOM_VERSION_REG_BASE, .length = 2, .writable = false},
     {.address = I2C_BACKLIGHT_REG_BASE, .length = 6, .writable = true},
 };
+
+static void host_usb_close(HostUsb* instance, HostUsbCloseReason reason);
 
 static void host_usb_endpoint_arm(HostUsbEndpoint* endpoint, uint8_t* packet, size_t length) {
     endpoint->packet = packet;
@@ -215,6 +262,100 @@ static void host_usb_events_send(HostUsb* instance) {
     }
 }
 
+static void host_usb_receive(HostUsb* instance) {
+    host_usb_endpoint_arm(&instance->out, host_usb_out_packet, sizeof(host_usb_out_packet));
+}
+
+static void host_usb_receiver_reset(HostUsb* instance) {
+    const bool waits = instance->out.address && !instance->out.armed;
+    instance->receiver = (HostUsbReceiver){0};
+    if(waits) {
+        host_usb_receive(instance);
+    }
+}
+
+static bool host_usb_frame_is_skipped(const HostUsbFrameHeader* header) {
+    return header->format >= HostUsbFrameFormatMax || (header->format == HostUsbFrameFormatRaw && header->length != HOST_USB_FRAME_SIZE);
+}
+
+static void host_usb_frame_end(HostUsb* instance) {
+    HostUsbReceiver* receiver = &instance->receiver;
+    const HostUsbFrameHeader* header = &receiver->header;
+    receiver->header_used = 0;
+    instance->alive_at = furi_get_tick();
+
+    if(host_usb_frame_is_skipped(header) || (header->format == HostUsbFrameFormatLz4 && !lz4_stream_is_complete(&receiver->lz4))) {
+        host_usb_event_put(instance, HostUsbEventFrame, 1, header->id);
+        return;
+    }
+    instance->frame_id = header->id;
+    instance->frame_waits = true;
+    instance->last_frame++;
+    instance->frame = instance->last_frame;
+    instance->callback(instance->callback_context);
+}
+
+static void host_usb_frame_shown_event(HostUsb* instance) {
+    if(instance->frame_waits && instance->shown_frame == instance->frame) {
+        instance->frame_waits = false;
+        host_usb_event_put(instance, HostUsbEventFrame, 0, instance->frame_id);
+    }
+}
+
+// Returns how much of `data` belongs to this frame
+static size_t host_usb_receive_payload(HostUsb* instance, const uint8_t* data, size_t length) {
+    HostUsbReceiver* receiver = &instance->receiver;
+    const HostUsbFrameHeader* header = &receiver->header;
+    const size_t count = MIN(length, header->length - receiver->payload_used);
+
+    if(!host_usb_frame_is_skipped(header)) {
+        uint8_t* buffer = instance->frames[(instance->last_frame + 1) % HOST_USB_FRAME_COUNT];
+        if(header->format == HostUsbFrameFormatRaw) {
+            memcpy(buffer + receiver->payload_used, data, count);
+        } else {
+            if(receiver->payload_used == 0) {
+                lz4_stream_begin(&receiver->lz4, buffer, HOST_USB_FRAME_SIZE);
+            }
+            lz4_stream_feed(&receiver->lz4, data, count);
+        }
+    }
+    receiver->payload_used += count;
+    if(receiver->payload_used == header->length) {
+        host_usb_frame_end(instance);
+    }
+    return count;
+}
+
+// Take the packet as far as the buffers allow, then let the next one come
+static void host_usb_receiver_run(HostUsb* instance) {
+    HostUsbReceiver* receiver = &instance->receiver;
+    if(!instance->out.address || instance->out.armed) {
+        return;
+    }
+    while(instance->session && receiver->packet_used < receiver->packet_length) {
+        const uint8_t* data = host_usb_out_packet + receiver->packet_used;
+        const size_t length = receiver->packet_length - receiver->packet_used;
+
+        if(receiver->header_used < sizeof(HostUsbFrameHeader)) {
+            const size_t count = MIN(length, sizeof(HostUsbFrameHeader) - receiver->header_used);
+            memcpy(receiver->header_bytes + receiver->header_used, data, count);
+            receiver->header_used += count;
+            receiver->packet_used += count;
+            receiver->payload_used = 0;
+            if(receiver->header_used == sizeof(HostUsbFrameHeader) &&
+               (receiver->header.magic != HOST_USB_FRAME_MAGIC || receiver->header.length == 0 || receiver->header.length > HOST_USB_FRAME_SIZE)) {
+                host_usb_close(instance, HostUsbCloseReasonBadHeader); // resets the receiver
+                return;
+            }
+        } else if(instance->frame_waits && !host_usb_frame_is_skipped(&receiver->header)) {
+            return; // no buffer: the program waits
+        } else {
+            receiver->packet_used += host_usb_receive_payload(instance, data, length);
+        }
+    }
+    host_usb_receive(instance);
+}
+
 static void host_usb_backlight_control(HostUsb* instance, uint16_t value) {
     i2c_registers_write(I2C_BACKLIGHT_CONTROL, (const uint8_t*)&value, sizeof(value));
     instance->override_set = value & (1 << I2C_BACKLIGHT_CONTROL_REG_BIT_OVERRIDE);
@@ -223,6 +364,8 @@ static void host_usb_backlight_control(HostUsb* instance, uint16_t value) {
 static void host_usb_end(HostUsb* instance) {
     host_usb_events_clear(instance);
     instance->buttons = 0;
+    instance->frame = 0;
+    instance->frame_waits = false;
     if(instance->override_set) {
         // With a ping: the timeout counts from now
         host_usb_backlight_control(instance, 1 << I2C_BACKLIGHT_CONTROL_REG_BIT_PING);
@@ -235,15 +378,17 @@ static void host_usb_close(HostUsb* instance, HostUsbCloseReason reason) {
     }
     host_usb_end(instance);
     instance->session = 0;
+    host_usb_receiver_reset(instance);
     instance->close_reason = reason;
     // The program knows of its own request, and nobody reads after a reset
-    instance->closed_due = reason == HostUsbCloseReasonTimeout;
+    instance->closed_due = reason == HostUsbCloseReasonTimeout || reason == HostUsbCloseReasonBadHeader;
     furi_timer_stop(instance->timer);
     instance->callback(instance->callback_context);
 }
 
 static void host_usb_open(HostUsb* instance, uint32_t nonce) {
     host_usb_end(instance);
+    host_usb_receiver_reset(instance);
     instance->last_session++;
     instance->session = instance->last_session;
     instance->alive_at = furi_get_tick();
@@ -287,6 +432,8 @@ static void host_usb_process(void* context) {
     if(__atomic_exchange_n(&instance->tick, false, __ATOMIC_SEQ_CST)) {
         host_usb_tick(instance);
     }
+    host_usb_frame_shown_event(instance);
+    host_usb_receiver_run(instance);
     host_usb_events_send(instance);
 }
 
@@ -369,7 +516,7 @@ static bool host_usb_request_setup(HostUsb* instance, uint8_t rhport, const tusb
             return false;
         }
         HostUsbInfo* info = (HostUsbInfo*)host_usb_control;
-        *info = (HostUsbInfo){.version = HOST_USB_VERSION, .width = JD9853_WIDTH, .height = JD9853_HEIGHT};
+        *info = (HostUsbInfo){.version = HOST_USB_VERSION, .width = JD9853_WIDTH, .height = JD9853_HEIGHT, .formats = (1 << HostUsbFrameFormatMax) - 1};
         for(size_t i = 0; i < input_pins_count; i++) {
             info->buttons |= input_pins[i].key;
         }
@@ -428,10 +575,6 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
     }
 }
 
-static void host_usb_receive(HostUsb* instance) {
-    host_usb_endpoint_arm(&instance->out, host_usb_out_packet, sizeof(host_usb_out_packet));
-}
-
 static void host_usb_driver_init(void) {
 }
 
@@ -443,10 +586,11 @@ static bool host_usb_driver_deinit(void) {
 static void host_usb_driver_reset(uint8_t rhport) {
     UNUSED(rhport);
     HostUsb* instance = &host_usb;
-    host_usb_close(instance, HostUsbCloseReasonBus);
-    host_usb_events_clear(instance);
+    // First: the controller has closed them, the end of the session must not arm one
     instance->out = (HostUsbEndpoint){0};
     instance->in = (HostUsbEndpoint){0};
+    host_usb_close(instance, HostUsbCloseReasonBus);
+    host_usb_events_clear(instance);
 }
 
 static uint16_t host_usb_driver_open(uint8_t rhport, const tusb_desc_interface_t* interface, uint16_t max_length) {
@@ -483,11 +627,13 @@ static bool host_usb_driver_control(uint8_t rhport, uint8_t stage, const tusb_co
 static bool host_usb_driver_xfer(uint8_t rhport, uint8_t address, xfer_result_t result, uint32_t length) {
     UNUSED(rhport);
     UNUSED(result);
-    UNUSED(length);
     HostUsb* instance = &host_usb;
     if(address == instance->out.address) {
         instance->out.armed = false;
-        host_usb_receive(instance); // frames are not shown yet
+        instance->receiver.packet_length = length;
+        instance->receiver.packet_used = 0;
+        host_usb_receiver_run(instance);
+        host_usb_events_send(instance);
     } else if(address == instance->in.address) {
         instance->in.armed = false;
         instance->alive_at = furi_get_tick();
@@ -510,10 +656,13 @@ const usbd_class_driver_t* usbd_app_driver_get_cb(uint8_t* driver_count) {
     return &driver;
 }
 
-void host_usb_start(HostUsbSessionCallback callback, void* context) {
+void host_usb_start(HostUsbCallback callback, void* context) {
     furi_check(callback);
     HostUsb* instance = &host_usb;
     furi_check(!instance->callback);
+    for(size_t i = 0; i < HOST_USB_FRAME_COUNT; i++) {
+        instance->frames[i] = malloc(HOST_USB_FRAME_SIZE);
+    }
     instance->buttons_queue = furi_message_queue_alloc(HOST_USB_BUTTON_QUEUE, sizeof(HostUsbButton));
     instance->timer = furi_timer_alloc(host_usb_timer_callback, FuriTimerTypePeriodic, instance);
     instance->callback_context = context;
@@ -523,6 +672,25 @@ void host_usb_start(HostUsbSessionCallback callback, void* context) {
 
 uint32_t host_usb_get_session(void) {
     return host_usb.session;
+}
+
+uint32_t host_usb_get_frame(void) {
+    return host_usb.frame;
+}
+
+uint8_t* host_usb_get_frame_data(uint32_t frame) {
+    furi_check(frame);
+    return host_usb.frames[frame % HOST_USB_FRAME_COUNT];
+}
+
+void host_usb_frame_shown(uint32_t frame) {
+    HostUsb* instance = &host_usb;
+    // Two threads report: the older frame's report may come last
+    uint32_t shown = __atomic_load_n(&instance->shown_frame, __ATOMIC_SEQ_CST);
+    while((int32_t)(frame - shown) > 0 &&
+          !__atomic_compare_exchange_n(&instance->shown_frame, &shown, frame, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    }
+    host_usb_call_process(instance);
 }
 
 void host_usb_button(InputKey key, bool pressed) {

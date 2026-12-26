@@ -3,7 +3,7 @@
 An application on a computer or a Raspberry Pi draws on the FlipCTL board's display and reads its buttons over USB.
 
 > [!NOTE]
-> Not implemented yet: frames, which the board discards, the updater registers and `BOOT_STAGED`. `INFO` lists no frame formats.
+> Not implemented yet: the updater registers and `BOOT_STAGED`.
 
 ## Counterpart
 
@@ -105,9 +105,9 @@ A frame is a 16-byte header and its payload, sent to bulk OUT as one stream. Tra
 
 The board shows a frame only when it is complete. While it has no free buffer it stops accepting data, and the write takes longer. A program that draws faster than that should skip to its newest frame before starting a write.
 
-A raw frame takes at least 30.5 ms on the bus.
+Measured with a Mac, not guaranteed: a raw frame is on the display about 75 ms after the start of the write, an LZ4 one of a simple screen after about 10 ms.
 
-- **A frame that cannot be shown,** of an unknown format or with a payload that does not decode to a whole frame, is skipped and reported in the `FRAME` event. Reserved bytes are ignored.
+- **A frame that cannot be shown,** of an unknown format or with a payload that does not decode to a whole frame, is skipped and reported in the `FRAME` event, which may come before that of an earlier frame still to be shown. Reserved bytes are ignored.
 - **A broken header,** with a wrong magic or length, closes the session: the board cannot find the next frame.
 - **A write that failed or timed out** leaves part of a frame in the board. Send `OPEN` before the next frame.
 
@@ -128,7 +128,7 @@ An event is 8 bytes. One read can return several, so read with a buffer of a mul
 | 2 | `STATE` | 1 if events were lost since the last `STATE`, else 0 | Uptime, ms |
 | 3 | `PRESS` | Button number | Uptime, ms |
 | 4 | `RELEASE` | Button number | Uptime, ms |
-| 5 | `FRAME` | 0 shown, 1 skipped | Frame ID |
+| 5 | `FRAME` | 0 shown, or covered by an app the user runs on the board; 1 skipped | Frame ID |
 | 6 | `CLOSED` | Close reason | 0 |
 
 When a program does not read, the queue fills and new events are lost. The queue holds at most one `STATE`, always with current values, and keeps a place for `CLOSED`. `OPEN` empties it, so `OPENED` is never lost and comes first. After a `STATE` with code 1 take the held buttons from its `buttons`, and do not wait for a `FRAME` event that may be among the lost ones. `CLOSED` does not come after `CLOSE` or a USB reset, suspend or unplug.
