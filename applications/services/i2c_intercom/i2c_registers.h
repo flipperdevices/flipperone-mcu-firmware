@@ -127,6 +127,10 @@ uint16_t i2c_register_get_value(uint16_t address);
  */
 void i2c_registers_write(uint16_t address, const uint8_t* data, size_t length);
 
+/** Whether the write being applied comes from i2c_registers_write(), not from the
+ * I2C bus. Only for register and region write callbacks. */
+bool i2c_registers_write_is_local(void);
+
 /**
  * @brief Begin registering an owner's registers, from the owner's thread.
  *

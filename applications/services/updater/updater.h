@@ -65,6 +65,13 @@ typedef enum {
     UpdaterBootTypeReverted = 2, /**< A new image failed before its buy: the old one runs */
 } UpdaterBootType;
 
+/** Where writes to the updater registers come from. */
+typedef enum {
+    UpdaterSideNone = 0,
+    UpdaterSideI2c, /**< The I2C bus */
+    UpdaterSideLocal, /**< i2c_registers_write(): a host on another interface */
+} UpdaterSide;
+
 /** Updater instance. */
 typedef struct Updater Updater;
 
@@ -80,21 +87,34 @@ typedef struct Updater Updater;
 uint16_t updater_crc16(const uint8_t* buf, size_t len, uint16_t crc_init);
 
 /**
+ * Whether the updater takes a write of this side now, rather than ignores it.
+ *
+ * An update belongs to the side that started it, until the state is Idle
+ * again. The other side's writes are ignored, but for an abort once the owner
+ * is gone: no write of its own and no change of the state for 30 seconds.
+ *
+ * @param[in] command The command written, UpdaterCommandNone for other registers.
+ */
+bool updater_accepts(Updater* updater, UpdaterSide side, UpdaterCommand command);
+
+/**
  * @brief Whether the last update staged an image that can be booted.
  *
  * @param updater Updater instance.
+ * @param[in] side Who asks: the image belongs to the side that wrote it.
  * @return true if updater_activate() would switch to it.
  */
-bool updater_has_staged_image(Updater* updater);
+bool updater_has_staged_image(Updater* updater, UpdaterSide side);
 
 /**
  * @brief Boot the image the last update staged, as a flash-update boot.
  *
- * Returns only when nothing is staged, or the slot holds no valid image.
+ * Returns only when this side has nothing staged, or the slot holds no valid image.
+ * Does not log: the USB thread, which must not, calls it too.
  *
  * @param updater Updater instance.
  */
-void updater_activate(Updater* updater);
+void updater_activate(Updater* updater, UpdaterSide side);
 
 /** Whether the other slot holds a bought image no update rewrote in this boot */
 bool updater_can_rollback(Updater* updater);

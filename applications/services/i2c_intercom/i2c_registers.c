@@ -108,6 +108,7 @@ typedef struct {
     const uint8_t* volatile local_data;
     uint16_t local_address;
     uint16_t local_length;
+    bool local_applied; // being applied right now
 
     // I2C ISR only: high byte latched by a low-byte read, served to the
     // high-byte read that follows it (see i2c_register_read_start)
@@ -504,7 +505,9 @@ static void i2c_registers_ring_isr(void* context) {
     }
 
     if(i2c.local_data) {
+        i2c.local_applied = true;
         i2c_registers_dispatch(i2c.local_address, i2c.local_data, i2c.local_length);
+        i2c.local_applied = false;
         i2c.local_data = NULL;
     }
 }
@@ -524,6 +527,10 @@ void i2c_registers_write(uint16_t address, const uint8_t* data, size_t length) {
     FURI_CRITICAL_EXIT();
     __asm volatile("dsb\n isb" : : : "memory");
     furi_check(!i2c.local_data); // called with the interrupt masked
+}
+
+bool i2c_registers_write_is_local(void) {
+    return i2c.local_applied;
 }
 
 uint32_t i2c_registers_dropped_transactions_get(void) {

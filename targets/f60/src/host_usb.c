@@ -10,6 +10,7 @@
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <lz4_stream/lz4_stream.h>
+#include <updater/updater.h>
 
 // Everything here belongs to the USB service thread, where TinyUSB calls the
 // driver and the request callbacks. Other threads leave what they have in the
@@ -39,6 +40,7 @@ typedef enum {
     HostUsbRequestStatus = 0x04,
     HostUsbRequestRegRead = 0x10,
     HostUsbRequestRegWrite = 0x11,
+    HostUsbRequestBootStaged = 0x12,
 } HostUsbRequest;
 
 typedef enum {
@@ -100,6 +102,7 @@ typedef struct {
 typedef struct {
     uint16_t address;
     uint16_t length;
+    bool readable;
     bool writable;
 } HostUsbRegisters;
 
@@ -129,6 +132,7 @@ typedef struct {
 typedef struct {
     HostUsbCallback callback; // NULL until host_usb_start()
     void* callback_context;
+    Updater* updater;
     FuriMessageQueue* buttons_queue;
     FuriTimer* timer;
     bool tick;
@@ -166,11 +170,15 @@ static HostUsb host_usb;
 
 CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t host_usb_out_packet[HOST_USB_PACKET_SIZE];
 CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t host_usb_in_packet[HOST_USB_PACKET_SIZE];
-static uint8_t host_usb_control[HOST_USB_PACKET_SIZE] __attribute__((aligned(4)));
+static uint8_t host_usb_control[I2C_UPDATER_DATA_LEN] __attribute__((aligned(4))); // the longest request
 
 static const HostUsbRegisters host_usb_registers[] = {
-    {.address = I2C_INTERCOM_VERSION_REG_BASE, .length = 2, .writable = false},
-    {.address = I2C_BACKLIGHT_REG_BASE, .length = 6, .writable = true},
+    {.address = I2C_INTERCOM_VERSION_REG_BASE, .length = 2, .readable = true},
+    {.address = I2C_BACKLIGHT_REG_BASE, .length = 6, .readable = true, .writable = true},
+    {.address = I2C_UPDATER_STATUS_REG_ADDRESS, .length = 14, .readable = true},
+    {.address = I2C_UPDATER_CMD_REG_ADDRESS, .length = 2, .writable = true},
+    {.address = I2C_UPDATER_NEW_FW_CRC_REG_ADDRESS, .length = 4, .writable = true},
+    {.address = I2C_UPDATER_DATA_ADDRESS, .length = I2C_UPDATER_DATA_LEN, .writable = true},
 };
 
 static void host_usb_close(HostUsb* instance, HostUsbCloseReason reason);
@@ -452,13 +460,13 @@ static void host_usb_timer_callback(void* context) {
 static bool host_usb_registers_allowed(HostUsb* instance, const tusb_control_request_t* request, bool write) {
     const uint32_t address = request->wValue;
     const uint32_t length = request->wLength;
-    if(address % 2 || length % 2 || length == 0) {
+    if(!instance->callback || address % 2 || length % 2 || length == 0) {
         return false;
     }
     for(size_t i = 0; i < COUNT_OF(host_usb_registers); i++) {
         const HostUsbRegisters* block = &host_usb_registers[i];
-        if(address >= block->address && address + length <= (uint32_t)block->address + block->length) {
-            return instance->callback && (block->writable || !write);
+        if((write ? block->writable : block->readable) && address >= block->address && address + length <= (uint32_t)block->address + block->length) {
+            return true;
         }
     }
     return false;
@@ -487,8 +495,18 @@ static bool host_usb_register_write(HostUsb* instance, const tusb_control_reques
         }
         instance->override_set = override;
     }
+    if(request->wValue >= I2C_UPDATER_REG_BASE) {
+        const UpdaterCommand command = request->wValue == I2C_UPDATER_CMD_REG_ADDRESS ? host_usb_control[0] : UpdaterCommandNone;
+        if(!updater_accepts(instance->updater, UpdaterSideLocal, command)) {
+            return false; // the update of the host on the header
+        }
+    }
     i2c_registers_write(request->wValue, host_usb_control, request->wLength);
     return true;
+}
+
+static bool host_usb_has_staged_image(HostUsb* instance) {
+    return instance->callback && updater_has_staged_image(instance->updater, UpdaterSideLocal);
 }
 
 static bool host_usb_request_data(HostUsb* instance, const tusb_control_request_t* request) {
@@ -547,6 +565,11 @@ static bool host_usb_request_setup(HostUsb* instance, uint8_t rhport, const tusb
             return false;
         }
         return tud_control_xfer(rhport, request, host_usb_control, request->wLength);
+    case HostUsbRequestBootStaged:
+        if(in || request->wValue || request->wLength || !host_usb_has_staged_image(instance)) {
+            return false;
+        }
+        return tud_control_status(rhport, request);
     default:
         return false;
     }
@@ -570,6 +593,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, const tusb_contro
         return host_usb_request_setup(instance, rhport, request);
     case CONTROL_STAGE_DATA:
         return host_usb_request_data(instance, request);
+    case CONTROL_STAGE_ACK:
+        // The program has its answer
+        if(request->bRequest == HostUsbRequestBootStaged && host_usb_has_staged_image(instance)) {
+            updater_activate(instance->updater, UpdaterSideLocal);
+        }
+        return true;
     default:
         return true;
     }
@@ -665,6 +694,7 @@ void host_usb_start(HostUsbCallback callback, void* context) {
     }
     instance->buttons_queue = furi_message_queue_alloc(HOST_USB_BUTTON_QUEUE, sizeof(HostUsbButton));
     instance->timer = furi_timer_alloc(host_usb_timer_callback, FuriTimerTypePeriodic, instance);
+    instance->updater = furi_record_open(RECORD_UPDATER);
     instance->callback_context = context;
     // The USB service runs already: with this it takes requests
     __atomic_store_n(&instance->callback, callback, __ATOMIC_RELEASE);
