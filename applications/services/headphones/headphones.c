@@ -50,27 +50,14 @@ static void headphones_custom_event_callback(uint32_t events, void* context) {
     Headphones* instance = (Headphones*)context;
     HeadphonesStatus hp_status;
 
-    if(events & HeadphonesEventTypeIsrConnected) {
+    // Either edge starts the wait over. The contacts bounce both ways, so the
+    // pin is read only once it has held for the debounce period, and the last
+    // edge is never lost.
+    if(events & (HeadphonesEventTypeIsrConnected | HeadphonesEventTypeIsrDisconnected)) {
+        instance->debounce_counter = 0;
         if(!furi_event_loop_timer_is_running(instance->timer)) {
             furi_event_loop_timer_start(instance->timer, HEADPHONES_UPDATE_INTERVAL_MS);
         }
-        instance->debounce_counter = 0;
-    }
-
-    if(events & HeadphonesEventTypeIsrDisconnected) {
-        if(instance->debounce_counter >= HEADPHONES_CHECK_CONNECT_DEBOUNCE_COUNTER) {
-            if(headphones_update(&hp_status)) {
-                HEADPHONES_SRV_DEBUG(TAG, "Headphones status changed: %08b", hp_status);
-                HeadphonesEvent event = {
-                    .hp_status = hp_status,
-                };
-                furi_pubsub_publish(instance->event_pubsub, &event);
-            }
-        }
-        if(furi_event_loop_timer_is_running(instance->timer)) {
-            furi_event_loop_timer_stop(instance->timer);
-        }
-        instance->debounce_counter = 0;
     }
 
     if(events & HeadphonesEventTypeIsrTimer) {
@@ -83,6 +70,10 @@ static void headphones_custom_event_callback(uint32_t events, void* context) {
                     .hp_status = hp_status,
                 };
                 furi_pubsub_publish(instance->event_pubsub, &event);
+            }
+            // Unplugged: nothing to poll until the next edge.
+            if(!furi_hal_gpio_read(&gpio_audio_hp_detect)) {
+                furi_event_loop_timer_stop(instance->timer);
             }
         }
     }
