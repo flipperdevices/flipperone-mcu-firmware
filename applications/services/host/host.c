@@ -1,13 +1,9 @@
 #include "host.h"
+#include "host_board.h"
 
 #include <api_lock.h>
 #include <desktop/desktop.h>
-#include <power/power.h>
 #include <updater/updater.h>
-#include <pd/pd.h>
-#include <usb_mux/usb_mux.h>
-#include <furi_bsp_linux.h>
-#include <furi_bsp_expander.h>
 #include <i2c_intercom/i2c_registers.h>
 #include <i2c_intercom/i2c_registers_map.h>
 #include <hardware/structs/powman.h>
@@ -45,7 +41,7 @@ struct Host {
     HostResetResponse reset_response;
     uint16_t reset_delay_100ms;
     uint32_t dropped_messages_logged;
-    Power* power;
+    HostBoard* board;
     Updater* updater;
 };
 
@@ -93,7 +89,7 @@ static void host_set_state(Host* instance, HostState state) {
     const HostState was = instance->state;
     instance->state = state;
     FURI_LOG_I(TAG, "Host state: %d", state);
-    power_auto_off_hold(instance->power, state != HostStateOff);
+    host_board_hold_on(instance->board, state != HostStateOff);
     furi_pubsub_publish(instance->pubsub, &state);
     // From a boot phase its frames were dropped, the first of this kernel's
     // too; from not responding it may have nothing new to draw
@@ -134,20 +130,9 @@ static void host_reported(Host* instance, CpuState cpu_state) {
 
 // Host power. Runs on the host thread only, so the rails have one owner.
 
-// No PD contract or charger setting outlives the host's power or the firmware
-static void host_reset_pd_and_charger(Host* instance) {
-    Pd* pd = furi_record_open(RECORD_PD);
-    pd_reset_config(pd);
-    furi_record_close(RECORD_PD);
-
-    power_bq2579x_reset_config(instance->power);
-}
-
 static void host_power_cut(Host* instance) {
-    host_reset_pd_and_charger(instance);
-
-    power_output_hand_over(instance->power);
-    furi_bsp_linux_reset();
+    host_board_reset_config(instance->board);
+    host_board_cut(instance->board);
     // What the host reported is gone with its power, so a stale state does not
     // read as part of the next boot: Unknown until it reports again
     instance->cpu_state = CpuStateUnknown;
@@ -160,16 +145,10 @@ static void host_power_cut(Host* instance) {
     furi_event_loop_timer_stop(instance->maskrom_timer);
 }
 
-// The expander is the CPU's exactly while the host is powered
-static bool host_is_powered(void) {
-    return furi_bsp_expander_main_get_control_state() == FuriBspControlExpanderMainCpu;
-}
-
 static void host_power_on_internal(Host* instance) {
-    if(!host_is_powered()) {
-        power_output_hand_over(instance->power);
-        furi_bsp_linux_reset();
-        furi_bsp_linux_start();
+    if(!host_board_is_powered(instance->board)) {
+        host_board_cut(instance->board);
+        host_board_start(instance->board);
         host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
         return;
     }
@@ -185,48 +164,38 @@ static void host_power_off_internal(Host* instance) {
         return;
     }
     host_power_cut(instance);
-    // The cut reset the expander
-    power_output_restore(instance->power);
+    host_board_release(instance->board);
     host_set_state(instance, HostStateOff);
 }
 
 static void host_power_restart_internal(Host* instance) {
     host_power_cut(instance);
-    furi_bsp_linux_start();
+    host_board_start(instance->board);
     host_await_report(instance, HostStateStarting, HOST_STARTING_RESPONSE_MS);
 }
 
 static void host_power_maskrom_internal(Host* instance) {
     host_power_cut(instance);
-    furi_bsp_linux_maskrom(true);
+    host_board_maskrom(instance->board, true);
     furi_event_loop_timer_start(instance->maskrom_timer, HOST_MASKROM_RELEASE_MS);
     host_set_state(instance, HostStateMaskrom);
 }
 
 static void host_enter_bootloader_internal(Host* instance) {
-    host_reset_pd_and_charger(instance);
+    host_board_reset_config(instance->board);
     furi_hal_power_enter_bootsel();
 }
 
-#define HOST_SYSTEM_REBOOT_ATTEMPTS 3
-
-// A charger that does not answer would hold the host thread
 static bool host_system_reboot_internal(Host* instance) {
-    host_reset_pd_and_charger(instance);
+    host_board_reset_config(instance->board);
     furi_delay_ms(100);
-    for(size_t i = 0; i < HOST_SYSTEM_REBOOT_ATTEMPTS; i++) {
-        if(power_bq2579x_set_power_switch(instance->power, Bq2579xPowerReset)) {
-            return true;
-        }
-        furi_delay_ms(1000);
-    }
-    FURI_LOG_E(TAG, "System reboot: the charger did not take the power reset");
-    return false;
+    return host_board_reboot(instance->board);
 }
 
 static void host_maskrom_timer_callback(void* context) {
-    UNUSED(context);
-    furi_bsp_linux_maskrom(false);
+    furi_check(context);
+    Host* instance = context;
+    host_board_maskrom(instance->board, false);
 }
 
 // The host going down
@@ -477,7 +446,7 @@ static void host_boot_start(Host* instance) {
         FURI_LOG_I(TAG, "%s: starting the host", after);
         host_power_on_internal(instance);
         host_start_cpu_app(instance);
-    } else if(host_is_powered()) {
+    } else if(host_board_is_powered(instance->board)) {
         FURI_LOG_I(TAG, "Host is powered: starting CPU app");
         host_await_report(instance, HostStateRunning, HOST_RUNNING_RESPONSE_MS);
         host_start_cpu_app(instance);
@@ -485,7 +454,7 @@ static void host_boot_start(Host* instance) {
         if(after) {
             FURI_LOG_I(TAG, "%s: the host powered off, leaving it off", after);
         }
-        power_output_restore(instance->power);
+        host_board_release(instance->board);
     }
 }
 
@@ -543,7 +512,7 @@ static Host* host_alloc(void) {
     instance->response_timer = furi_event_loop_timer_alloc(instance->event_loop, host_response_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->state = HostStateOff;
     instance->pubsub = furi_pubsub_alloc();
-    instance->power = furi_record_open(RECORD_POWER);
+    instance->board = host_board_alloc();
     instance->updater = furi_record_open(RECORD_UPDATER);
 
     furi_event_loop_subscribe_message_queue(instance->event_loop, instance->message_queue, FuriEventLoopEventIn, host_message_queue_callback, instance);
@@ -553,10 +522,7 @@ static Host* host_alloc(void) {
     host_i2c_setup(instance);
     furi_record_create(RECORD_HOST, instance);
 
-    // Wait for the mux probe: powering the host resets the expander, cutting its power
-    furi_record_open(RECORD_USBMUX);
-    furi_record_close(RECORD_USBMUX);
-
+    host_board_wait_ready(instance->board);
     host_boot_start(instance);
 
     return instance;
