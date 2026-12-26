@@ -61,8 +61,10 @@ The rest of what depends on the board is in these files, and a board replaces th
 | `src/i2c_negotiator_board.c` | Which hardware the host sees over I²C besides the buttons and the backlight |
 | `src/cli_command_device_info_board.c` | The device's name and board-specific lines of `device_info` |
 | `furi_hal/furi_hal_i2c_buses.c` | The I²C buses the MCU is the master of |
-| `furi_hal/furi_hal_resources_pins.c` | The pins, and the spare ones the `gpio` command sets |
+| `furi_hal/furi_hal_resources_pins.c` | The pins, and the ones the `gpio` command sets |
 | `furi_hal/furi_hal_usb.h` | USB VID, PID and product name |
+
+The screens are in `applications/services/desktop/desktop_screens.c`, a shared source: a board with its own drops that one with `fw_remove()` and implements `desktop_screens.h` in its `src/`.
 
 ## API
 
