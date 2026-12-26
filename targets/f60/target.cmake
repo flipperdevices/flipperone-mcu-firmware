@@ -1,6 +1,8 @@
 # FlipCTL Control Board: a display and buttons for a Raspberry Pi header or a USB port
 fw_base(f2)
 
+fw_sources(lib/drivers/pio_pwm/*.c)
+
 fw_remove(
     applications/debug/haptic_test/*.c
     applications/debug/hmi_test/*.c
