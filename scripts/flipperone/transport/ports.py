@@ -135,8 +135,8 @@ def _find_mcu_usb():
         if len(devices) != 1:
             return None  # with several boards there is no telling which MCU belongs to the probe
         return _macos_ports(devices[0][1]).get(0)
-    matches = glob.glob(f"/dev/serial/by-id/*{MCU_SERIAL}-if00*") + glob.glob("/dev/serial/by-id/*_flipctl_*-if00*")
-    return matches[0] if len(matches) == 1 else None
+    matches = set(glob.glob(f"/dev/serial/by-id/*{MCU_SERIAL}-if00*") + glob.glob("/dev/serial/by-id/*_flipctl_*-if00*"))
+    return matches.pop() if len(matches) == 1 else None
 
 
 def flipctl_attached():

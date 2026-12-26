@@ -105,7 +105,7 @@ typedef struct {
     volatile uint32_t invalid_writes; ///< Consumer: bytes to unmapped or read-only addresses
 
     // A write from a thread, see i2c_registers_write()
-    const uint8_t* local_data;
+    const uint8_t* volatile local_data;
     uint16_t local_address;
     uint16_t local_length;
 
@@ -523,6 +523,7 @@ void i2c_registers_write(uint16_t address, const uint8_t* data, size_t length) {
     i2c_registers_ring_pend();
     FURI_CRITICAL_EXIT();
     __asm volatile("dsb\n isb" : : : "memory");
+    furi_check(!i2c.local_data); // called with the interrupt masked
 }
 
 uint32_t i2c_registers_dropped_transactions_get(void) {

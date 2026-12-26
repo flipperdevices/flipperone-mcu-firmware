@@ -121,7 +121,7 @@ uint16_t i2c_register_get_value(uint16_t address);
 /**
  * Write registers for a host on another interface: the same checks and
  * callbacks as over I2C, in the same context. Applied on return. Call from a
- * thread.
+ * thread, outside of critical sections and with_i2c_register.
  *
  * @param[in] length Up to I2C_REGISTERS_TRANSACTION_MAX.
  */
