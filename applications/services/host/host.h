@@ -41,6 +41,7 @@ typedef enum {
     HostStateStarting, /**< Powered or restarted, by the MCU or by itself: until a kernel reports a live state */
     HostStateRunning, /**< A kernel reported, or the host was found powered after an MCU reset */
     HostStateNotResponding, /**< Powered, but Linux has not written its CPU state in time */
+    HostStateRecovery, /**< Powered into the FlipperOS recovery image */
     HostStateMaskrom, /**< Powered into the SoC maskrom: until a kernel reports a live state */
     HostStateHandover, /**< The boot loader hands over by switch root or kexec: until the next live state, normally the new root's online */
 } HostState;
@@ -59,6 +60,8 @@ void host_power_on(Host* instance);
 void host_power_off(Host* instance);
 /** Cut the host rails and power it again. */
 void host_power_restart(Host* instance);
+/** Power the host into FlipperOS recovery */
+void host_power_recovery(Host* instance);
 /** Power the host into the SoC maskrom; the strap is released after a second. */
 void host_power_maskrom(Host* instance);
 

@@ -7,6 +7,8 @@
 
 typedef enum {
     CpuRecoveryMenuItemStartRecovery = 0,
+    CpuRecoveryMenuItemMaskRomMode = 1,
+    CpuRecoveryMenuItemMAX,
 } CpuRecoveryMenuItem;
 
 typedef struct {
@@ -16,16 +18,16 @@ typedef struct {
     Confirm* confirm;
 } CpuRecoveryMenuData;
 
-static const ConfirmLine cpu_recovery_menu_confirm_lines[] = {
+static const ConfirmLine cpu_maskrom_confirm_lines[] = {
     {.text = "MaskROM Mode may", .bold = true},
     {.text = "erase all your user data", .bold = true},
     {.text = "Learn more: r.flipper.net/maskrom"},
 };
 
-static const ConfirmContent cpu_recovery_menu_confirm_content = {
+static const ConfirmContent cpu_maskrom_confirm_content = {
     .title = "MaskROM Mode",
-    .lines = cpu_recovery_menu_confirm_lines,
-    .line_count = COUNT_OF(cpu_recovery_menu_confirm_lines),
+    .lines = cpu_maskrom_confirm_lines,
+    .line_count = COUNT_OF(cpu_maskrom_confirm_lines),
 };
 
 // In the GUI thread
@@ -46,7 +48,9 @@ static void cpu_recovery_menu_callback(MenuItem* item, size_t item_id, void* con
     if(item == NULL) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSystemMenu, scene);
     } else if(item_id == CpuRecoveryMenuItemStartRecovery) {
-        confirm_set_content(scene_data->confirm, &cpu_recovery_menu_confirm_content);
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeStartRecoveryApp, scene);
+    } else if(item_id == CpuRecoveryMenuItemMaskRomMode) {
+        confirm_set_content(scene_data->confirm, &cpu_maskrom_confirm_content);
         view_set_enabled(scene_data->confirm_view, true);
     }
 }
@@ -70,6 +74,7 @@ static void cpu_recovery_menu_on_enter(Scene* scene, void* context) {
     menu_set_title(scene_data->menu, "> Settings > System > CPU Recovery");
 
     menu_add_item(scene_data->menu, "Start Recovery", CpuRecoveryMenuItemStartRecovery, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "MaskROM Mode", CpuRecoveryMenuItemMaskRomMode, MenuItemSubTypeNone);
     menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 

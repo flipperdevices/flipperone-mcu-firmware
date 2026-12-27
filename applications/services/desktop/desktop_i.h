@@ -27,6 +27,7 @@ typedef enum {
     DesktopSceneEventTypePowerUpdate,
 
     DesktopSceneEventTypeStartSelfCheckApp,
+    DesktopSceneEventTypeStartRecoveryApp,
     DesktopSceneEventTypeStartMaskromApp,
     DesktopSceneEventTypeStartCpuApp,
     DesktopSceneEventTypeStartKeypadApp,
