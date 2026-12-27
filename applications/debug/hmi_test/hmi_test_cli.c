@@ -157,10 +157,6 @@ static bool hmi_test_cli_haptic(PipeSide* pipe, FuriString* args) {
             printf(CLI_STATUS_ERROR);
             return false;
         }
-
-        if(duration < HAPTIC_MIN_PLAYBACK_DURATION_MS) {
-            duration = HAPTIC_MIN_PLAYBACK_DURATION_MS;
-        }
     }
 
     bool ret = false;
