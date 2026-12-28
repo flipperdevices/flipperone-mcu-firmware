@@ -18,7 +18,7 @@
  * Clay's current-context pointer is a plain global shared with the GUI thread.
  */
 
-#include "../unit_tests.h"
+#include <debug/unit_test_app/unit_tests.h>
 #include <furi.h>
 #include <gui/gui.h>
 #include <gui/gui_i.h>

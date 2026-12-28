@@ -1,7 +1,7 @@
 project("assets")
 
 set(PYTHON_DIR    "${CMAKE_CURRENT_SOURCE_DIR}/python")
-set(NANOPB_GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/../lib/nanopb/generator/nanopb_generator.py")
+set(NANOPB_GENERATOR "${CMAKE_SOURCE_DIR}/lib/nanopb/generator/nanopb_generator.py")
 set(NANOPB_PROTO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/proto")
 set(NANOPB_OUTPUT_DIR "${CMAKE_BINARY_DIR}/generated/proto")
 # Parallel generators must not share nanopb_pb2.py: each builds its own here
@@ -114,6 +114,6 @@ target_include_directories(assets PUBLIC
     ${NANOPB_OUTPUT_DIR}
 )
 target_include_directories(assets PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../applications/services
-    ${CMAKE_CURRENT_SOURCE_DIR}/../lib/nanopb
+    ${CMAKE_SOURCE_DIR}/applications/services
+    ${CMAKE_SOURCE_DIR}/lib/nanopb
 )

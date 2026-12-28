@@ -6,8 +6,8 @@
 #include <version.h>
 #include <furi_hal_flash.h>
 #include <power/power.h>
-#include "../scene.h"
-#include "../desktop_i.h"
+#include <desktop/scene.h>
+#include <desktop/desktop_i.h>
 
 #define TAG "Desktop"
 

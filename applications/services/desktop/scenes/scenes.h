@@ -2,7 +2,7 @@
  * The desktop's scenes.
  */
 #pragma once
-#include "../scene.h"
+#include <desktop/scene.h>
 
 extern const SceneCallbacks scene_header_callbacks;
 extern const SceneCallbacks scene_desktop_callbacks;

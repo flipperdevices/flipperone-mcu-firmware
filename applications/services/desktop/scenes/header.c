@@ -1,9 +1,9 @@
 #include <assets.h>
 #include <gui/gui.h>
 #include <gui/clay_helper.h>
-#include "../scene.h"
+#include <desktop/scene.h>
 #include <power/power.h>
-#include "../desktop_i.h"
+#include <desktop/desktop_i.h>
 
 #define TAG "Header"
 
