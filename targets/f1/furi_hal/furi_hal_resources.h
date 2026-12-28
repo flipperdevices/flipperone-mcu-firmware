@@ -144,6 +144,9 @@ extern const GpioPin gpio_uart0_rx;
 
 extern const GpioPin gpio_debug_tx;
 
+/** GPIO13 is free on this board, so furi_hal_clock_out_to_gpio13() can use it */
+#define FURI_HAL_RESOURCES_GPIO13_CLOCK_OUT
+
 extern const GpioPinRecord gpio_pins[];
 extern const size_t gpio_pins_count;
 
