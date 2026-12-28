@@ -59,13 +59,45 @@ def image_def_bytes(tbyb=True, major=3):
     return bytes(data)
 
 
-def test_picobin_parse_image_def():
+def linked_block(tbyb, major, next_rel):
+    flags = 0x8000 if tbyb else 0
+    version = struct.unpack('<I', struct.pack('<HH', 0, major))[0]
+    return (struct.pack('<II', picobin.PICOBIN_BLOCK_MARKER, 0x00010142 | flags << 16)
+            + struct.pack('<II', 0x00000248, version)
+            + struct.pack('<IiI', 0x000003FF, next_rel, 0xAB123579))
+
+
+def test_picobin_parse_image_def() -> None:
     info = picobin.parse_image_def(image_def_bytes(tbyb=True, major=3))
     assert info == {"state": "valid", "tbyb_pending": True, "version_major_word": 3, "version_minor_word": 0}
     assert picobin.parse_image_def(image_def_bytes(tbyb=False))["tbyb_pending"] is False
     assert picobin.parse_image_def(b"\x00" * 64)["state"] == "no image header"
     erased = picobin.parse_slot_header([0xFFFFFFFF] * 8)
     assert erased["state"] == "erased"
+
+
+def test_picobin_parse_image_def_uses_the_last_block() -> None:
+    # The hash block at the end is the image definition the bootrom buys
+    image = bytearray(0x100)
+    image[0:28] = linked_block(True, 3, 0x40)
+    image[0x40:0x40 + 28] = linked_block(False, 3, -0x40)
+    info = picobin.parse_image_def(bytes(image))
+    assert info["tbyb_pending"] is False
+    assert info["version_major_word"] == 3
+    # A first sector alone still reports the start block
+    assert picobin.parse_image_def(bytes(image[:0x20]))["tbyb_pending"] is True
+
+
+def test_picobin_parse_slot_header_reads_the_linked_hash_block() -> None:
+    first = bytearray(0x1000)
+    hash_at = 0x87F64
+    first[0x138:0x138 + 28] = linked_block(True, 3, hash_at - 0x138)
+    hash_block = linked_block(False, 3, -(hash_at - 0x138))
+    read = lambda offset, size: hash_block[offset - hash_at:offset - hash_at + size]
+    words = struct.unpack('<1024I', bytes(first))
+    info = picobin.parse_slot_header(list(words), read)
+    assert info["tbyb_pending"] is False
+    assert picobin.parse_slot_header(list(words))["tbyb_pending"] is True
 
 
 def test_mcu_console_text():

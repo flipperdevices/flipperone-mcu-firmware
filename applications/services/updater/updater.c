@@ -432,13 +432,14 @@ static bool updater_rollback_allowed(Updater* updater) {
     if(!updater->update_supported || updater->other_slot_rewritten) {
         return false;
     }
-    return furi_hal_flash_fw_partition_is_bought(updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA);
+    FlashPartitionId other = updater->active_partition == FlashPartitionIdFwA ? FlashPartitionIdFwB : FlashPartitionIdFwA;
+    return furi_hal_flash_fw_partition_is_bought(other) && furi_hal_flash_fw_partition_is_verified(other);
 }
 
 // In the updater thread, so no update starts between the check and the reset
 static bool updater_rollback_impl(Updater* updater) {
     if(!updater_rollback_allowed(updater)) {
-        FURI_LOG_W(TAG, "Rollback refused: no previous image");
+        FURI_LOG_W(TAG, "Rollback refused: no verified image in the other slot");
         return false;
     }
     // The boot ROM then starts the other image

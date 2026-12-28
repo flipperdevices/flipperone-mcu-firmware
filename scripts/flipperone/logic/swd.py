@@ -112,12 +112,19 @@ def status():
     atrans, uptime, dhcsr, *headers = read_words(requests)
     active_sector = atrans[0] & 0xFFF
     active = next((name for name in names if slots[name] // SECTOR == active_sector), None)
+    slot_state = {}
+    for name, header in zip(names, headers):
+        def read_block(offset, size, name=name):
+            words = read_words([(RAW_FLASH_BASE + slots[name] + offset, (size + 3) // 4)])[0]
+            return b"".join(word.to_bytes(4, "little") for word in words)
+
+        slot_state[name] = dict(picobin.parse_slot_header(header, read_block), offset=slots[name])
     return {
         "active_slot": active,  # None: nothing booted, the core is in the bootrom
         "uptime_s": uptime[0] / 1e6,  # low 32 bits, wraps after ~71 minutes
         "halted": bool(dhcsr[0] & (1 << 17)),
         "sleeping": bool(dhcsr[0] & (1 << 18)),
-        "slots": {name: dict(picobin.parse_slot_header(header), offset=slots[name]) for name, header in zip(names, headers)},
+        "slots": slot_state,
     }
 
 

@@ -154,19 +154,83 @@ class PicobinItem:
 
 
 class ImageDefinition:
-    """Locates the image type value of the start block's IMAGE_DEF item."""
+    """Locates the image type value of the image definition block the bootrom selects.
+
+    A build with a hash has two IMAGE_DEF blocks in its block loop: the start block
+    and the hash block at the end. The bootrom picks the last one, and buys it by
+    clearing TBYB there, so the recovery variant has to clear that block's flag.
+    """
+
+    BLOCK_MAX = 8
 
     def __init__(self, uf2: Uf2File):
         self.file_offset = self._locate(uf2)
 
     def _locate(self, uf2: Uf2File) -> int:
-        for block in uf2.image_blocks:
-            for item in PicobinItem.walk(block.payload):
-                if item.type == PicobinItem.TYPE_IMAGE_TYPE:
-                    if item.words != 1:
-                        raise ImageError('unexpected image type item size')
-                    return block.payload_at + item.at + PicobinItem.VALUE.size
+        blocks = sorted(uf2.image_blocks, key=lambda item: item.address)
+        image = bytearray()
+        for block in blocks:
+            if blocks and block.address != blocks[0].address + len(image):
+                raise ImageError('the image blocks are not contiguous')
+            image += block.payload
+        if not image:
+            raise ImageError('no image definition in the start block')
+
+        first = None
+        for start in range(0, len(image) - PicobinItem.HEADER.size + 1,
+                           PicobinItem.HEADER.size):
+            if PicobinItem.HEADER.unpack_from(image, start)[0] == PicobinItem.BLOCK_START:
+                first = start
+                break
+        if first is None:
+            raise ImageError('no image definition in the start block')
+
+        offset = first
+        value_at = None
+        for _ in range(self.BLOCK_MAX):
+            block_value, next_offset = self._walk_block(image, offset)
+            if block_value is not None:
+                value_at = block_value
+            if next_offset is None or next_offset == first:
+                break
+            if next_offset < first or next_offset >= len(image):
+                raise ImageError('invalid picobin block loop')
+            offset = next_offset
+        else:
+            raise ImageError('invalid picobin block loop')
+
+        if value_at is None:
+            raise ImageError('no image definition in the start block')
+        image_offset = 0
+        for block in blocks:
+            if image_offset <= value_at < image_offset + block.size:
+                return block.payload_at + (value_at - image_offset)
+            image_offset += block.size
         raise ImageError('no image definition in the start block')
+
+    @classmethod
+    def _walk_block(cls, image: bytearray, offset: int) -> tuple[int | None, int | None]:
+        """The IMAGE_TYPE value offset in this block, and its next block offset."""
+        value_at = None
+        pos = offset + PicobinItem.HEADER.size
+        while pos + PicobinItem.HEADER.size <= len(image):
+            header = PicobinItem.HEADER.unpack_from(image, pos)[0]
+            item_type = header & 0x7F
+            words = (header >> 8) & (0xFFFF if header & 0x80 else 0xFF)
+            if item_type == 0x7F or words == 0:
+                if pos + 12 <= len(image) and item_type == 0x7F and words:
+                    next_rel = struct.unpack_from('<i', image, pos + 4)[0]
+                    if struct.unpack_from('<I', image, pos + 8)[0] == PicobinItem.BLOCK_END:
+                        return value_at, offset + next_rel
+                break
+            if pos + words * 4 > len(image):
+                break
+            if item_type == PicobinItem.TYPE_IMAGE_TYPE:
+                if words != 1:
+                    raise ImageError('unexpected image type item size')
+                value_at = pos + PicobinItem.VALUE.size
+            pos += words * 4
+        return value_at, None
 
 
 class FirmwareImage:

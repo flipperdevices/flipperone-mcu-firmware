@@ -38,6 +38,32 @@ def test_clears_the_flag_and_nothing_else():
     assert sum(a != b for a, b in zip(patched, source)) == 1
 
 
+def linked_block(image_type, next_rel):
+    """crt0's block layout with a LAST item linking to the next block."""
+    return (struct.pack('<II', 0xFFFFDED3, 0x00010142 | image_type << 16)
+            + struct.pack('<II', 0x00000248, 0)
+            + struct.pack('<IiI', 0x000003FF, next_rel, 0xAB123579))
+
+
+def two_block_image(first_type, hash_type, hash_at=64):
+    image = bytearray(256)
+    image[0:28] = linked_block(first_type, hash_at)
+    image[hash_at:hash_at + 28] = linked_block(hash_type, -hash_at)
+    return bytes(image)
+
+
+def test_clears_the_flag_in_the_hash_block_the_bootrom_picks():
+    # Bootrom buys the last IMAGE_DEF in the loop, the hash block at the end
+    source = uf2(two_block_image(IMAGE_TYPE_EXE_RP2350 | TBYB, IMAGE_TYPE_EXE_RP2350 | TBYB))
+
+    patched = mcu_recovery_image.FirmwareImage(source).without_tbyb()
+
+    assert image_type_of(patched) == IMAGE_TYPE_EXE_RP2350 | TBYB
+    patched_block = patched.index(struct.pack('<I', 0xFFFFDED3), patched.index(struct.pack('<I', 0xFFFFDED3)) + 1)
+    assert struct.unpack_from('<H', patched, patched_block + 6)[0] == IMAGE_TYPE_EXE_RP2350
+    assert sum(a != b for a, b in zip(patched, source)) == 1
+
+
 def test_reports_the_image_type_it_read():
     image = mcu_recovery_image.FirmwareImage(uf2(start_block(IMAGE_TYPE_EXE_RP2350 | TBYB)))
 
