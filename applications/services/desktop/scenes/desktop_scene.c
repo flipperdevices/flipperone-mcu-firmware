@@ -169,7 +169,7 @@ typedef struct {
     bool battery_known;
     uint8_t battery_fill;
     FuriString* battery_text;
-    // No source yet: hidden while empty
+    // Charging or charged, hidden while discharging
     FuriString* power_flow_text;
     bool auto_off_shown;
     FuriString* auto_off_text;
@@ -313,6 +313,42 @@ static void desktop_update_auto_off(Scene* scene) {
     furi_string_free(text);
 }
 
+static void desktop_update_battery(Scene* scene) {
+    Power* power = furi_record_open(RECORD_POWER);
+    uint8_t charge = 0;
+    const bool known = power_get_battery_charge(power, &charge);
+    PowerChargeState state = PowerChargeStateDischarging;
+    const bool state_known = power_get_charge_state(power, &state);
+    furi_record_close(RECORD_POWER);
+
+    FuriString* text = furi_string_alloc_printf("%u", known ? charge : 0);
+    const uint8_t fill = known ? (charge * DESKTOP_BATTERY_FILL_WIDTH + 99) / 100 : 0;
+    FuriString* flow = furi_string_alloc();
+    if(state_known && state == PowerChargeStateCharging) {
+        furi_string_set(flow, "Charging");
+    } else if(state_known && state == PowerChargeStateCharged) {
+        furi_string_set(flow, "Charged");
+    }
+
+    bool changed = false;
+    with_view_model(
+        scene_get_view(scene),
+        DesktopViewModel * model,
+        {
+            changed = model->battery_known != known || model->battery_fill != fill || !furi_string_equal(model->battery_text, text) ||
+                      !furi_string_equal(model->power_flow_text, flow);
+            if(changed) {
+                model->battery_known = known;
+                furi_string_set(model->battery_text, text);
+                model->battery_fill = fill;
+                furi_string_set(model->power_flow_text, flow);
+            }
+        },
+        changed);
+    furi_string_free(flow);
+    furi_string_free(text);
+}
+
 static bool desktop_layout(void* _model) {
     DesktopViewModel* model = _model;
     furi_assert(model);
@@ -406,32 +442,32 @@ static void desktop_on_alloc(Scene* scene, void* context) {
             model->version_text = furi_string_alloc_printf("[%c] %s", slot, version_get_version(version));
             model->auto_off_text = furi_string_alloc();
             model->power_flow_text = furi_string_alloc();
-            uint8_t charge = 0;
-            Power* power = furi_record_open(RECORD_POWER);
-            model->battery_known = power_get_battery_charge(power, &charge);
-            furi_record_close(RECORD_POWER);
-            model->battery_text = furi_string_alloc_printf("%u", charge);
-            // Rounded up, as in the mock
-            model->battery_fill = (charge * DESKTOP_BATTERY_FILL_WIDTH + 99) / 100;
+            model->battery_text = furi_string_alloc();
         },
         false);
 
     view_set_layout_callback(view, desktop_layout);
     view_set_input_callback(view, desktop_input, scene);
+    desktop_update_battery(scene);
 }
 
 static void desktop_on_enter(Scene* scene, void* app) {
     UNUSED(app);
     desktop_update_auto_off(scene);
+    desktop_update_battery(scene);
 }
 
 static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
     UNUSED(data);
-    if(event != DesktopSceneEventTypePowerUpdate) {
-        return false;
+    if(event == DesktopSceneEventTypePowerUpdate) {
+        desktop_update_auto_off(scene);
+        return true;
     }
-    desktop_update_auto_off(scene);
-    return true;
+    if(event == DesktopSceneEventTypeBatteryUpdate) {
+        desktop_update_battery(scene);
+        return true;
+    }
+    return false;
 }
 
 const SceneCallbacks scene_desktop_callbacks = {

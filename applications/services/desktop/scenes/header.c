@@ -72,7 +72,6 @@ static bool header_layout(void* _model) {
     return false;
 }
 
-// The charge does not change after start: set once
 static void header_update_battery_state(Scene* scene) {
     uint8_t charge = 0;
     Power* power = furi_record_open(RECORD_POWER);
@@ -91,6 +90,15 @@ static void header_update_battery_state(Scene* scene) {
         true);
 }
 
+static bool header_on_event(Scene* scene, uint32_t event, void* data) {
+    UNUSED(data);
+    if(event != DesktopSceneEventTypeBatteryUpdate) {
+        return false;
+    }
+    header_update_battery_state(scene);
+    return true;
+}
+
 static void header_on_alloc(Scene* scene, void* context) {
     UNUSED(context);
 
@@ -107,5 +115,5 @@ const SceneCallbacks scene_header_callbacks = {
     .on_alloc = header_on_alloc,
     .on_enter = NULL,
     .on_exit = NULL,
-    .on_event = NULL,
+    .on_event = header_on_event,
 };

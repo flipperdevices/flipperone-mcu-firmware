@@ -18,7 +18,8 @@
 
 #define DESKTOP_MENU_ID(x) CLAY_SIDI(CLAY_STRING("DesktopMenu"), x)
 
-#define DESKTOP_FRAME_BASE_FLAG (1U << 0)
+#define DESKTOP_FRAME_BASE_FLAG  (1U << 0)
+#define DESKTOP_POWER_EVENT_FLAG (1U << 0)
 
 typedef enum {
     DesktopMessageTypeAppStart,
@@ -86,6 +87,9 @@ struct Desktop {
     FuriPubSubSubscription* frame_base_subscription;
     FuriEventFlag* frame_base_flag;
     FuriThread* frame_base_owner; // set by the GUI thread
+
+    FuriPubSubSubscription* power_subscription;
+    FuriEventFlag* power_event_flag;
 };
 
 static void desktop_send_message(Desktop* instance, const DesktopAppMessage* message);
@@ -608,8 +612,11 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
 
     desktop_update_header(desktop);
 
-    if(message.event == DesktopSceneEventTypePowerUpdate) {
+    if(message.event == DesktopSceneEventTypePowerUpdate || message.event == DesktopSceneEventTypeBatteryUpdate) {
         scene_event(desktop->main_scene, message.event, message.data);
+    }
+    if(message.event == DesktopSceneEventTypeBatteryUpdate) {
+        scene_event(desktop->battery_info_scene, message.event, message.data);
     }
     if(!consumed) {
         consumed = scene_event(desktop->header_scene, message.event, message.data);
@@ -641,6 +648,20 @@ static void desktop_power_update_timer_callback(void* context) {
     desktop_send_scene_event(desktop, DesktopSceneEventTypePowerUpdate, NULL);
 }
 
+static void desktop_power_event_callback(const void* message, void* context) {
+    UNUSED(message);
+    Desktop* desktop = context;
+    furi_event_flag_set(desktop->power_event_flag, DESKTOP_POWER_EVENT_FLAG);
+}
+
+static void desktop_power_event_logic(FuriEventLoopObject* object, void* context) {
+    furi_check(context);
+    Desktop* desktop = context;
+    furi_check(object == desktop->power_event_flag);
+    furi_event_flag_clear(desktop->power_event_flag, DESKTOP_POWER_EVENT_FLAG);
+    desktop_send_scene_event(desktop, DesktopSceneEventTypeBatteryUpdate, NULL);
+}
+
 static Desktop* desktop_alloc(void) {
     Desktop* desktop = malloc(sizeof(Desktop));
     desktop->gui = furi_record_open(RECORD_GUI);
@@ -661,6 +682,12 @@ static Desktop* desktop_alloc(void) {
     desktop->frame_base_flag = furi_event_flag_alloc();
     furi_event_loop_subscribe_event_flag(desktop->event_loop, desktop->frame_base_flag, FuriEventLoopEventIn, desktop_frame_base_logic, desktop);
     desktop->frame_base_subscription = furi_pubsub_subscribe(gui_get_frame_base_pubsub(desktop->gui), desktop_frame_base_callback, desktop);
+
+    desktop->power_event_flag = furi_event_flag_alloc();
+    furi_event_loop_subscribe_event_flag(desktop->event_loop, desktop->power_event_flag, FuriEventLoopEventIn, desktop_power_event_logic, desktop);
+    Power* power = furi_record_open(RECORD_POWER);
+    desktop->power_subscription = furi_pubsub_subscribe(power_get_pubsub(power), desktop_power_event_callback, desktop);
+    furi_record_close(RECORD_POWER);
 
     desktop->header_scene = scene_alloc(&scene_header_callbacks, desktop);
     desktop->main_scene = scene_alloc(&scene_desktop_callbacks, desktop);

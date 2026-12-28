@@ -38,6 +38,15 @@ typedef struct {
     uint8_t calibration_minor;
 } PowerBatteryInfo;
 
+/** Battery charge and charge state, published on power_get_pubsub() when either
+ * changes. */
+typedef struct {
+    bool battery_charge_known;
+    uint8_t battery_charge;
+    bool charge_state_known;
+    PowerChargeState charge_state;
+} PowerEvent;
+
 typedef enum {
     PowerDeviceIna219 = (1 << 0),
     PowerDeviceBq2579x = (1 << 1),
@@ -48,6 +57,7 @@ typedef enum {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** Publishes PowerEvent on every change of the battery charge or the charge state. */
 FuriPubSub* power_get_pubsub(Power* power);
 
 bool power_is_device_initialized(Power* instance, PowerDevice* device);
@@ -115,8 +125,8 @@ bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capaci
  * It stays on while external power keeps the system up. */
 bool power_off(Power* instance);
 
-/** The battery charge in percent, read once when the service started with
- * the host off; false when it is not known. */
+/** The battery charge in percent, read while the host is off; false when it is
+ * not known. */
 bool power_get_battery_charge(Power* instance, uint8_t* percent);
 
 /** The battery info from the gauge, read once when the service started with
