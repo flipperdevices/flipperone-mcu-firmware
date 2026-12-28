@@ -1,4 +1,5 @@
 #include <furi_hal.h>
+#include <furi_hal_resources.h>
 #include <cli/args.h>
 #include <cli/cli_registry.h>
 #include <cli/cli_commands.h>
@@ -20,7 +21,9 @@ static void cli_commands_init(CliRegistry* registry) {
     cli_registry_add_command(registry, "free_blocks", CliCommandFlagParallelSafe, cli_command_free_blocks, NULL);
     cli_registry_add_command(registry, "i2c", CliCommandFlagParallelSafe, cli_command_i2c, NULL);
     cli_registry_add_command(registry, "expander_ext", CliCommandFlagParallelSafe, cli_command_expander_ext, NULL);
+#ifdef FURI_HAL_RESOURCES_GPIO13_CLOCK_OUT
     cli_registry_add_command(registry, "clock_out", CliCommandFlagParallelSafe, cli_command_clock_out, NULL);
+#endif
     cli_registry_add_command(registry, "gpio", CliCommandFlagParallelSafe, cli_command_gpio, NULL);
     cli_registry_add_command(registry, "screen", CliCommandFlagParallelSafe, cli_command_screen, NULL);
     cli_registry_add_command(registry, "nvm", CliCommandFlagParallelSafe, cli_command_nvm, NULL);
