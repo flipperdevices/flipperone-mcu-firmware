@@ -95,6 +95,7 @@ typedef enum {
     FuriHalOtpErrorNone,
     FuriHalOtpErrorInvalidBlock, /**< Wrong size, magic, index, version or CRC */
     FuriHalOtpErrorChipId, /**< Block 1 is made for another chip */
+    FuriHalOtpErrorTarget, /**< Block 1 is made for another target than this firmware */
     FuriHalOtpErrorAlreadyWritten, /**< A valid block with other data is there */
     FuriHalOtpErrorPartialOther, /**< Another block's write, cut short, is there */
     FuriHalOtpErrorReadFailed, /**< Reading OTP failed before anything was written */

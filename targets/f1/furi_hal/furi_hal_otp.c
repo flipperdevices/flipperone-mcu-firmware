@@ -8,6 +8,7 @@
 #include <hardware/platform_defs.h>
 #include <string.h>
 #include <uECC.h>
+#include <version/version.h>
 
 #define TAG "FuriHalOtp"
 
@@ -309,6 +310,10 @@ static FuriHalOtpError furi_hal_otp_block_check_and_write(FuriHalOtpBlock block,
         if(memcmp(block1.chip_id, chip_id, sizeof(chip_id))) {
             return FuriHalOtpErrorChipId;
         }
+        // The white label and the LED written with it are those of this firmware's target
+        if(block1.target != version_get_target(NULL)) {
+            return FuriHalOtpErrorTarget;
+        }
         furi_hal_otp_board_id(&block1, board_id);
     }
 
@@ -357,6 +362,8 @@ const char* furi_hal_otp_error_to_string(FuriHalOtpError error) {
         return "Not a valid block: size, magic, index, version or CRC";
     case FuriHalOtpErrorChipId:
         return "Block 1 is made for another chip";
+    case FuriHalOtpErrorTarget:
+        return "Block 1 is made for another target than this firmware";
     case FuriHalOtpErrorAlreadyWritten:
         return "Already written with other data";
     case FuriHalOtpErrorPartialOther:
