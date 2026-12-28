@@ -24,9 +24,10 @@ void view_post_layout(View* view);
  */
 bool view_input(View* view, InputEvent* event);
 
-/** Call input touch callback for the view
- * @param view 
- * @param event 
- * @return true if the input touch event was consumed and should not be propagated to other view ports
- */
-bool view_input_touch(View* view, InputTouchEvent* event);
+typedef struct {
+    const InputTouchEvent* event;
+    bool blocked;
+    bool consumed;
+} ViewTouchRoute;
+
+void view_input_touch(View* view, ViewTouchRoute* route);
