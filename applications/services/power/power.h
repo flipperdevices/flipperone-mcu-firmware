@@ -26,6 +26,13 @@ typedef enum {
     PowerChargeStateCharged,
 } PowerChargeState;
 
+/** Result of a power off request */
+typedef enum {
+    PowerOffResultOk, /**< The device entered ship mode */
+    PowerOffResultUsbConnected, /**< USB input power is present, the device stays on */
+    PowerOffResultFailed, /**< The charger did not take it */
+} PowerOffResult;
+
 typedef enum {
     PowerBatteryTypeThanksunA2 = 0x00,
     PowerBatteryTypeCount,
@@ -111,9 +118,9 @@ bool power_bq28z620_get_charging_voltage(Power* instance, float* charging_voltag
 bool power_bq28z620_get_charging_current(Power* instance, int16_t* charging_current);
 bool power_bq28z620_get_design_capacity(Power* instance, uint16_t* design_capacity);
 
-/** Switch the whole device off; false when the charger did not take it.
- * It stays on while external power keeps the system up. */
-bool power_off(Power* instance);
+/** Switch the whole device off. USB input power keeps it up and returns
+ * PowerOffResultUsbConnected. */
+PowerOffResult power_off(Power* instance);
 
 /** The battery charge in percent, read once when the service started with
  * the host off; false when it is not known. */

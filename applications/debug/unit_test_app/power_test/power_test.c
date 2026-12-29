@@ -5,6 +5,7 @@
 
 #include "../unit_tests.h"
 #include <power/power_i.h>
+#include <power/power_policy.h>
 #include <string.h>
 
 // The values docs/protocols/BatteryInfo.md fixes for the payload version 1
@@ -96,6 +97,22 @@ MU_TEST(power_battery_info_calibration_extremes) {
     mu_assert_int_eq(0xFF, info.calibration_minor);
 }
 
+MU_TEST(power_off_action_menu_without_usb) {
+    mu_assert_int_eq(PowerOffActionProceed, power_off_action(PowerOffSourceMenu, false));
+}
+
+MU_TEST(power_off_action_menu_with_usb) {
+    mu_assert_int_eq(PowerOffActionAskDisconnectUsb, power_off_action(PowerOffSourceMenu, true));
+}
+
+MU_TEST(power_off_action_auto_off_without_usb) {
+    mu_assert_int_eq(PowerOffActionProceed, power_off_action(PowerOffSourceAutoOff, false));
+}
+
+MU_TEST(power_off_action_auto_off_with_usb) {
+    mu_assert_int_eq(PowerOffActionSkip, power_off_action(PowerOffSourceAutoOff, true));
+}
+
 MU_TEST_SUITE(power_suite) {
     MU_RUN_TEST(power_battery_info_valid);
     MU_RUN_TEST(power_battery_info_wrong_magic);
@@ -103,6 +120,10 @@ MU_TEST_SUITE(power_suite) {
     MU_RUN_TEST(power_battery_info_unknown_type);
     MU_RUN_TEST(power_battery_info_reserved_ignored);
     MU_RUN_TEST(power_battery_info_calibration_extremes);
+    MU_RUN_TEST(power_off_action_menu_without_usb);
+    MU_RUN_TEST(power_off_action_menu_with_usb);
+    MU_RUN_TEST(power_off_action_auto_off_without_usb);
+    MU_RUN_TEST(power_off_action_auto_off_with_usb);
 }
 
 int run_power_test(void) {

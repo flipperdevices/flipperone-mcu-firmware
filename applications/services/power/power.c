@@ -1,5 +1,6 @@
 #include "power.h"
 #include "power_i.h"
+#include "power_policy.h"
 
 #include <furi_power_config.h>
 #include <furi_bsp_expander.h>
@@ -27,7 +28,8 @@
 typedef enum {
     PowerEventTypeIsr = (1 << 0),
     PowerEventTypeActivity = (1 << 1), // A key press or a touch
-    PowerEventTypeAll = (PowerEventTypeIsr | PowerEventTypeActivity),
+    PowerEventTypeUsb = (1 << 2), // USB input power may have changed
+    PowerEventTypeAll = (PowerEventTypeIsr | PowerEventTypeActivity | PowerEventTypeUsb),
 } PowerEventType;
 
 struct Power {
@@ -207,6 +209,9 @@ static void __isr __not_in_flash_func(power_bq2579x_event_isr)(void* context) {
 
     Bq2579xChargerFlagReg fl = {0};
     bq2579x_get_charger_irq_flags(instance->bq2579x_header, &fl);
+    if(fl.flag0.vbus_present_flag) {
+        furi_event_loop_set_custom_event(instance->event_loop, PowerEventTypeUsb);
+    }
 
     if(fl.flag0.iindpm_flag && instance->otg_enabled) {
         if(instance->otg_overcurrent.callback) instance->otg_overcurrent.callback(instance->otg_overcurrent.context);
@@ -398,9 +403,21 @@ API_WRAPPER_PARAM(bq28z620_get_design_capacity, Bq28z620Status, Bq28z620*, uint1
 #define POWER_AUTO_OFF_TIME_DEFAULT_S (60 * 60)
 #define POWER_AUTO_OFF_TIME_MAX_S     (60 * 60) // The longest the settings offer
 
+static bool power_usb_input_present(Power* instance) {
+    bool usb_connected = false;
+    if(power_bq2579x_is_usb_connected(instance, &usb_connected) != Bq2579xStatusOk) {
+        return false;
+    }
+    return usb_connected;
+}
+
 static void power_auto_off_restart(Power* instance) {
     uint32_t deadline = 0;
-    if(instance->auto_off_time_s && !instance->auto_off_held) {
+    bool counting = instance->auto_off_time_s && !instance->auto_off_held;
+    if(counting) {
+        counting = power_off_action(PowerOffSourceAutoOff, power_usb_input_present(instance)) == PowerOffActionProceed;
+    }
+    if(counting) {
         const uint32_t timeout = furi_ms_to_ticks(instance->auto_off_time_s * 1000);
         furi_event_loop_timer_start(instance->auto_off_timer, timeout);
         instance->auto_off_expiry = furi_get_tick() + timeout;
@@ -412,12 +429,16 @@ static void power_auto_off_restart(Power* instance) {
     __atomic_store_n(&instance->auto_off_deadline, deadline, __ATOMIC_RELAXED);
 }
 
-static bool power_off_impl(Power* instance) {
+static PowerOffResult power_off_impl(Power* instance) {
     if(!instance->bq2579x_header) {
         FURI_LOG_E(TAG, "No charger: cannot power off");
-        return false;
+        return PowerOffResultFailed;
     }
-    return bq2579x_set_power_switch(instance->bq2579x_header, Bq2579xPowerShipMode) == Bq2579xStatusOk;
+    if(power_off_action(PowerOffSourceMenu, power_usb_input_present(instance)) != PowerOffActionProceed) {
+        FURI_LOG_I(TAG, "USB input power present: not powering off");
+        return PowerOffResultUsbConnected;
+    }
+    return bq2579x_set_power_switch(instance->bq2579x_header, Bq2579xPowerShipMode) == Bq2579xStatusOk ? PowerOffResultOk : PowerOffResultFailed;
 }
 
 static void power_auto_off_timer_callback(void* context) {
@@ -426,9 +447,13 @@ static void power_auto_off_timer_callback(void* context) {
     if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
         return;
     }
+    if(power_off_action(PowerOffSourceAutoOff, power_usb_input_present(instance)) != PowerOffActionProceed) {
+        FURI_LOG_I(TAG, "USB input power present: auto off skipped");
+        __atomic_store_n(&instance->auto_off_deadline, 0, __ATOMIC_RELAXED);
+        return;
+    }
     FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
     power_off_impl(instance);
-    // Still up on external power: no countdown until the next activity
     __atomic_store_n(&instance->auto_off_deadline, 0, __ATOMIC_RELAXED);
 }
 
@@ -564,7 +589,7 @@ static bool power_output_hand_over_impl(Power* instance) {
     return true;
 }
 
-API_WRAPPER(power_off_impl, bool, Power*);
+API_WRAPPER(power_off_impl, PowerOffResult, Power*);
 API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
 API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
 API_WRAPPER_PARAM(power_output_set_enabled_impl, bool, Power*, const PowerOutputSwitch*);
@@ -597,7 +622,7 @@ static void power_custom_event_callback(uint32_t events, void* context) {
 
     if(events & PowerEventTypeIsr) {
     }
-    if(events & PowerEventTypeActivity) {
+    if(events & (PowerEventTypeActivity | PowerEventTypeUsb)) {
         power_auto_off_restart(instance);
     }
 }
@@ -1270,9 +1295,9 @@ const char* power_battery_type_name(PowerBatteryType battery_type) {
     return battery_type < PowerBatteryTypeCount ? power_battery_type_names[battery_type] : NULL;
 }
 
-bool power_off(Power* instance) {
+PowerOffResult power_off(Power* instance) {
     furi_check(instance);
-    bool result;
+    PowerOffResult result = PowerOffResultFailed;
     POWER_API_CALL(0, power_off_impl, instance, result);
     return result;
 }
