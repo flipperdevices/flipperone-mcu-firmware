@@ -66,6 +66,12 @@ struct Gui {
     FuriMessageQueue* input_queue;
     FuriMessageQueue* input_touch_queue;
 
+    // The view that consumed the Start of the current touch gesture, so the
+    // whole gesture stays with it until End even if the active view changes.
+    View* touch_view;
+    bool touch_active;
+    bool touch_unhandled;
+
     // Unhandled input callbacks
     struct {
         ViewInputCallback input_callback;
@@ -298,27 +304,52 @@ static void gui_input_touch(Gui* gui, InputTouchEvent* input_event) {
 
     gui_lock(gui);
 
-    bool consumed = false;
-    ViewHandleArray_it_t it;
-    if(gui_view_find_any_from_top(gui->views, &it)) {
-        do {
-            View* view = gui_view_from_it(&it);
+    if(input_event->type == InputTouchTypeStart) {
+        gui->touch_active = true;
+        gui->touch_view = NULL;
+        gui->touch_unhandled = false;
 
-            // Break if input was consumed
-            if(view_input_touch(view, input_event)) {
-                consumed = true;
-                break;
+        bool consumed = false;
+        ViewHandleArray_it_t it;
+        if(gui_view_find_any_from_top(gui->views, &it)) {
+            do {
+                View* view = gui_view_from_it(&it);
+                gui->touch_view = view;
+
+                // Break if input was consumed
+                if(view_input_touch(view, input_event)) {
+                    consumed = true;
+                    break;
+                }
+                gui->touch_view = NULL;
+
+                // Break if view port is opaque
+                if(!view_is_transparent(view)) {
+                    break;
+                }
+
+            } while(gui_view_find_any_previous(&it));
+        }
+
+        // If input was not consumed by any view, send to unhandled callback
+        if(!consumed && gui->unhandled.input_touch_callback) {
+            gui->touch_unhandled = true;
+            gui->unhandled.input_touch_callback(input_event, gui->unhandled.input_touch_context);
+        }
+    } else if(gui->touch_active) {
+        if(gui->touch_view) {
+            if(view_is_enabled(gui->touch_view)) {
+                view_input_touch(gui->touch_view, input_event);
             }
+        } else if(gui->touch_unhandled && gui->unhandled.input_touch_callback) {
+            gui->unhandled.input_touch_callback(input_event, gui->unhandled.input_touch_context);
+        }
 
-            // Break if view port is opaque
-            if(!view_is_transparent(view)) break;
-
-        } while(gui_view_find_any_previous(&it));
-    }
-
-    // If input was not consumed by any view, send to unhandled callback
-    if(!consumed && gui->unhandled.input_touch_callback) {
-        gui->unhandled.input_touch_callback(input_event, gui->unhandled.input_touch_context);
+        if(input_event->type == InputTouchTypeEnd) {
+            gui->touch_active = false;
+            gui->touch_view = NULL;
+            gui->touch_unhandled = false;
+        }
     }
 
     gui_unlock(gui);
@@ -412,6 +443,9 @@ void gui_remove_view(Gui* gui, View* view) {
     furi_check(view);
 
     gui_lock(gui);
+    if(gui->touch_view == view) {
+        gui->touch_view = NULL;
+    }
     view_gui_set(view, NULL);
 
     ViewHandleArray_it_t it;
