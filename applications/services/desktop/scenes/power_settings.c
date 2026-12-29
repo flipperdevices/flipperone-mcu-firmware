@@ -1,10 +1,13 @@
 #include "../desktop_i.h"
 #include "../scene.h"
 #include <gui/modules/menu.h>
+#include <gui/modules/popup_menu.h>
 #include <led/led.h>
 #include <power/power.h>
 
 #define TAG "PowerSettings"
+
+#define POWER_SETTINGS_NOTICE_ID 0
 
 typedef enum {
     PowerSettingsItemAutoOff = 0,
@@ -45,7 +48,19 @@ typedef struct {
     Menu* menu;
     MenuItem* auto_off_item;
     MenuItem* output_items[COUNT_OF(output_items)];
+    View* notice_view;
+    PopupMenu* notice;
 } PowerSettingsData;
+
+static void power_settings_notice_callback(size_t item_id, void* context) {
+    UNUSED(item_id);
+    furi_check(context);
+    Scene* scene = context;
+    PowerSettingsData* scene_data = scene_get_data(scene);
+
+    popup_menu_hide(scene_data->notice);
+    view_set_enabled(scene_data->notice_view, false);
+}
 
 static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* context) {
     UNUSED(item_id);
@@ -61,14 +76,20 @@ static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* c
 }
 
 static void power_settings_auto_off_callback(MenuItem* item, size_t selector_index, void* context) {
+    UNUSED(item);
     furi_check(context);
     Scene* scene = context;
     PowerSettingsData* scene_data = scene_get_data(scene);
 
     Power* power = furi_record_open(RECORD_POWER);
-    power_auto_off_set_time(power, auto_off_time_values[selector_index].value);
+    const bool kept = power_auto_off_set_time_kept(power, auto_off_time_values[selector_index].value);
     furi_record_close(RECORD_POWER);
+    // Shown even when not kept: the countdown uses the new time until a reset
     menu_item_selector_set_value(scene_data->menu, scene_data->auto_off_item, selector_index, auto_off_time_values[selector_index].text);
+    if(!kept) {
+        popup_menu_show(scene_data->notice, false);
+        view_set_enabled(scene_data->notice_view, true);
+    }
 }
 
 static void power_settings_output_callback(MenuItem* item, size_t selector_index, void* context) {
@@ -89,11 +110,24 @@ static void power_settings_output_callback(MenuItem* item, size_t selector_index
     }
 }
 
-static void power_settings_on_enter(Scene* scene, void* context) {
-    View* view = scene_get_view(scene);
+static void power_settings_on_alloc(Scene* scene, void* context) {
     PowerSettingsData* scene_data = malloc(sizeof(PowerSettingsData));
     scene_data->desktop = context;
+    scene_data->menu = NULL;
     scene_set_data(scene, scene_data);
+
+    scene_data->notice_view = scene_add_layer(scene);
+    scene_data->notice = popup_menu_alloc(scene_data->notice_view);
+    popup_menu_set_key_opens(scene_data->notice, false);
+    popup_menu_set_title(scene_data->notice, "Power OFF Timeout");
+    popup_menu_add_item(scene_data->notice, "Not saved. Lost on restart", POWER_SETTINGS_NOTICE_ID);
+    popup_menu_set_callback(scene_data->notice, power_settings_notice_callback, scene);
+}
+
+static void power_settings_on_enter(Scene* scene, void* context) {
+    UNUSED(context);
+    View* view = scene_get_view(scene);
+    PowerSettingsData* scene_data = scene_get_data(scene);
 
     scene_data->menu = menu_alloc(view);
     menu_set_callback(scene_data->menu, power_settings_menu_callback, scene);
@@ -136,14 +170,14 @@ static void power_settings_on_enter(Scene* scene, void* context) {
 static void power_settings_on_exit(Scene* scene, void* context) {
     UNUSED(context);
     PowerSettingsData* scene_data = scene_get_data(scene);
+    popup_menu_hide(scene_data->notice);
     scene_set_state(scene, menu_get_selected_id(scene_data->menu));
     menu_free(scene_data->menu);
-    free(scene_data);
-    scene_set_data(scene, NULL);
+    scene_data->menu = NULL;
 }
 
 const SceneCallbacks scene_power_settings_callbacks = {
-    .on_alloc = NULL,
+    .on_alloc = power_settings_on_alloc,
     .on_enter = power_settings_on_enter,
     .on_exit = power_settings_on_exit,
     .on_event = NULL,

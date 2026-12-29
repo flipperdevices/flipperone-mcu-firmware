@@ -1,10 +1,12 @@
 /**
  * @file power_test.c
- * @brief Tests for the battery info the power service decodes from the gauge.
+ * @brief Tests for the power service: the battery info from the gauge and the auto power off time.
  */
 
 #include "../unit_tests.h"
 #include <power/power_i.h>
+#include <furi_hal_nvm.h>
+#include <settings/settings.h>
 #include <string.h>
 
 // The values docs/protocols/BatteryInfo.md fixes for the payload version 1
@@ -96,6 +98,39 @@ MU_TEST(power_battery_info_calibration_extremes) {
     mu_assert_int_eq(0xFF, info.calibration_minor);
 }
 
+MU_TEST(power_auto_off_time_saved) {
+    Power* power = furi_record_open(RECORD_POWER);
+    const uint32_t previous = power_auto_off_get_time(power);
+    uint32_t previous_stored = 0;
+    const bool had_stored = furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &previous_stored) == FuriHalNvmStorageOK;
+
+    const bool saved = power_auto_off_set_time_kept(power, 5 * 60);
+    const uint32_t active = power_auto_off_get_time(power);
+    uint32_t stored = 0;
+    const FuriHalNvmStorage stored_res = furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &stored);
+
+    const bool saved_never = power_auto_off_set_time_kept(power, 0);
+    const uint32_t active_never = power_auto_off_get_time(power);
+    uint32_t stored_never = 1;
+    const FuriHalNvmStorage stored_never_res = furi_hal_nvm_get_uint32(SETTINGS_POWER_AUTO_OFF_TIME, &stored_never);
+
+    const bool restored = power_auto_off_set_time_kept(power, previous);
+    if(!had_stored) {
+        furi_hal_nvm_delete(SETTINGS_POWER_AUTO_OFF_TIME);
+    }
+    furi_record_close(RECORD_POWER);
+
+    mu_assert(saved, "saving 5 minutes failed");
+    mu_assert_int_eq(5 * 60, active);
+    mu_assert_int_eq(FuriHalNvmStorageOK, stored_res);
+    mu_assert_int_eq(5 * 60, stored);
+    mu_assert(saved_never, "saving Never failed");
+    mu_assert_int_eq(0, active_never);
+    mu_assert_int_eq(FuriHalNvmStorageOK, stored_never_res);
+    mu_assert_int_eq(0, stored_never);
+    mu_assert(restored, "restoring the timeout failed");
+}
+
 MU_TEST_SUITE(power_suite) {
     MU_RUN_TEST(power_battery_info_valid);
     MU_RUN_TEST(power_battery_info_wrong_magic);
@@ -103,6 +138,7 @@ MU_TEST_SUITE(power_suite) {
     MU_RUN_TEST(power_battery_info_unknown_type);
     MU_RUN_TEST(power_battery_info_reserved_ignored);
     MU_RUN_TEST(power_battery_info_calibration_extremes);
+    MU_RUN_TEST(power_auto_off_time_saved);
 }
 
 int run_power_test(void) {
