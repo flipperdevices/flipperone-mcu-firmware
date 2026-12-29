@@ -50,21 +50,15 @@ typedef struct {
     uint32_t screen_ticks[CpuAppScreenCount];
 } CpuAppModel;
 
-typedef enum {
-    CpuAppMessageTypeReset,
-    CpuAppMessageTypeShutdown,
-    CpuAppMessageTypeNewFrame,
-} CpuAppMessageType;
+// A flag, not the frame queue: the queue can be full, and its reader may be blocked
+// on the GUI lock the requester holds.
+#define CPU_APP_CONTROL_SHUTDOWN (1 << 0)
+#define CPU_APP_CONTROL_RESET    (1 << 1)
 
 typedef struct {
-    CpuAppMessageType type;
-    union {
-        struct {
-            uint8_t* data;
-            size_t size;
-        } new_frame;
-    } as;
-} CpuAppMessage;
+    uint8_t* data;
+    size_t size;
+} CpuAppFrame;
 
 typedef struct {
     Gui* gui;
@@ -77,6 +71,7 @@ typedef struct {
     Host* host;
     FuriPubSubSubscription* host_subscription;
     FuriEventFlag* host_state_flag;
+    FuriEventFlag* control_flag;
     SelfCheckScreen* self_check;
     // One of our own screens is shown: until the host draws something, its
     // frames that are entirely black do not replace it
@@ -166,9 +161,8 @@ static bool cpu_app_layout(void* _model) {
     return false;
 }
 
-static void cpu_app_send_message(CpuApp* instance, CpuAppMessageType type) {
-    CpuAppMessage message = {.type = type};
-    furi_check(furi_message_queue_put(instance->app_queue, &message, 2) == FuriStatusOk);
+static void cpu_app_request(CpuApp* instance, uint32_t control) {
+    furi_event_flag_set(instance->control_flag, control);
 }
 
 static bool cpu_app_model_init(CpuAppModel* model, void* context) {
@@ -183,7 +177,9 @@ static bool cpu_app_model_init(CpuAppModel* model, void* context) {
 
 static bool cpu_app_model_own_screen(CpuAppModel* model, void* context) {
     const CpuAppScreen screen = (CpuAppScreen)(uintptr_t)context;
-    if(model->screen == screen) return false;
+    if(model->screen == screen) {
+        return false;
+    }
     model->screen_ticks[screen] = furi_get_tick();
     // After the tick: the layout reads the screen first
     __atomic_store_n(&model->screen, screen, __ATOMIC_RELEASE);
@@ -347,7 +343,9 @@ static void cpu_app_host_state_logic(FuriEventLoopObject* object, void* context)
 // Only while one of our screens is up, so it is cheap enough
 static bool cpu_app_frame_is_black(const uint8_t* data, size_t size) {
     for(size_t i = 0; i < size; i++) {
-        if(data[i]) return false;
+        if(data[i]) {
+            return false;
+        }
     }
     return true;
 }
@@ -361,17 +359,32 @@ static void cpu_app_do_shutdown(CpuApp* instance) {
 static void __isr __not_in_flash_func(cpu_app_pio_get_frame_isr)(uint8_t* data, size_t size, void* context) {
     CpuApp* instance = context;
 
-    CpuAppMessage message = {
-        .type = CpuAppMessageTypeNewFrame,
-        .as.new_frame =
-            {
-                .data = data,
-                .size = size,
-            },
+    const CpuAppFrame frame = {
+        .data = data,
+        .size = size,
     };
 
-    if(furi_message_queue_put(instance->app_queue, &message, 0) != FuriStatusOk) {
+    if(furi_message_queue_put(instance->app_queue, &frame, 0) != FuriStatusOk) {
         FURI_LOG_E(TAG, "cpu_app_spi_get_frame_isr message = %ld", furi_message_queue_get_count(instance->app_queue));
+    }
+}
+
+static void cpu_app_control_logic(FuriEventLoopObject* object, void* context) {
+    furi_check(context);
+    CpuApp* instance = context;
+    furi_check(object == instance->control_flag);
+
+    // Atomic, so a request arriving now is kept for the next round
+    const uint32_t control = furi_event_flag_clear(instance->control_flag, CPU_APP_CONTROL_SHUTDOWN | CPU_APP_CONTROL_RESET);
+
+    if(control & CPU_APP_CONTROL_RESET) {
+        host_power_restart(instance->host);
+    }
+    if(control & CPU_APP_CONTROL_SHUTDOWN) {
+        FURI_LOG_I(TAG, "CPU app shutdown requested");
+        // The actual hardware cleanup happens in cpu_app_do_shutdown()
+        // after the event loop exits, so it covers every exit path.
+        furi_thread_signal(furi_thread_get_current(), FuriSignalExit, NULL);
     }
 }
 
@@ -380,35 +393,24 @@ static void cpu_app_message_logic(FuriEventLoopObject* object, void* context) {
     CpuApp* instance = context;
     furi_check(object == instance->app_queue);
 
-    CpuAppMessage message;
-    while(furi_message_queue_get(instance->app_queue, &message, 0) == FuriStatusOk) {
-        switch(message.type) {
-        case CpuAppMessageTypeReset:
-            host_power_restart(instance->host);
-            break;
-        case CpuAppMessageTypeShutdown:
-            FURI_LOG_I(TAG, "CPU app shutdown requested");
-            // The actual hardware cleanup happens in cpu_app_do_shutdown()
-            // after the event loop exits, so it covers every exit path.
-            furi_thread_signal(furi_thread_get_current(), FuriSignalExit, NULL);
-            break;
-        case CpuAppMessageTypeNewFrame: {
-            const HostState state = host_get_state(instance->host);
-            if(state != HostStateRunning && state != HostStateNotResponding) {
-                // A kernel going down, or one that has not reported yet
-            } else if(instance->own_screen && cpu_app_frame_is_black(message.as.new_frame.data, message.as.new_frame.size)) {
-                // Not drawn yet: keep our screen, and the frame for the timeout
-                instance->black_frame = message.as.new_frame.data;
-            } else {
-                if(instance->own_screen) cpu_app_own_screen_done(instance);
-                cpu_app_show_frame(instance, message.as.new_frame.data);
-            }
-            break;
+    // One frame per call: the level-triggered subscription comes back while the queue
+    // is not empty, so the control flag gets a turn between any two frames
+    CpuAppFrame frame;
+    if(furi_message_queue_get(instance->app_queue, &frame, 0) != FuriStatusOk) {
+        return;
+    }
+
+    const HostState state = host_get_state(instance->host);
+    if(state != HostStateRunning && state != HostStateNotResponding) {
+        // A kernel going down, or one that has not reported yet
+    } else if(instance->own_screen && cpu_app_frame_is_black(frame.data, frame.size)) {
+        // Not drawn yet: keep our screen, and the frame for the timeout
+        instance->black_frame = frame.data;
+    } else {
+        if(instance->own_screen) {
+            cpu_app_own_screen_done(instance);
         }
-        default:
-            furi_assert(false);
-            break;
-        }
+        cpu_app_show_frame(instance, frame.data);
     }
 }
 
@@ -424,10 +426,10 @@ static void cpu_app_menu_item_selected(size_t item_id, void* context) {
     CpuApp* instance = context;
 
     if(item_id == CpuMenuItemStop) {
-        cpu_app_send_message(instance, CpuAppMessageTypeShutdown);
+        cpu_app_request(instance, CPU_APP_CONTROL_SHUTDOWN);
     } else if(item_id == CpuMenuItemReboot) {
         popup_menu_hide(instance->menu);
-        cpu_app_send_message(instance, CpuAppMessageTypeReset);
+        cpu_app_request(instance, CPU_APP_CONTROL_RESET);
     }
 }
 
@@ -437,7 +439,7 @@ static CpuApp* cpu_app_alloc(void) {
     instance->host = furi_record_open(RECORD_HOST);
     instance->event_loop = furi_event_loop_alloc();
     instance->self_check = self_check_screen_alloc();
-    instance->app_queue = furi_message_queue_alloc(CPU_APP_MESSAGE_QUEUE_SIZE, sizeof(CpuAppMessage));
+    instance->app_queue = furi_message_queue_alloc(CPU_APP_MESSAGE_QUEUE_SIZE, sizeof(CpuAppFrame));
 
     instance->pio_get_frame = pio_get_frame_init(&gpio_cpu_spi_cs, &gpio_cpu_spi_sck, &gpio_cpu_spi_mosi);
     pio_get_frame_set_callback_rx(instance->pio_get_frame, cpu_app_pio_get_frame_isr, instance);
@@ -447,6 +449,8 @@ static CpuApp* cpu_app_alloc(void) {
     instance->own_screen_timer = furi_event_loop_timer_alloc(instance->event_loop, cpu_app_own_screen_timer_callback, FuriEventLoopTimerTypeOnce, instance);
     instance->host_state_flag = furi_event_flag_alloc();
     furi_event_loop_subscribe_event_flag(instance->event_loop, instance->host_state_flag, FuriEventLoopEventIn, cpu_app_host_state_logic, instance);
+    instance->control_flag = furi_event_flag_alloc();
+    furi_event_loop_subscribe_event_flag(instance->event_loop, instance->control_flag, FuriEventLoopEventIn, cpu_app_control_logic, instance);
     instance->host_subscription = furi_pubsub_subscribe(host_get_pubsub(instance->host), cpu_app_host_state_callback, instance);
 
     instance->display_view = view_alloc();
@@ -483,6 +487,8 @@ static void cpu_app_free(CpuApp* instance) {
     furi_pubsub_unsubscribe(host_get_pubsub(instance->host), instance->host_subscription);
     furi_event_loop_unsubscribe(instance->event_loop, instance->host_state_flag);
     furi_event_flag_free(instance->host_state_flag);
+    furi_event_loop_unsubscribe(instance->event_loop, instance->control_flag);
+    furi_event_flag_free(instance->control_flag);
     furi_record_close(RECORD_HOST);
     furi_event_loop_timer_free(instance->animation_timer);
     furi_event_loop_timer_free(instance->own_screen_timer);

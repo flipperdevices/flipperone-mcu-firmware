@@ -167,6 +167,29 @@ size_t furi_hal_serial_tx(
 bool furi_hal_serial_tx_wait_complete(FuriHalSerialHandle* handle, uint32_t timeout);
 
 /**
+ * Transmit without waiting on a stalled peripheral: gives up when the transmitter
+ * accepts no byte for `stall_timeout_us`. Safe with interrupts off.
+ *
+ * @param handle Pointer to the serial handle.
+ * @param buffer Pointer to the data buffer.
+ * @param buffer_size Size of the data buffer.
+ * @param stall_timeout_us How long the transmitter may accept nothing.
+ *
+ * @return Number of bytes accepted by the transmitter
+ */
+size_t furi_hal_serial_tx_bounded(FuriHalSerialHandle* handle, const uint8_t* buffer, size_t buffer_size, uint32_t stall_timeout_us);
+
+/**
+ * Wait for all bytes to leave the wire, giving up when the transmitter advances no
+ * byte for `stall_timeout_us`. Safe with interrupts off.
+ *
+ * @param handle Pointer to the serial handle.
+ * @param stall_timeout_us How long the transmitter may accept nothing.
+ * @returns true if the transmission completed within the bound
+ */
+bool furi_hal_serial_tx_wait_complete_bounded(FuriHalSerialHandle* handle, uint32_t stall_timeout_us);
+
+/**
  * Put a single byte into the UART transmit FIFO buffer without blocking.
  *
  * @param handle Pointer to the serial handle.
