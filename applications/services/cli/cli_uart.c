@@ -5,6 +5,7 @@
 #include <furi_hal_serial.h>
 #include <furi_hal_serial_control.h>
 #include <api_lock.h>
+#include <pico.h>
 
 #define TAG "CliUart"
 
@@ -52,7 +53,9 @@ struct CliUart {
 // Serial callbacks
 // ================
 
-static void cli_uart_rx_callback(FuriHalSerialHandle* handle, FuriHalSerialRxEvent event, void* context) {
+// The serial callbacks run in the UART interrupt and are in RAM: the bytes are out of the 32-byte RX FIFO before
+// the first code that may have to come from the flash, the pipe's
+static void __not_in_flash_func(cli_uart_rx_callback)(FuriHalSerialHandle* handle, FuriHalSerialRxEvent event, void* context) {
     UNUSED(handle);
     CliUart* cli_uart = context;
 
@@ -69,7 +72,7 @@ static void cli_uart_rx_callback(FuriHalSerialHandle* handle, FuriHalSerialRxEve
     }
 }
 
-static bool cli_uart_tx_callback(FuriHalSerialHandle* handle, uint8_t* byte, void* context) {
+static bool __not_in_flash_func(cli_uart_tx_callback)(FuriHalSerialHandle* handle, uint8_t* byte, void* context) {
     UNUSED(handle);
     CliUart* cli_uart = context;
 

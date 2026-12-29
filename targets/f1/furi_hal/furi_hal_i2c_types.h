@@ -38,6 +38,7 @@ typedef int (*FuriHalI2cBusReadCallback)(void* instance, uint8_t addr, uint8_t* 
 typedef enum {
     FuriHalI2cBusHandleEventActivate, /**< Handle activate: connect gpio and apply bus config */
     FuriHalI2cBusHandleEventDeactivate, /**< Handle deactivate: disconnect gpio and reset bus config */
+    FuriHalI2cBusHandleEventClockUpdate, /**< clk_sys has changed under an active handle: apply the bus timings again */
 } FuriHalI2cBusHandleEvent;
 
 /** FuriHal i2c handle event callback */

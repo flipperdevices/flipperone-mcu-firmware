@@ -114,6 +114,15 @@ uint32_t furi_hal_serial_get_baud_rate(FuriHalSerialHandle* handle);
 void furi_hal_serial_set_baud_rate(FuriHalSerialHandle* handle, uint32_t baud_rate);
 
 /**
+ * Set the baud rate dividers of every initialized serial port again after the clocks have changed.
+ *
+ * The PIO UART counts clk_sys, the hardware UARTs count clk_peri. A hardware UART is left alone unless clk_peri
+ * has changed since its baud rate was set: setting it stops the UART for 15 bit times. Nothing may be on its
+ * way out.
+ */
+void furi_hal_serial_clock_update(void);
+
+/**
  * Set the hardware flow control mode for the serial interface.
  *
  * @param handle Pointer to the serial handle.

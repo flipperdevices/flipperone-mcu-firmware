@@ -7,6 +7,8 @@
 #include <core/common_defines.h>
 #include <furi.h>
 #include <hardware/flash.h>
+#include <hardware/structs/qmi.h>
+#include <hardware/sync.h>
 
 #include "pico/bootrom.h"
 #include "boot/picobin.h"
@@ -202,9 +204,51 @@ bool furi_hal_flash_get_image_version(const uint8_t* start, FuriHalFwVersion* ve
     return false;
 }
 
+#define FURI_HAL_FLASH_CLOCK_BITS (QMI_M0_TIMING_CLKDIV_BITS | QMI_M0_TIMING_RXDELAY_BITS)
+
+// The clock fields of the timing register as furi_hal_flash_set_clock() has set them; 0 while the ROM's are in use
+static uint32_t furi_hal_flash_clock = 0;
+
+// In RAM and with interrupts off: the flash cannot be read while its clock changes. Not to be inlined: its
+// callers are in the flash.
+static void __no_inline_not_in_flash_func(furi_hal_flash_clock_write)(bool update, uint32_t clock) {
+    const uint32_t interrupts = save_and_disable_interrupts();
+    if(update) {
+        furi_hal_flash_clock = clock;
+    }
+    if(furi_hal_flash_clock) {
+        // Direct mode lets no new read start, and is busy until the last one has released the chip
+        hw_set_bits(&qmi_hw->direct_csr, QMI_DIRECT_CSR_EN_BITS);
+        while(qmi_hw->direct_csr & QMI_DIRECT_CSR_BUSY_BITS) {
+        }
+        hw_write_masked(&qmi_hw->m[0].timing, furi_hal_flash_clock, FURI_HAL_FLASH_CLOCK_BITS);
+        hw_clear_bits(&qmi_hw->direct_csr, QMI_DIRECT_CSR_EN_BITS);
+    }
+    restore_interrupts(interrupts);
+}
+
+void furi_hal_flash_set_clock(uint8_t divider, uint8_t rx_delay) {
+    furi_check(divider > 0);
+    furi_check(rx_delay <= (QMI_M0_TIMING_RXDELAY_BITS >> QMI_M0_TIMING_RXDELAY_LSB));
+    furi_hal_flash_clock_write(true, ((uint32_t)divider << QMI_M0_TIMING_CLKDIV_LSB) | ((uint32_t)rx_delay << QMI_M0_TIMING_RXDELAY_LSB));
+}
+
+void furi_hal_flash_get_clock(uint8_t* divider, uint8_t* rx_delay) {
+    furi_check(divider);
+    furi_check(rx_delay);
+    const uint32_t timing = qmi_hw->m[0].timing;
+    *divider = (timing & QMI_M0_TIMING_CLKDIV_BITS) >> QMI_M0_TIMING_CLKDIV_LSB;
+    *rx_delay = (timing & QMI_M0_TIMING_RXDELAY_BITS) >> QMI_M0_TIMING_RXDELAY_LSB;
+}
+
+void furi_hal_flash_restore_clock(void) {
+    furi_hal_flash_clock_write(false, 0);
+}
+
 void furi_hal_flash_erase_sector(size_t address) {
     FURI_CRITICAL_ENTER();
     flash_range_erase(address, FLASH_SECTOR_SIZE);
+    furi_hal_flash_restore_clock();
     FURI_CRITICAL_EXIT();
 }
 
@@ -213,6 +257,7 @@ bool furi_hal_flash_write(size_t address, const void* data, size_t size) {
     furi_check(size % FLASH_PAGE_SIZE == 0);
     FURI_CRITICAL_ENTER();
     flash_range_program(address, data, size);
+    furi_hal_flash_restore_clock();
     FURI_CRITICAL_EXIT();
 
     return memcmp(furi_hal_flash_get_read_ptr(address), data, size) == 0;

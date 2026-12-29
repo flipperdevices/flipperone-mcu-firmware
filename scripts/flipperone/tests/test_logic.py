@@ -312,9 +312,17 @@ def test_wait_for_buy_polls_until_the_bootrom_buys(monkeypatch):
     assert flash.HEADER_WORDS * 4 == constants.SECTOR
     plan = {"slot": "A", "offset": 0x2000}
     images = [{"state": "erased"}, {"state": "valid", "tbyb_pending": True}, {"state": "valid", "tbyb_pending": False}]
-    monkeypatch.setattr(flash, "slot_image", lambda plan: images.pop(0))
-    monkeypatch.setattr(flash, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None))
+    calls = []
+
+    def slot_image(plan):
+        calls.append("read")
+        return images.pop(0)
+
+    monkeypatch.setattr(flash, "slot_image", slot_image)
+    monkeypatch.setattr(flash, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: calls.append("wait")))
     assert flash.wait_for_buy(plan)["tbyb_pending"] is False
+    # A read of flash while the image buys itself can hang it: no read without a wait, the first one included
+    assert calls == ["wait", "read"] * 3
 
     monkeypatch.setattr(flash, "slot_image", lambda plan: {"state": "valid", "tbyb_pending": True})
     with pytest.raises(RuntimeError, match="unbought"):

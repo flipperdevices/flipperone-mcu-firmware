@@ -82,6 +82,7 @@ static void _safe_flash_update(void* param) {
     } else {
         flash_range_program(args->addr, (const uint8_t*)args->buffer, args->size);
     }
+    furi_hal_flash_restore_clock();
 }
 
 static int erase(blockdevice_t* device, bd_size_t addr, bd_size_t size) {

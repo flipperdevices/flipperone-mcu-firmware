@@ -27,6 +27,10 @@ bool furi_hal_debug_is_gdb_session_active(void) {
     return furi_hal_debug_gdb_session_active;
 }
 
+bool furi_hal_debug_is_attached(void) {
+    return DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk;
+}
+
 bool furi_crash_handler(bool debug) {
     UNUSED(debug);
     // Halt, do not reboot: the dump is only in the log

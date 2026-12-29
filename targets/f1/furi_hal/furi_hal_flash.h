@@ -124,6 +124,30 @@ const uint8_t* furi_hal_flash_get_read_ptr(size_t address);
  */
 void furi_hal_flash_flush_cache(void);
 
+/** Set the clock of the flash interface
+ *
+ * It counts clk_sys: set it for the lower of two clk_sys frequencies while clk_sys is the lower one. The ROM
+ * puts its own clock back on every erase and write; furi_hal_flash_restore_clock() sets this one again.
+ *
+ * @param[in]  divider   SCK is clk_sys divided by this, 1 to 255
+ * @param[in]  rx_delay  when the read data is sampled, in halves of a clk_sys cycle after the rising edge of
+ *                       SCK, 0 to 7
+ */
+void furi_hal_flash_set_clock(uint8_t divider, uint8_t rx_delay);
+
+/** Get the clock of the flash interface
+ *
+ * @param[out] divider   SCK is clk_sys divided by this
+ * @param[out] rx_delay  when the read data is sampled, in halves of a clk_sys cycle after the rising edge of SCK
+ */
+void furi_hal_flash_get_clock(uint8_t* divider, uint8_t* rx_delay);
+
+/** Set the clock of furi_hal_flash_set_clock() again, after an erase or a write made with the SDK functions
+ *
+ * Does nothing until a clock has been set.
+ */
+void furi_hal_flash_restore_clock(void);
+
 #ifdef __cplusplus
 }
 #endif
