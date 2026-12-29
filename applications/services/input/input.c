@@ -5,11 +5,10 @@
 
 #define TAG "InputService"
 
-#define INPUT_DEBOUNCE_TICKS      4
-#define INPUT_DEBOUNCE_TICKS_HALF (INPUT_DEBOUNCE_TICKS / 2)
-#define INPUT_PRESS_TICKS         150
-#define INPUT_LONG_PRESS_COUNTS   2
-#define INPUT_THREAD_FLAG_ISR     0x00000001
+#define INPUT_DEBOUNCE_TICKS    4
+#define INPUT_PRESS_TICKS       150
+#define INPUT_LONG_PRESS_COUNTS 2
+#define INPUT_THREAD_FLAG_ISR   0x00000001
 
 /** Input pin state */
 typedef struct {
@@ -114,12 +113,12 @@ int32_t input_srv(void* p) {
 
     furi_bsp_expander_control_attach_buttons_callback(input_isr, thread_id);
 
-    uint16_t input_state = furi_bsp_expander_control_read_buttons();
+    uint16_t input_state;
 
     for(size_t i = 0; i < input_pins_count; i++) {
         pin_states[i].pin = &input_pins[i];
-        pin_states[i].state = input_key_check_state(input_state, pin_states[i]);
-        pin_states[i].debounce = INPUT_DEBOUNCE_TICKS_HALF;
+        pin_states[i].state = false;
+        pin_states[i].debounce = 0;
         pin_states[i].press_timer = furi_timer_alloc(input_press_timer_callback, FuriTimerTypePeriodic, &pin_states[i]);
         pin_states[i].event_pubsub = event_pubsub;
         pin_states[i].press_counter = 0;
