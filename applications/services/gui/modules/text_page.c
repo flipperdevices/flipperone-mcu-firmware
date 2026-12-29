@@ -168,7 +168,7 @@ static void text_page_lay_out(TextPageModel* model, const TextPageContent* conte
 }
 
 static void text_page_text(const char* text, size_t length, uint16_t font) {
-    CLAY_TEXT(((Clay_String){.length = length, .chars = text}), CLAY_TEXT_CONFIG({.fontId = font, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+    CLAY_TEXT(clay_helper_string_from_slice(text, length), CLAY_TEXT_CONFIG({.fontId = font, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
 }
 
 static void text_page_inline_image(size_t row, size_t index, const TextPageSpan* span) {

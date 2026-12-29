@@ -50,6 +50,13 @@ static void clay_test_error_handler(Clay_ErrorData error_data) {
     err_last = error_data;
 }
 
+static Clay_Dimensions clay_test_measure_text(Clay_StringSlice text, Clay_TextElementConfig* config, void* user_data) {
+    UNUSED(text);
+    UNUSED(config);
+    UNUSED(user_data);
+    return (Clay_Dimensions){.width = 10, .height = 10};
+}
+
 static void clay_test_setup(void) {
     test_gui = furi_record_open(RECORD_GUI);
     gui_lock(test_gui);
@@ -70,6 +77,7 @@ static void clay_test_setup(void) {
     test_arena_memory = malloc(arena_size);
     Clay_Arena arena = Clay_CreateArenaWithCapacityAndMemory(arena_size, test_arena_memory);
     Clay_Initialize(arena, (Clay_Dimensions){240, 320}, (Clay_ErrorHandler){clay_test_error_handler, NULL});
+    Clay_SetMeasureTextFunction(clay_test_measure_text, NULL);
 
     err_total = 0;
     err_capacity = 0;
@@ -83,6 +91,7 @@ static void clay_test_teardown(void) {
     Clay_SetMaxElementIdCount(gui_max_element_id_count);
     Clay_SetMaxMeasureTextCacheWordCount(gui_max_word_count);
     Clay_SetCurrentContext(gui_clay_context);
+    Clay_SetMeasureTextFunction(clay_render_measure_text, NULL);
 
     free(test_arena_memory);
     test_arena_memory = NULL;
@@ -92,8 +101,7 @@ static void clay_test_teardown(void) {
     test_gui = NULL;
 }
 
-/* No text elements anywhere in these layouts, so no measure-text function is
- * needed. */
+/* No text elements anywhere in these layouts. */
 static void clay_test_declare_box(Clay_ElementId id, float width) {
     CLAY(
         id,
@@ -297,6 +305,68 @@ MU_TEST(clay_floating_attachment_survives_full_hashmap) {
     mu_assert_int_eq(120, (int)data.boundingBox.width);
 }
 
+/* The text a frame draws must stay valid and unchanged after the view model
+ * that supplied it has changed or was freed. */
+MU_TEST(clay_text_helper_keeps_frame_text_valid) {
+    char c_text[] = "before";
+    FuriString* furi_text = furi_string_alloc_set("first");
+    char slice_text[] = "slice!";
+
+    clay_helper_frame_begin();
+    Clay_BeginLayout();
+    CLAY(
+        CLAY_ID("TextLifetimeRoot"),
+        {
+            .layout =
+                {
+                    .layoutDirection = CLAY_TOP_TO_BOTTOM,
+                    .sizing = {.width = CLAY_SIZING_FIXED(100), .height = CLAY_SIZING_FIXED(40)},
+                },
+        }) {
+        CLAY_TEXT(clay_helper_string_from_chars(c_text), CLAY_TEXT_CONFIG({.fontId = FontBody}));
+        CLAY_TEXT(clay_helper_string_from(furi_text), CLAY_TEXT_CONFIG({.fontId = FontBody}));
+        CLAY_TEXT(clay_helper_string_from_slice(slice_text, 5), CLAY_TEXT_CONFIG({.fontId = FontBody}));
+    }
+
+    strcpy(c_text, "after!");
+    furi_string_set(furi_text, "a longer replacement that forces a reallocation");
+    furi_string_free(furi_text);
+    strcpy(slice_text, "other!");
+
+    Clay_RenderCommandArray commands = Clay_EndLayout();
+
+    strcpy(c_text, "xxxxxx");
+    strcpy(slice_text, "yyyyyy");
+
+    int text_commands = 0;
+    for(int32_t i = 0; i < commands.length; i++) {
+        Clay_RenderCommand* command = &commands.internalArray[i];
+        if(command->commandType != CLAY_RENDER_COMMAND_TYPE_TEXT) {
+            continue;
+        }
+        Clay_StringSlice slice = command->renderData.text.stringContents;
+        if(text_commands == 0) {
+            mu_assert_int_eq(6, slice.length);
+            mu_check(strncmp(slice.chars, "before", 6) == 0);
+        } else if(text_commands == 1) {
+            mu_assert_int_eq(5, slice.length);
+            mu_check(strncmp(slice.chars, "first", 5) == 0);
+        } else if(text_commands == 2) {
+            mu_assert_int_eq(5, slice.length);
+            mu_check(strncmp(slice.chars, "slice", 5) == 0);
+        }
+        text_commands++;
+    }
+    mu_assert_int_eq(3, text_commands);
+
+    Clay_String empty_chars = clay_helper_string_from_chars("");
+    mu_assert_int_eq(0, (int)empty_chars.length);
+    FuriString* empty_string = furi_string_alloc_set("");
+    Clay_String empty_furi = clay_helper_string_from(empty_string);
+    furi_string_free(empty_string);
+    mu_assert_int_eq(0, (int)empty_furi.length);
+}
+
 MU_TEST_SUITE(clay_hashmap_suite) {
     MU_SUITE_CONFIGURE(clay_test_setup, clay_test_teardown);
 
@@ -308,6 +378,7 @@ MU_TEST_SUITE(clay_hashmap_suite) {
     MU_RUN_TEST(clay_new_ids_resolvable_after_long_session);
     MU_RUN_TEST(clay_screen_transition_survives_tight_id_budget);
     MU_RUN_TEST(clay_floating_attachment_survives_full_hashmap);
+    MU_RUN_TEST(clay_text_helper_keeps_frame_text_valid);
 }
 
 int run_minunit_clay_test(void) {

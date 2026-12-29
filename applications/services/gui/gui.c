@@ -192,6 +192,7 @@ static void gui_redraw(Gui* gui) {
         memcpy(canvas_get_data(gui->render_canvas), frame, size);
         furi_event_loop_timer_stop(gui->animation_timer);
     } else {
+        clay_helper_frame_begin();
         Clay_ResetMeasureTextCache();
         Clay_BeginLayout();
 

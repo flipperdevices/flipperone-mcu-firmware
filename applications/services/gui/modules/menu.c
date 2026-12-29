@@ -219,8 +219,7 @@ static void menu_draw_help(MenuItem* item, Window* window) {
             {.floating = {
                  .offset = {MENU_HELP_TEXT_X, MENU_HELP_TEXT_Y + i * MENU_HELP_LINE_HEIGHT}, .attachTo = CLAY_ATTACH_TO_PARENT, .zIndex = WINDOW_Z_INDEX}}) {
             CLAY_TEXT(
-                ((Clay_String){.length = length, .chars = line}),
-                CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                clay_helper_string_from_slice(line, length), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK, .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
         line += length + (end ? 1 : 0);
     }
