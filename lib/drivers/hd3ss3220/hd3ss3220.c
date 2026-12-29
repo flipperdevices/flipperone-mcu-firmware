@@ -19,55 +19,35 @@ struct Hd3ss3220 {
     void* callback_context;
 };
 
-// static Hd3ss3220Status hd3ss3220_check_status(int stataus) {
-//     Hd3ss3220Status ret = Hd3ss3220StatusUnknown;
-//     if(stataus >= PICO_OK) {
-//         ret = Hd3ss3220StatusOk;
-//     } else if(stataus == PICO_ERROR_GENERIC) {
-//         ret = Hd3ss3220StatusError;
-//     } else if(stataus == PICO_ERROR_TIMEOUT) {
-//         ret = Hd3ss3220StatusTimeout;
-//     } else {
-//         ret = Hd3ss3220StatusUnknown;
-//     }
+static Hd3ss3220Status hd3ss3220_check_status(int status) {
+    Hd3ss3220Status ret = Hd3ss3220StatusUnknown;
+    if(status >= PICO_OK) {
+        ret = Hd3ss3220StatusOk;
+    } else if(status == PICO_ERROR_GENERIC) {
+        ret = Hd3ss3220StatusError;
+    } else if(status == PICO_ERROR_TIMEOUT) {
+        ret = Hd3ss3220StatusTimeout;
+    }
+    return ret;
+}
 
-//     return ret;
-// }
+static Hd3ss3220Status hd3ss3220_read_reg(Hd3ss3220* instance, Hd3ss3220Reg reg, uint8_t* data) {
+    furi_check(instance);
+    furi_check(data);
 
-// static Hd3ss3220Status hd3ss3220_write_reg(Hd3ss3220* instance, Hd3ss3220Reg reg, uint8_t* data) {
-//     furi_check(instance);
+    const uint8_t reg_address = reg;
+    furi_hal_i2c_acquire(instance->i2c_handle);
+    int ret = furi_hal_i2c_master_trx_blocking(instance->i2c_handle, instance->address, &reg_address, 1, data, 1, FURI_HAL_I2C_TIMEOUT_US);
+    furi_hal_i2c_release(instance->i2c_handle);
 
-//     uint8_t buffer[2] = {reg, *data};
+    if(ret == PICO_ERROR_GENERIC || ret == PICO_ERROR_TIMEOUT) {
+        FURI_LOG_E(TAG, "Failed to read reg 0x%02X", reg);
+    } else {
+        HD3SS3220_DEBUG(TAG, "Read reg 0x%02X: 0x%02X %08b", reg, *data, *data);
+    }
 
-//     furi_hal_i2c_acquire(instance->i2c_handle);
-//     int ret = furi_hal_i2c_master_tx_blocking(instance->i2c_handle, instance->address, buffer, sizeof(buffer), FURI_HAL_I2C_TIMEOUT_US);
-//     furi_hal_i2c_release(instance->i2c_handle);
-
-//     if(ret == PICO_ERROR_GENERIC || ret == PICO_ERROR_TIMEOUT) {
-//         FURI_LOG_E(TAG, "Failed to write reg 0x%02X", reg);
-//     } else {
-//         HD3SS3220_DEBUG(TAG, "Wrote reg 0x%02X: 0x%02X %08b", reg, data[0], data[0]);
-//     }
-
-//     return hd3ss3220_check_status(ret);
-// }
-
-// static Hd3ss3220Status hd3ss3220_read_reg(Hd3ss3220* instance, Hd3ss3220Reg reg, uint8_t* data) {
-//     furi_check(instance);
-//     furi_check(data);
-
-//     furi_hal_i2c_acquire(instance->i2c_handle);
-//     int ret = furi_hal_i2c_master_trx_blocking(instance->i2c_handle, instance->address, (uint8_t*)&reg, 1, data, 1, FURI_HAL_I2C_TIMEOUT_US);
-//     furi_hal_i2c_release(instance->i2c_handle);
-
-//     if(ret == PICO_ERROR_GENERIC || ret == PICO_ERROR_TIMEOUT) {
-//         FURI_LOG_E(TAG, "Failed to read reg 0x%02X", reg);
-//     } else {
-//         HD3SS3220_DEBUG(TAG, "Read reg 0x%02X: %08b", reg, *data);
-//     }
-
-//     return hd3ss3220_check_status(ret);
-// }
+    return hd3ss3220_check_status(ret);
+}
 
 static __isr __not_in_flash_func(void) hd3ss3220_interrupt_handler(void* ctx) {
     Hd3ss3220* instance = (Hd3ss3220*)ctx;
@@ -117,4 +97,30 @@ void hd3ss3220_set_input_callback(Hd3ss3220* instance, Hd3ss3220CallbackInput ca
     FURI_CRITICAL_EXIT();
 }
 
-//TODO: add more functions to control hd3ss3220, e.g. set mode, read status, etc.
+Hd3ss3220Status hd3ss3220_read_connection(Hd3ss3220* instance, Hd3ss3220Connection* connection) {
+    furi_check(instance);
+    furi_check(connection);
+
+    uint8_t value = 0;
+    Hd3ss3220Status status = hd3ss3220_read_reg(instance, Hd3ss3220RegConnectStatus, &value);
+    if(status != Hd3ss3220StatusOk) {
+        return status;
+    }
+    connection->connect_status = value;
+
+    status = hd3ss3220_read_reg(instance, Hd3ss3220RegControl, &value);
+    if(status != Hd3ss3220StatusOk) {
+        return status;
+    }
+    connection->control = value;
+    return Hd3ss3220StatusOk;
+}
+
+bool hd3ss3220_connection_is_attached(const Hd3ss3220Connection* connection) {
+    furi_check(connection);
+    // Bit 0: ACTIVE_CABLE_DETECTION, bits 3:1: ACCESSORY_CONNECTED
+    const bool cable_or_accessory = (connection->connect_status & 0x0Fu) != 0;
+    // Bits 7:6: ATTACHED_STATE, 0 when not attached
+    const bool attached = (connection->control & 0xC0u) != 0;
+    return attached || cable_or_accessory;
+}
