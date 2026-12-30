@@ -132,9 +132,15 @@ void power_auto_off_set_time(Power* instance, uint32_t time_s);
 
 uint32_t power_auto_off_get_time(Power* instance);
 
-/** While held the countdown stops, on release it starts over. The host holds
- * it while it is powered. */
-void power_auto_off_hold(Power* instance, bool hold);
+typedef enum {
+    PowerAutoOffHolderHost,
+    PowerAutoOffHolderTimers,
+    PowerAutoOffHolderMax,
+} PowerAutoOffHolder;
+
+/** Each holder can independently stop auto power off. Repeating a hold is
+ * harmless. The countdown starts over when the last holder releases it. */
+void power_auto_off_hold(Power* instance, PowerAutoOffHolder holder, bool hold);
 
 /** Seconds until the auto power off, rounded up; false when not counting down. */
 bool power_auto_off_get_remaining(Power* instance, uint32_t* remaining_s);

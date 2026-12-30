@@ -45,7 +45,7 @@ struct Power {
     // Auto power off: the power thread writes, others read the time and the deadline
     FuriEventLoopTimer* auto_off_timer;
     uint32_t auto_off_time_s; // 0: never
-    bool auto_off_held;
+    uint32_t auto_off_holders;
     uint32_t auto_off_deadline; // furi_get_tick() of the power off, 0 while not counting down
     uint32_t auto_off_expiry; // The deadline without its mark, power thread only
 
@@ -400,7 +400,7 @@ API_WRAPPER_PARAM(bq28z620_get_design_capacity, Bq28z620Status, Bq28z620*, uint1
 
 static void power_auto_off_restart(Power* instance) {
     uint32_t deadline = 0;
-    if(instance->auto_off_time_s && !instance->auto_off_held) {
+    if(instance->auto_off_time_s && !instance->auto_off_holders) {
         const uint32_t timeout = furi_ms_to_ticks(instance->auto_off_time_s * 1000);
         furi_event_loop_timer_start(instance->auto_off_timer, timeout);
         instance->auto_off_expiry = furi_get_tick() + timeout;
@@ -423,7 +423,7 @@ static bool power_off_impl(Power* instance) {
 static void power_auto_off_timer_callback(void* context) {
     Power* instance = context;
     // A restart queued in the same event loop pass does not stop this expiry
-    if((int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
+    if(instance->auto_off_holders || !instance->auto_off_time_s || (int32_t)(instance->auto_off_expiry - furi_get_tick()) > 0) {
         return;
     }
     FURI_LOG_I(TAG, "Inactive for %lus: powering off", (unsigned long)instance->auto_off_time_s);
@@ -441,9 +441,22 @@ static bool power_auto_off_set_time_impl(Power* instance, uint32_t time_s) {
     return true;
 }
 
-static bool power_auto_off_hold_impl(Power* instance, bool hold) {
-    if(instance->auto_off_held != hold) {
-        instance->auto_off_held = hold;
+typedef struct {
+    PowerAutoOffHolder holder;
+    bool hold;
+} PowerAutoOffRequest;
+
+static bool power_auto_off_hold_impl(Power* instance, const PowerAutoOffRequest* request) {
+    furi_assert(instance);
+    furi_assert(request);
+    const uint32_t bit = 1U << request->holder;
+    const bool held = instance->auto_off_holders != 0;
+    if(request->hold) {
+        instance->auto_off_holders |= bit;
+    } else {
+        instance->auto_off_holders &= ~bit;
+    }
+    if(held != (instance->auto_off_holders != 0)) {
         power_auto_off_restart(instance);
     }
     return true;
@@ -566,7 +579,7 @@ static bool power_output_hand_over_impl(Power* instance) {
 
 API_WRAPPER(power_off_impl, bool, Power*);
 API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
-API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
+API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, const PowerAutoOffRequest*);
 API_WRAPPER_PARAM(power_output_set_enabled_impl, bool, Power*, const PowerOutputSwitch*);
 API_WRAPPER(power_output_restore_impl, bool, Power*);
 API_WRAPPER(power_output_hand_over_impl, bool, Power*);
@@ -1226,10 +1239,13 @@ uint32_t power_auto_off_get_time(Power* instance) {
     return __atomic_load_n(&instance->auto_off_time_s, __ATOMIC_RELAXED);
 }
 
-void power_auto_off_hold(Power* instance, bool hold) {
+void power_auto_off_hold(Power* instance, PowerAutoOffHolder holder, bool hold) {
     furi_check(instance);
+    furi_check((unsigned)holder < PowerAutoOffHolderMax);
+    const PowerAutoOffRequest request = {.holder = holder, .hold = hold};
+    const PowerAutoOffRequest* param = &request;
     bool result;
-    POWER_API_CALL_PARAM(0, power_auto_off_hold_impl, instance, hold, result);
+    POWER_API_CALL_PARAM(0, power_auto_off_hold_impl, instance, param, result);
     UNUSED(result);
 }
 

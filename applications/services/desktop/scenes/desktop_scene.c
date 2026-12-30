@@ -6,6 +6,8 @@
 #include <version.h>
 #include <furi_hal_flash.h>
 #include <power/power.h>
+#include <stdio.h>
+#include <string.h>
 #include "../scene.h"
 #include "../desktop_i.h"
 
@@ -150,6 +152,7 @@ static const ParallaxLayer home_scene_layers[] = {
 
 static const Clay_Color COLOR_VERSION = {0xAA, 0xAA, 0xAA, 0xFF};
 
+static const DesktopHomeTab desktop_home_tab_timers = {.index = 0, .label = "Timers", .key = InputKey1};
 const DesktopHomeTab desktop_home_tab_help = {.index = 1, .label = "Help", .key = InputKey2};
 const DesktopHomeTab desktop_home_tab_power = {.index = 2, .label = "Power", .key = InputKeyPower};
 const DesktopHomeTab desktop_home_tab_settings = {.index = 3, .label = "Settings", .key = InputKey4};
@@ -173,6 +176,9 @@ typedef struct {
     FuriString* power_flow_text;
     bool auto_off_shown;
     FuriString* auto_off_text;
+    char timer_label[12];
+    // Clay retains the pointer after the model lock is released.
+    char timer_draw_label[12];
 } DesktopViewModel;
 
 // From the mock
@@ -288,7 +294,42 @@ static void desktop_format_auto_off(FuriString* text, uint32_t remaining_s) {
     }
 }
 
-static void desktop_update_auto_off(Scene* scene) {
+static void desktop_timer_label(const PocketTimers* instance, char* label, size_t size) {
+    furi_assert(instance);
+    furi_assert(label);
+    size_t next = POCKET_TIMERS_COUNT;
+    uint16_t seconds = UINT16_MAX;
+    char starting[POCKET_TIMERS_COUNT + 1] = {0};
+    size_t count = 0;
+    bool done = false;
+    bool paused = false;
+    for(size_t i = 0; i < POCKET_TIMERS_COUNT; i++) {
+        const PocketTimer* timer = &instance->slots[i];
+        if(instance->linked && pocket_timer_starting(timer)) {
+            starting[count++] = 'A' + i;
+        }
+        if(timer->state == PocketTimerRunning && pocket_timer_seconds(timer) < seconds) {
+            next = i;
+            seconds = pocket_timer_seconds(timer);
+        }
+        done |= timer->state == PocketTimerDone;
+        paused |= timer->state == PocketTimerPaused;
+    }
+    if(count) {
+        snprintf(label, size, "Go %s", starting);
+    } else if(next < POCKET_TIMERS_COUNT) {
+        const PocketTimer* timer = &instance->slots[next];
+        const char separator = timer->remaining_ms > timer->duration_ms ? '+' : ' ';
+        snprintf(label, size, "%c%c%02u:%02u", (int)('A' + next), separator, (unsigned)(seconds / 60), (unsigned)(seconds % 60));
+    } else {
+        snprintf(label, size, "%s", paused ? "Paused" : done ? "Done" : desktop_home_tab_timers.label);
+    }
+}
+
+static void desktop_update_status(Scene* scene) {
+    furi_assert(scene);
+    char label[SIZEOF_MEMBER(DesktopViewModel, timer_label)] = {0};
+    desktop_timer_label(desktop_get_timers(scene_get_data(scene)), label, sizeof(label));
     Power* power = furi_record_open(RECORD_POWER);
     uint32_t remaining_s = 0;
     const bool shown = power_auto_off_get_remaining(power, &remaining_s);
@@ -303,8 +344,9 @@ static void desktop_update_auto_off(Scene* scene) {
         scene_get_view(scene),
         DesktopViewModel * model,
         {
-            changed = model->auto_off_shown != shown || !furi_string_equal(model->auto_off_text, text);
+            changed = model->auto_off_shown != shown || !furi_string_equal(model->auto_off_text, text) || strcmp(model->timer_label, label) != 0;
             if(changed) {
+                memcpy(model->timer_label, label, sizeof(label));
                 furi_string_set(model->auto_off_text, text);
                 model->auto_off_shown = shown;
             }
@@ -358,6 +400,8 @@ static bool desktop_layout(void* _model) {
         desktop_auto_off_layout(model);
         desktop_battery_layout(model);
 
+        memcpy(model->timer_draw_label, model->timer_label, sizeof(model->timer_label));
+        elements_home_tab_element(desktop_home_tab_timers.index, model->timer_draw_label, false, false);
         elements_home_tab_element(desktop_home_tab_help.index, desktop_home_tab_help.label, false, false);
         elements_home_tab_element(desktop_home_tab_power.index, desktop_home_tab_power.label, false, false);
         elements_home_tab_element(desktop_home_tab_settings.index, desktop_home_tab_settings.label, false, false);
@@ -372,7 +416,9 @@ static bool desktop_input(InputEvent* event, void* context) {
 
     if(event->type == InputTypePress) {
         consumed = true;
-        if(event->key == desktop_home_tab_help.key) {
+        if(event->key == desktop_home_tab_timers.key) {
+            desktop_send_scene_event(desktop, DesktopSceneEventTypeEnterTimers, context);
+        } else if(event->key == desktop_home_tab_help.key) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeToggleHelpMenu, NULL);
         } else if(event->key == desktop_home_tab_power.key) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, NULL);
@@ -381,7 +427,7 @@ static bool desktop_input(InputEvent* event, void* context) {
         } else {
             consumed = false;
         }
-    } else if(event->type == InputTypeRelease && event->key == desktop_home_tab_settings.key) {
+    } else if(event->type == InputTypeRelease && (event->key == desktop_home_tab_settings.key || event->key == desktop_home_tab_timers.key)) {
         consumed = true;
     }
 
@@ -392,7 +438,7 @@ static void desktop_on_alloc(Scene* scene, void* context) {
     View* view = scene_get_view(scene);
     scene_set_data(scene, context);
 
-    view_allocate_model(view, ViewModelTypeLockFree, sizeof(DesktopViewModel));
+    view_allocate_model(view, ViewModelTypeLocking, sizeof(DesktopViewModel));
     with_view_model(
         view,
         DesktopViewModel * model,
@@ -422,7 +468,7 @@ static void desktop_on_alloc(Scene* scene, void* context) {
 
 static void desktop_on_enter(Scene* scene, void* app) {
     UNUSED(app);
-    desktop_update_auto_off(scene);
+    desktop_update_status(scene);
 }
 
 static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
@@ -430,7 +476,9 @@ static bool desktop_on_event(Scene* scene, uint32_t event, void* data) {
     if(event != DesktopSceneEventTypePowerUpdate) {
         return false;
     }
-    desktop_update_auto_off(scene);
+    if(scene_is_active(scene)) {
+        desktop_update_status(scene);
+    }
     return true;
 }
 

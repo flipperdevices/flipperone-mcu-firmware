@@ -2,6 +2,7 @@
 #include "desktop_i.h"
 #include <applications.h>
 #include <power/power.h>
+#include <haptic/haptic.h>
 #include <gui/clay_helper.h>
 #include <gui/gui.h>
 #include <assets.h>
@@ -44,7 +45,10 @@ typedef struct {
 
 typedef struct {
     uint32_t event;
-    void* data;
+    union {
+        void* data;
+        PocketTimersAction timer_action;
+    };
 } DesktopSceneEventMessage;
 
 typedef struct {
@@ -60,6 +64,8 @@ struct Desktop {
     Gui* gui;
 
     Scene* main_scene;
+    Scene* timers_scene;
+    PocketTimers timers;
     Scene* header_scene;
     Scene* power_menu_scene;
     Scene* help_menu_scene;
@@ -342,6 +348,40 @@ void desktop_send_scene_event(Desktop* desktop, uint32_t event, void* data) {
     furi_check(furi_message_queue_put(desktop->scene_event_message_queue, &message, 0) == FuriStatusOk);
 }
 
+void desktop_send_timer_action(Desktop* instance, PocketTimersAction action) {
+    furi_check(instance);
+    const DesktopSceneEventMessage message = {.event = DesktopSceneEventTypeTimerAction, .timer_action = action};
+    furi_check(furi_message_queue_put(instance->scene_event_message_queue, &message, 0) == FuriStatusOk);
+}
+
+const PocketTimers* desktop_get_timers(Desktop* instance) {
+    furi_check(instance);
+    return &instance->timers;
+}
+
+static void desktop_update_timers(Desktop* instance, PocketTimersAction action) {
+    furi_assert(instance);
+    const bool running = pocket_timers_running(&instance->timers);
+    if(!running && action == PocketTimersActionTick) {
+        return;
+    }
+    const PocketTimersCue cue = pocket_timers_update(&instance->timers, furi_get_tick(), action);
+    const bool active = pocket_timers_running(&instance->timers);
+    if(running != active) {
+        Power* power = furi_record_open(RECORD_POWER);
+        power_auto_off_hold(power, PowerAutoOffHolderTimers, active);
+        furi_record_close(RECORD_POWER);
+    }
+    if(cue != PocketTimersCueNone) {
+        Haptic* haptic = furi_record_open(RECORD_HAPTIC);
+        haptic_play_effect(haptic, cue == PocketTimersCueFinish ? Drv2605lEffectAlert750ms_100 : Drv2605lEffectDoubleClick_100, 0);
+        furi_record_close(RECORD_HAPTIC);
+    }
+    if(scene_is_active(instance->timers_scene)) {
+        scene_event(instance->timers_scene, DesktopSceneEventTypeTimerAction, NULL);
+    }
+}
+
 static bool desktop_start_app_by_id(Desktop* desktop, const char* appid) {
     furi_assert(appid);
     furi_assert(desktop);
@@ -390,6 +430,9 @@ static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneE
         return message->data ? scene_is_active(desktop->power_menu_scene) : desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeToggleHelpMenu:
         return message->data ? scene_is_active(desktop->help_menu_scene) : desktop_home_is_foreground(desktop);
+    case DesktopSceneEventTypeTimerAction:
+        return scene_is_active(desktop->timers_scene) && !desktop->app.running;
+    case DesktopSceneEventTypeEnterTimers:
     case DesktopSceneEventTypeReturnToDesktop:
     case DesktopSceneEventTypeEnterSettingsMenu:
     case DesktopSceneEventTypeEnterDisplaySettings:
@@ -469,6 +512,14 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
 
     // TODO: think about a better way to handle this, maybe a scene stack or something
     switch(message.event) {
+    case DesktopSceneEventTypeTimerAction:
+        desktop_update_timers(desktop, message.timer_action);
+        return;
+    case DesktopSceneEventTypeEnterTimers:
+        scene_exit(desktop->main_scene, desktop);
+        scene_enter(desktop->timers_scene, desktop);
+        consumed = true;
+        break;
     case DesktopSceneEventTypeTogglePowerMenu:
         if(message.data) {
             desktop_power_menu_close(desktop);
@@ -609,6 +660,7 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
     desktop_update_header(desktop);
 
     if(message.event == DesktopSceneEventTypePowerUpdate) {
+        desktop_update_timers(desktop, PocketTimersActionTick);
         scene_event(desktop->main_scene, message.event, message.data);
     }
     if(!consumed) {
@@ -662,8 +714,10 @@ static Desktop* desktop_alloc(void) {
     furi_event_loop_subscribe_event_flag(desktop->event_loop, desktop->frame_base_flag, FuriEventLoopEventIn, desktop_frame_base_logic, desktop);
     desktop->frame_base_subscription = furi_pubsub_subscribe(gui_get_frame_base_pubsub(desktop->gui), desktop_frame_base_callback, desktop);
 
+    pocket_timers_init(&desktop->timers);
     desktop->header_scene = scene_alloc(&scene_header_callbacks, desktop);
     desktop->main_scene = scene_alloc(&scene_desktop_callbacks, desktop);
+    desktop->timers_scene = scene_alloc(&scene_pocket_timers_callbacks, desktop);
     desktop->power_menu_scene = scene_alloc(&scene_power_menu_callbacks, desktop);
     desktop->help_menu_scene = scene_alloc(&scene_help_menu_callbacks, desktop);
     desktop->settings_menu_scene = scene_alloc(&scene_settings_menu_callbacks, desktop);
@@ -680,6 +734,7 @@ static Desktop* desktop_alloc(void) {
     scene_add_to_gui(desktop->header_scene, desktop->gui, GuiViewPriorityStatusBar);
 
     scene_add_to_gui(desktop->main_scene, desktop->gui, GuiViewPriorityDesktop);
+    scene_add_to_gui(desktop->timers_scene, desktop->gui, GuiViewPriorityDesktop);
 
     scene_add_to_gui(desktop->settings_menu_scene, desktop->gui, GuiViewPriorityDesktop);
     scene_add_to_gui(desktop->display_settings_scene, desktop->gui, GuiViewPriorityDesktop);
