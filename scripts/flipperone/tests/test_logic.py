@@ -275,6 +275,7 @@ def test_swd_refuses_to_fall_back_when_the_selected_probe_is_missing(monkeypatch
 
 
 @pytest.mark.parametrize("wanted, other", [
+    (None, []),
     ("63e7", []),
     ("d950", [{"id": "ABCD", "serial": "f1_debug_1234_"}]),
 ])
@@ -282,7 +283,10 @@ def test_swd_pins_openocd_to_the_selected_serial(monkeypatch, openocd_calls, wan
     from flipperone.logic import swd
 
     probe = {"id": "63E7482F2DB3DF2B", "serial": "f1_debug_d950_"}
-    monkeypatch.setenv("F1_PROBE", wanted)
+    if wanted is None:
+        monkeypatch.delenv("F1_PROBE", raising=False)
+    else:
+        monkeypatch.setenv("F1_PROBE", wanted)
     monkeypatch.setattr(swd.ports, "probes", lambda: other + [probe])
     swd.reset()
     assert "adapter serial f1_debug_d950_" in openocd_calls[0]
