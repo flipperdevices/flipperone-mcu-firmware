@@ -516,20 +516,22 @@ static void updater_message_callback(FuriEventLoopObject* object, void* context)
 
 // A TBYB flash-update boot must buy before the bootrom's ~16.7s watchdog.
 static void updater_commit_flash_update_boot(void) {
-    static uint32_t explicit_buy_scratch[1024];
     if(rom_get_last_boot_type() != BOOT_TYPE_FLASH_UPDATE) {
         return;
     }
 
     FURI_LOG_I(TAG, "Flash-update boot: committing new image");
+    // Outside the critical section: malloc and free suspend the scheduler.
+    uint8_t* explicit_buy_scratch = malloc(FLASH_SECTOR_SIZE);
     // The buy rewrites flash: keep the core off the XIP window.
     FURI_CRITICAL_ENTER();
-    int rc = rom_explicit_buy((uint8_t*)explicit_buy_scratch, sizeof(explicit_buy_scratch));
+    int rc = rom_explicit_buy(explicit_buy_scratch, FLASH_SECTOR_SIZE);
     if(rc != 0) {
         // A failed buy means the bootrom reverts this boot anyway.
-        rc = rom_explicit_buy((uint8_t*)explicit_buy_scratch, sizeof(explicit_buy_scratch));
+        rc = rom_explicit_buy(explicit_buy_scratch, FLASH_SECTOR_SIZE);
     }
     FURI_CRITICAL_EXIT();
+    free(explicit_buy_scratch);
     if(rc != 0) {
         // Keep the marker: the old image reports the revert.
         FURI_LOG_E(TAG, "rom_explicit_buy failed: %d, update will be reverted", rc);
