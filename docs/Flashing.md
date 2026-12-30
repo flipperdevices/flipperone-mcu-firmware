@@ -28,6 +28,7 @@ python3 scripts/flash.py --slot b --build-dir build/f1-release --no-partition-ta
 
 - It writes the partition table and the slot, verifies both and starts the firmware. The VSCode **Flash** task runs it ([VSCode.md](VSCode.md#build-flash-and-debug)).
 - It boots the new try-before-you-buy image once as an update and waits until the image is accepted, then checks that the slot is the active one. The other slot stays bootable until then, so a build that never accepts itself falls back to it.
+- With several Flipper One Debug Probes on Linux or macOS, [select one with `F1_PROBE`](../scripts/agent_tools/AGENT_TOOLS.md#several-probes). If the selected probe is missing, flashing stops before OpenOCD starts.
 - picotool's `-x` does the same over USB. The agent tools flash too, with more checks: [AGENT_TOOLS.md](../scripts/agent_tools/AGENT_TOOLS.md#firmware-slots-and-swd).
 
 ## Slots

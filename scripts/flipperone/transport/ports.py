@@ -110,8 +110,11 @@ def probes():
     ]
 
 
-def selected_probe():
-    """The probe to use, or None if none is attached. Raises if the choice is ambiguous."""
+def selected_probe(*, require_unique_serial=False):
+    """The selected probe, or None when F1_PROBE is unset and no probes are attached.
+
+    Callers that can only address a probe by USB serial need that serial to be unique.
+    """
     attached = probes()
     wanted = os.environ.get("F1_PROBE", "").upper()
     described = ", ".join(f"{probe['id']} ({probe['serial']})" for probe in attached) or "none"
@@ -126,6 +129,8 @@ def selected_probe():
         chosen = attached[0] if attached else None
     if chosen and not re.fullmatch(PROBE_SERIAL_PATTERN, chosen["serial"]):
         raise RuntimeError(f"Probe {chosen['id']} (serial {chosen['serial']}): {OLD_PROBE}")
+    if chosen and require_unique_serial and sum(probe["serial"] == chosen["serial"] for probe in attached) > 1:
+        raise RuntimeError(f"Several debug probes share serial {chosen['serial']}. Disconnect the others before using SWD.")
     return chosen
 
 

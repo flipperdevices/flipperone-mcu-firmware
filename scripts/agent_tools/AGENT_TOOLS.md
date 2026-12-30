@@ -16,7 +16,7 @@ python3 scripts/agent_tools/f1.py <command> --help
 **Not done or not verified** — treat as unknown, not working:
 
 - Port lookup on Linux and Windows (follows those systems' CDC port naming, never run there).
-- Probe selection on Windows: `F1_PROBE` has no effect, set `F1_PORT_<ROLE>` instead.
+- On Windows these tools cannot select a probe by ID. For SWD, connect only the intended probe and leave `F1_PROBE` unset. Use `F1_PORT_<ROLE>` to choose serial ports.
 - Flashing the host through maskrom (entering maskrom works).
 - Starting maskrom from the MCU settings menu.
 - Refusing a probe older than 0.7.0 (no such probe was left to try).
@@ -181,7 +181,8 @@ A hard stop can log `Bq2579x` errors in the MCU log (`Failed to write reg 0x01`,
 Each probe's serial `f1_debug_xxxx_` carries four hex digits folded from its chip ID; the full ID ends the USB product string (`Flipper One Debug Probe 63E7482F2DB3DF2B`). On macOS the serial is in the port name: `/dev/cu.usbmodemf1_debug_d950_4`.
 
 - `ports` lists attached probes with IDs and serials.
-- With several probes, every command stops and lists them until you choose: `F1_PROBE=d950 python3 scripts/agent_tools/f1.py status`. `F1_PROBE` takes the four digits, or the chip ID or its start. The choice covers serial ports and SWD (OpenOCD gets `adapter serial f1_debug_xxxx_`).
+- On Linux and macOS, choose a probe with `F1_PROBE=d950 python3 scripts/agent_tools/f1.py status`. `F1_PROBE` takes the four digits, the chip ID or its start. When set, it must match exactly one probe even if only one is attached.
+- OpenOCD selects by USB serial. If two probes share a serial, disconnect the other one before using SWD, even when selecting by chip ID.
 - `mcu-usb` is not tied to a probe; with more than one board on USB it is left out unless `F1_PORT_MCU_USB` is set.
 - If a cable may have moved, confirm the board: `cli device_info` prints the MCU's hardware UID, the Linux prompt shows the hostname.
 
