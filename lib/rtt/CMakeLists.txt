@@ -10,3 +10,6 @@ set(INCLUDES
 )
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${INCLUDES})
+
+# Links no pico-sdk library, so the SDK's section flags do not reach it
+target_compile_options(${PROJECT_NAME} PRIVATE -ffunction-sections -fdata-sections)
