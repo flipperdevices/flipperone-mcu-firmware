@@ -919,7 +919,7 @@ CLAY_DLL_EXPORT void Clay_SetMeasureTextFunction(Clay_Dimensions (*measureTextFu
 CLAY_DLL_EXPORT void Clay_SetQueryScrollOffsetFunction(Clay_Vector2 (*queryScrollOffsetFunction)(uint32_t elementId, void *userData), void *userData);
 // A bounds-checked "get" function for the Clay_RenderCommandArray returned from Clay_EndLayout().
 CLAY_DLL_EXPORT Clay_RenderCommand * Clay_RenderCommandArray_Get(Clay_RenderCommandArray* array, int32_t index);
-// Enables and disables Clay's internal debug tools.
+// Enables and disables Clay's internal debug tools. Has no effect unless the implementation is compiled with CLAY_ENABLE_DEBUG_TOOLS defined.
 // This state is retained and does not need to be set each frame.
 CLAY_DLL_EXPORT void Clay_SetDebugModeEnabled(bool enabled);
 // Returns true if Clay's internal debug tools are currently enabled.
@@ -3284,6 +3284,7 @@ CLAY_DLL_EXPORT Clay_ElementIdArray Clay_GetPointerOverIds(void) {
     return Clay_GetCurrentContext()->pointerOverIds;
 }
 
+#ifdef CLAY_ENABLE_DEBUG_TOOLS
 #pragma region DebugTools
 Clay_Color CLAY__DEBUGVIEW_COLOR_1 = {58, 56, 52, 255};
 Clay_Color CLAY__DEBUGVIEW_COLOR_2 = {62, 60, 58, 255};
@@ -3981,6 +3982,7 @@ void Clay__RenderDebugView(void) {
     }
 }
 #pragma endregion
+#endif // CLAY_ENABLE_DEBUG_TOOLS
 
 uint32_t Clay__debugViewWidth = 400;
 Clay_Color Clay__debugViewHighlightColor = { 168, 66, 28, 100 };
@@ -4395,11 +4397,13 @@ Clay_RenderCommandArray Clay_EndLayout(void) {
     Clay_Context* context = Clay_GetCurrentContext();
     Clay__CloseElement();
     bool elementsExceededBeforeDebugView = context->booleanWarnings.maxElementsExceeded;
+#ifdef CLAY_ENABLE_DEBUG_TOOLS
     if (context->debugModeEnabled && !elementsExceededBeforeDebugView) {
         context->warningsEnabled = false;
         Clay__RenderDebugView();
         context->warningsEnabled = true;
     }
+#endif
     if (context->booleanWarnings.maxElementsExceeded) {
         Clay_String message;
         if (!elementsExceededBeforeDebugView) {
@@ -4515,7 +4519,13 @@ Clay_ElementData Clay_GetElementData(Clay_ElementId id){
 CLAY_WASM_EXPORT("Clay_SetDebugModeEnabled")
 void Clay_SetDebugModeEnabled(bool enabled) {
     Clay_Context* context = Clay_GetCurrentContext();
+#ifdef CLAY_ENABLE_DEBUG_TOOLS
     context->debugModeEnabled = enabled;
+#else
+    // Without the view, debug mode would only shrink the root container
+    (void)enabled;
+    context->debugModeEnabled = false;
+#endif
 }
 
 CLAY_WASM_EXPORT("Clay_IsDebugModeEnabled")
