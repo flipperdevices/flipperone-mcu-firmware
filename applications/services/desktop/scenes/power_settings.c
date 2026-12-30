@@ -12,6 +12,7 @@ typedef enum {
     PowerSettingsItemGpio5v0,
     PowerSettingsItemGpio3v3,
     PowerSettingsItemBatteryInfo,
+    PowerSettingsItemBatteryScope,
 } PowerSettingsItem;
 
 static const char* const output_values[] = {"OFF", "ON"};
@@ -57,6 +58,8 @@ static void power_settings_menu_callback(MenuItem* item, size_t item_id, void* c
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterSettingsMenu, scene);
     } else if(item_id == PowerSettingsItemBatteryInfo) {
         desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterBatteryInfo, scene);
+    } else if(item_id == PowerSettingsItemBatteryScope) {
+        desktop_send_scene_event(scene_data->desktop, DesktopSceneEventTypeEnterBatteryScope, scene);
     }
 }
 
@@ -130,6 +133,7 @@ static void power_settings_on_enter(Scene* scene, void* context) {
     furi_record_close(RECORD_POWER);
 
     menu_add_item(scene_data->menu, "Battery Info", PowerSettingsItemBatteryInfo, MenuItemSubTypeNone);
+    menu_add_item(scene_data->menu, "Battery Scope", PowerSettingsItemBatteryScope, MenuItemSubTypeNone);
     menu_set_position(scene_data->menu, scene_get_state(scene));
 }
 

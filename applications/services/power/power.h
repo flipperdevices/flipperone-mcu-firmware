@@ -119,6 +119,10 @@ bool power_off(Power* instance);
  * the host off; false when it is not known. */
 bool power_get_battery_charge(Power* instance, uint8_t* percent);
 
+/** Battery current in mA, positive when charging. False while the host owns
+ * the bus or the gauge is unavailable, leaving the output untouched. */
+bool power_get_battery_current(Power* instance, int16_t* current_ma);
+
 /** The battery info from the gauge, read once when the service started with
  * the host off; false when it is not known or not valid. */
 bool power_get_battery_info(Power* instance, PowerBatteryInfo* info);

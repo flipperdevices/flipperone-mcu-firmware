@@ -5,6 +5,12 @@
 - **MCU console:** the `log` command streams the log; `dmesg` prints what was logged since boot.
 - **RTT:** the VSCode debug configurations show the log as the *Flipper One Logs* channel.
 
+## Battery current
+
+To see how a load changes battery current with the Linux host off, open Battery Scope in the MCU power settings. The gauge reports net battery current in mA, positive into the pack and negative out. Each grid interval spans ten seconds. The vertical scale follows the largest magnitude in the last minute, with zero in the middle. Missing readings leave gaps and do not enter the average.
+
+OK holds the displayed minute while sampling continues. Left and Right step through the trace, Up and Down jump to the highest and lowest readings. The cursor time is relative to the end of the held trace. OK returns to live data. Leaving the screen ends the session.
+
 ## Debugger
 
 The VSCode **Debug** configurations ([VSCode.md](VSCode.md#build-flash-and-debug)) use the toolchain's OpenOCD and gdb with a CMSIS-DAP probe. The OpenOCD targets for the two cores are `rp2350.cm0` and `rp2350.cm1`.

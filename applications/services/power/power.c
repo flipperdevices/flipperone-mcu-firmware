@@ -564,6 +564,18 @@ static bool power_output_hand_over_impl(Power* instance) {
     return true;
 }
 
+static bool power_get_battery_current_impl(Power* instance, int16_t* current_ma) {
+    furi_assert(instance);
+    furi_assert(current_ma);
+    // Serialize the gauge read with handover, before the host starts using the shared bus.
+    if(!instance->bq28z620_header || __atomic_load_n(&instance->outputs_handed_over, __ATOMIC_RELAXED) ||
+       furi_bsp_expander_main_get_control_state() != FuriBspControlExpanderMainMcu) {
+        return false;
+    }
+    return bq28z620_get_current(instance->bq28z620_header, current_ma) == Bq28z620StatusOk;
+}
+
+API_WRAPPER_PARAM(power_get_battery_current_impl, bool, Power*, int16_t*);
 API_WRAPPER(power_off_impl, bool, Power*);
 API_WRAPPER_PARAM(power_auto_off_set_time_impl, bool, Power*, uint32_t);
 API_WRAPPER_PARAM(power_auto_off_hold_impl, bool, Power*, bool);
@@ -1254,6 +1266,14 @@ bool power_get_battery_charge(Power* instance, uint8_t* percent) {
         *percent = instance->battery_charge;
     }
     return instance->battery_charge_known;
+}
+
+bool power_get_battery_current(Power* instance, int16_t* current_ma) {
+    furi_check(instance);
+    furi_check(current_ma);
+    bool result;
+    POWER_API_CALL_PARAM(0, power_get_battery_current_impl, instance, current_ma, result);
+    return result;
 }
 
 bool power_get_battery_info(Power* instance, PowerBatteryInfo* info) {
