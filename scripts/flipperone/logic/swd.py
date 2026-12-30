@@ -56,11 +56,8 @@ def run(commands, timeout=120):
     """Run OpenOCD commands after `init`; return the lines printed with `echo "F1> ..."`."""
     binary, scripts = find_openocd()
     body = "; ".join(commands)
-    attached = ports.probes()
-    select = []
-    if len(attached) > 1:
-        # OpenOCD's CMSIS-DAP driver selects the probe by this serial number
-        select = ["-c", f"adapter serial {ports.selected_probe()['serial']}"]
+    probe = ports.selected_probe(require_unique_serial=True)
+    select = ["-c", f"adapter serial {probe['serial']}"] if probe else []
     script = "; ".join(["init", body, "shutdown"])
     args = [binary] + (["-s", scripts] if scripts else []) + ["-f", "interface/cmsis-dap.cfg", *select, "-f", CONFIG, "-c", script]
     result = process.run(args, timeout=timeout)

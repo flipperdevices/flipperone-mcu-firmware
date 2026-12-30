@@ -248,6 +248,71 @@ def test_board_config_owns_the_core_and_reading_helpers():
         assert f"proc {proc}" in text
 
 
+@pytest.fixture
+def openocd_calls(monkeypatch):
+    from flipperone.logic import swd
+
+    calls = []
+
+    def run(args, timeout):
+        calls.append(args)
+        return types.SimpleNamespace(stdout="shutdown command invoked", stderr="")
+
+    monkeypatch.setattr(swd, "find_openocd", lambda: ("openocd", None))
+    monkeypatch.setattr(swd.process, "run", run)
+    return calls
+
+
+@pytest.mark.parametrize("attached", [[], [{"id": "ABCD", "serial": "f1_debug_1234_"}]])
+def test_swd_refuses_to_fall_back_when_the_selected_probe_is_missing(monkeypatch, openocd_calls, attached):
+    from flipperone.logic import swd
+
+    monkeypatch.setenv("F1_PROBE", "d950")
+    monkeypatch.setattr(swd.ports, "probes", lambda: attached)
+    with pytest.raises(RuntimeError, match="matches 0 probes"):
+        swd.reset()
+    assert not openocd_calls
+
+
+@pytest.mark.parametrize("wanted, other", [
+    (None, []),
+    ("63e7", []),
+    ("d950", [{"id": "ABCD", "serial": "f1_debug_1234_"}]),
+])
+def test_swd_pins_openocd_to_the_selected_serial(monkeypatch, openocd_calls, wanted, other):
+    from flipperone.logic import swd
+
+    probe = {"id": "63E7482F2DB3DF2B", "serial": "f1_debug_d950_"}
+    if wanted is None:
+        monkeypatch.delenv("F1_PROBE", raising=False)
+    else:
+        monkeypatch.setenv("F1_PROBE", wanted)
+    monkeypatch.setattr(swd.ports, "probes", lambda: other + [probe])
+    swd.reset()
+    assert "adapter serial f1_debug_d950_" in openocd_calls[0]
+
+
+def test_swd_refuses_a_shared_serial_even_with_a_unique_chip_id(monkeypatch, openocd_calls):
+    from flipperone.logic import swd
+
+    probes = [{"id": chip, "serial": "f1_debug_d950_"} for chip in ("ABCD", "CDEF")]
+    monkeypatch.setenv("F1_PROBE", "ABCD")
+    monkeypatch.setattr(swd.ports, "probes", lambda: probes)
+    assert swd.ports.selected_probe() == probes[0]
+    with pytest.raises(RuntimeError, match="f1_debug_d950_"):
+        swd.reset()
+    assert not openocd_calls
+
+
+def test_swd_allows_a_generic_adapter_without_a_selector(monkeypatch, openocd_calls):
+    from flipperone.logic import swd
+
+    monkeypatch.delenv("F1_PROBE", raising=False)
+    monkeypatch.setattr(swd.ports, "probes", lambda: [])
+    swd.reset()
+    assert not any(arg.startswith("adapter serial") for arg in openocd_calls[0])
+
+
 def test_swd_where_and_resume_go_through_the_board_config(monkeypatch):
     from flipperone.logic import swd
     from flipperone.packets import openocd_output
