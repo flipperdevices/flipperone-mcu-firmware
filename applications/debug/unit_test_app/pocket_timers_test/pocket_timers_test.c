@@ -106,12 +106,36 @@ MU_TEST(pocket_timers_bounds_and_wrap) {
     mu_assert_int_eq(15000, timers.slots[0].remaining_ms);
 }
 
+MU_TEST(pocket_timers_keys_at_expiry) {
+    PocketTimers timers;
+    pocket_timers_init(&timers);
+    const uint32_t finish = timers.slots[2].duration_ms;
+    pocket_timers_update(&timers, 0, PocketTimersActionSync);
+    pocket_timers_update(&timers, finish, PocketTimersActionReset);
+    for(size_t i = 0; i < POCKET_TIMERS_COUNT; i++) {
+        mu_assert_int_eq(PocketTimerReady, timers.slots[i].state);
+        mu_assert_int_eq(timers.slots[i].duration_ms, timers.slots[i].remaining_ms);
+    }
+
+    pocket_timers_update(&timers, finish, PocketTimersActionSync);
+    mu_assert_int_eq(PocketTimersCueFinish, pocket_timers_update(&timers, 2 * finish, PocketTimersActionSync));
+    mu_check(!timers.linked);
+    mu_check(!pocket_timers_running(&timers));
+
+    const uint32_t duration = timers.slots[0].duration_ms;
+    pocket_timers_update(&timers, 2 * finish, PocketTimersActionToggle);
+    pocket_timers_update(&timers, 2 * finish + duration, PocketTimersActionLess);
+    mu_assert_int_eq(PocketTimerDone, timers.slots[0].state);
+    mu_assert_int_eq(duration, timers.slots[0].duration_ms);
+}
+
 MU_TEST_SUITE(pocket_timers_suite) {
     MU_RUN_TEST(pocket_timers_independent);
     MU_RUN_TEST(pocket_timers_finish_together);
     MU_RUN_TEST(pocket_timers_linked_pause_and_reset);
     MU_RUN_TEST(pocket_timers_equal_and_late);
     MU_RUN_TEST(pocket_timers_bounds_and_wrap);
+    MU_RUN_TEST(pocket_timers_keys_at_expiry);
 }
 
 int run_pocket_timers_test(void) {

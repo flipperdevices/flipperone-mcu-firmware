@@ -93,9 +93,6 @@ static void pocket_timers_sync(PocketTimers* instance) {
 
 static void pocket_timers_adjust(PocketTimer* instance, PocketTimersAction action) {
     furi_assert(instance);
-    if(instance->state == PocketTimerRunning || instance->state == PocketTimerPaused) {
-        return;
-    }
     const bool increase = action == PocketTimersActionMore || action == PocketTimersActionMinuteMore;
     const bool minute = action == PocketTimersActionMinuteLess || action == PocketTimersActionMinuteMore;
     const uint32_t step = minute ? POCKET_TIMERS_MINUTE_MS : POCKET_TIMERS_STEP_MS;
@@ -123,14 +120,17 @@ static void pocket_timers_toggle(PocketTimer* instance) {
 PocketTimersCue pocket_timers_update(PocketTimers* instance, uint32_t now_ms, PocketTimersAction action) {
     furi_check(instance);
     PocketTimer* selected = &instance->slots[instance->selected];
-    const bool running = selected->state == PocketTimerRunning;
+    // Expiry can change the meaning of a key before the next screen refresh.
+    const PocketTimerState state = selected->state;
+    const bool linked = instance->linked;
+    const bool can_sync = action == PocketTimersActionSync && pocket_timers_can_sync(instance);
     const PocketTimersCue cue = pocket_timers_advance(instance, now_ms);
     switch(action) {
     case PocketTimersActionTick:
         break;
     case PocketTimersActionPrevious:
     case PocketTimersActionNext:
-        if(!instance->linked) {
+        if(!linked) {
             const size_t step = action == PocketTimersActionNext ? 1 : POCKET_TIMERS_COUNT - 1;
             instance->selected = (instance->selected + step) % POCKET_TIMERS_COUNT;
         }
@@ -139,19 +139,20 @@ PocketTimersCue pocket_timers_update(PocketTimers* instance, uint32_t now_ms, Po
     case PocketTimersActionMore:
     case PocketTimersActionMinuteLess:
     case PocketTimersActionMinuteMore:
-        pocket_timers_adjust(selected, action);
+        if(state == PocketTimerReady || state == PocketTimerDone) {
+            pocket_timers_adjust(selected, action);
+        }
         break;
     case PocketTimersActionSync:
-        if(pocket_timers_can_sync(instance)) {
+        if(can_sync) {
             pocket_timers_sync(instance);
         }
         break;
     case PocketTimersActionToggle:
-        // If the requested pause landed on expiry, don't start another round.
-        if(running && selected->state == PocketTimerDone) {
+        if(state == PocketTimerRunning && selected->state == PocketTimerDone) {
             break;
         }
-        if(instance->linked) {
+        if(linked) {
             for(size_t i = 0; i < POCKET_TIMERS_COUNT; i++) {
                 pocket_timers_toggle(&instance->slots[i]);
             }
@@ -162,7 +163,7 @@ PocketTimersCue pocket_timers_update(PocketTimers* instance, uint32_t now_ms, Po
     case PocketTimersActionReset:
         for(size_t i = 0; i < POCKET_TIMERS_COUNT; i++) {
             PocketTimer* timer = &instance->slots[i];
-            if(instance->linked || timer == selected) {
+            if(linked || timer == selected) {
                 timer->remaining_ms = timer->duration_ms;
                 timer->state = PocketTimerReady;
             }
