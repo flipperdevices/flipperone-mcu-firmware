@@ -358,6 +358,10 @@ static bool desktop_layout(void* _model) {
         desktop_auto_off_layout(model);
         desktop_battery_layout(model);
 
+        CLAY(CLAY_APP_ID("Lists"), {.floating = {.offset = {114, 6}, .attachTo = CLAY_ATTACH_TO_ROOT}}) {
+            CLAY_TEXT(CLAY_STRING("OK Lists"), CLAY_TEXT_CONFIG({.fontId = FontBody, .textColor = COLOR_BLACK}));
+        }
+
         elements_home_tab_element(desktop_home_tab_help.index, desktop_home_tab_help.label, false, false);
         elements_home_tab_element(desktop_home_tab_power.index, desktop_home_tab_power.label, false, false);
         elements_home_tab_element(desktop_home_tab_settings.index, desktop_home_tab_settings.label, false, false);
@@ -372,7 +376,9 @@ static bool desktop_input(InputEvent* event, void* context) {
 
     if(event->type == InputTypePress) {
         consumed = true;
-        if(event->key == desktop_home_tab_help.key) {
+        if(event->key == InputKeyOk) {
+            desktop_send_scene_event(desktop, DesktopSceneEventTypeStartPocketLists, NULL);
+        } else if(event->key == desktop_home_tab_help.key) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeToggleHelpMenu, NULL);
         } else if(event->key == desktop_home_tab_power.key) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, NULL);

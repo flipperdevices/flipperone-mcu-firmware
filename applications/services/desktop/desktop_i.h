@@ -35,6 +35,7 @@ typedef enum {
     DesktopSceneEventTypeStartDisplayTestApp,
 
     DesktopSceneEventTypeStartAppById,
+    DesktopSceneEventTypeStartPocketLists,
 
 } DesktopSceneEvent;
 

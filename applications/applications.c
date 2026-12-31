@@ -25,6 +25,7 @@ extern int32_t updater_srv(void* p);
 extern int32_t host_srv(void* p);
 
 // applications
+extern int32_t pocket_lists_app(void* context);
 extern int32_t keypad_test_app(void* p);
 extern int32_t touchpad_test_app(void* p);
 extern int32_t touchpad_test_v2_app(void* p);
@@ -38,6 +39,7 @@ extern int32_t cpu_app(void* p);
 extern int32_t display_test_app(void* p);
 
 // CLI commands
+extern void pocket_lists_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void power_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void led_cli(PipeSide* pipe, FuriString* args, void* context);
 extern void uart_echo_cli(PipeSide* pipe, FuriString* args, void* context);
@@ -181,6 +183,13 @@ const size_t FLIPPER_SERVICES_COUNT = COUNT_OF(FLIPPER_SERVICES);
 
 const FlipperInternalApplication FLIPPER_APPS[] = {
     {
+        .app = pocket_lists_app,
+        .name = "Pocket Lists",
+        .appid = "pocket_lists",
+        .stack_size = 4096,
+        .flags = FlipperInternalApplicationFlagDefault,
+    },
+    {
         .app = self_check_app,
         .name = "Self Check",
         .appid = "self_check",
@@ -281,6 +290,12 @@ const FlipperInternalApplication FLIPPER_AUTORUN_APPS[] = {
 const size_t FLIPPER_AUTORUN_APPS_COUNT = COUNT_OF(FLIPPER_AUTORUN_APPS);
 
 const FlipperInternalCommandApplication FLIPPER_CLI_COMMANDS[] = {
+    {
+        .callback = pocket_lists_cli,
+        .name = "lists",
+        .stack_size = 3072,
+        .flags = CliCommandFlagParallelSafe,
+    },
     {
         .callback = power_cli,
         .name = "power",
