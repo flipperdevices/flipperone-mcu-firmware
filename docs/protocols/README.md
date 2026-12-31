@@ -10,6 +10,7 @@ The interfaces where the firmware meets code it does not own: the Linux side, ho
 | [Display](Display.md) | Frames from Linux over SPI, screen handover | Linux display driver |
 | [RPC](RPC.md) | Protobuf RPC over the console | Host tools |
 | [Console](Console.md) | Serial ports and the CLI output scripts parse | `scripts/testops.py`, agent tools |
+| [Pocket Lists](PocketLists.md) | Checklist records in flash, console transfer and QR pages | `scripts/pocket_lists.py`, QR readers |
 | [BatteryInfo](BatteryInfo.md) | The battery info a pack carries in the gauge | Battery pack vendor, calibration tool |
 | [USB](USB.md) | USB identity and interfaces | Host OS, tools |
 

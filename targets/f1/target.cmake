@@ -15,6 +15,7 @@ fw_sources(
     lib/corelibs/lib/furi/*.c*
     lib/corelibs/lib/version/*.c*
     lib/toolbox/*.c*
+    lib/qrcodegen/c/qrcodegen.c
     lib/tusb/*.c*
     lib/drivers/bq2579x/*.c*
     lib/drivers/bq28z620/*.c*

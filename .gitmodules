@@ -20,3 +20,6 @@
 [submodule "lib/micro-ecc"]
 	path = lib/micro-ecc
 	url = https://github.com/kmackay/micro-ecc.git
+[submodule "lib/qrcodegen"]
+	path = lib/qrcodegen
+	url = https://github.com/nayuki/QR-Code-generator.git
