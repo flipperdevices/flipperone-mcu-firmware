@@ -219,6 +219,10 @@ static bool pocket_lists_flush(PocketListsApp* instance) {
 static void pocket_lists_save_callback(void* context) {
     furi_assert(context);
     PocketListsApp* app = context;
+    // An explicit save may have failed while this callback was already queued.
+    if(!app->screen.dirty || app->screen.mode == PocketListsModeWriteError) {
+        return;
+    }
     pocket_lists_flush(app);
     pocket_lists_refresh(app);
 }
@@ -377,7 +381,9 @@ int32_t pocket_lists_app(void* context) {
     furi_message_queue_free(app->keys);
     furi_event_loop_free(app->loop);
     if(owner) {
-        pocket_lists_flush(app);
+        if(app->screen.mode != PocketListsModeWriteError) {
+            pocket_lists_flush(app);
+        }
         pocket_lists_release();
     }
     free(app);
