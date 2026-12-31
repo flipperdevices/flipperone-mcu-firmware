@@ -33,6 +33,7 @@ typedef enum {
     DesktopSceneEventTypeStartTouchpadApp,
     DesktopSceneEventTypeStartHapticApp,
     DesktopSceneEventTypeStartDisplayTestApp,
+    DesktopSceneEventTypeStartFlipbook,
 
     DesktopSceneEventTypeStartAppById,
 

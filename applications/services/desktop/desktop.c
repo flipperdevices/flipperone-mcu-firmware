@@ -386,6 +386,8 @@ static bool desktop_home_is_foreground(Desktop* desktop) {
 // an event that changed the screen comes from a scene no longer in front
 static bool desktop_scene_event_is_current(Desktop* desktop, const DesktopSceneEventMessage* message) {
     switch(message->event) {
+    case DesktopSceneEventTypeStartFlipbook:
+        return desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeTogglePowerMenu:
         return message->data ? scene_is_active(desktop->power_menu_scene) : desktop_home_is_foreground(desktop);
     case DesktopSceneEventTypeToggleHelpMenu:
@@ -579,6 +581,10 @@ static void desktop_scene_event_logic(FuriEventLoopObject* object, void* context
         } else {
             desktop_power_menu_close(desktop);
         }
+        consumed = true;
+        break;
+    case DesktopSceneEventTypeStartFlipbook:
+        desktop_start_app_by_id(desktop, "flipbook");
         consumed = true;
         break;
     case DesktopSceneEventTypeStartKeypadApp:
