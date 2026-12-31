@@ -125,10 +125,15 @@ void flipbook_insert(Flipbook* instance, bool copy) {
 void flipbook_delete(Flipbook* instance) {
     furi_check(instance);
     flipbook_lift(instance);
+    static const FlipbookFrame empty = {0};
+    const FlipbookReel* current = flipbook_reel(instance);
+    if(current->count == 1 && memcmp(&current->frames[0], &empty, sizeof(empty)) == 0) {
+        return;
+    }
     FlipbookReel* reel = flipbook_checkpoint(instance);
     FlipbookFrame* frame = &reel->frames[reel->index];
     if(reel->count == 1) {
-        memset(frame, 0, sizeof(*frame));
+        *frame = empty;
     } else {
         reel->count--;
         memmove(frame, frame + 1, (reel->count - reel->index) * sizeof(*frame));

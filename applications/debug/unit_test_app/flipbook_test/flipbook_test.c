@@ -78,6 +78,8 @@ MU_TEST(flipbook_test_edit_order) {
 
 MU_TEST(flipbook_test_limits) {
     Flipbook* book = flipbook_test_book;
+    flipbook_delete(book);
+    mu_check(!book->can_undo);
     for(size_t i = 1; i < FLIPBOOK_LIMIT; i++) {
         flipbook_insert(book, false);
     }
@@ -96,8 +98,12 @@ MU_TEST(flipbook_test_limits) {
     flipbook_stroke(book, 2, 2, true);
     flipbook_delete(book);
     mu_check(!flipbook_pixel(&reel->frames[0], 2, 2));
+    flipbook_delete(book);
     flipbook_undo(book);
     mu_check(flipbook_pixel(&flipbook_reel(book)->frames[0], 2, 2));
+    flipbook_stroke(book, 0, 1, true);
+    flipbook_undo(book);
+    mu_check(!flipbook_pixel(&flipbook_reel(book)->frames[0], 0, 1));
 }
 
 MU_TEST_SUITE(flipbook_suite) {
