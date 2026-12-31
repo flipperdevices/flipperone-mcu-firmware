@@ -25,6 +25,7 @@ extern int32_t updater_srv(void* p);
 extern int32_t host_srv(void* p);
 
 // applications
+extern int32_t flipbook_app(void* context);
 extern int32_t keypad_test_app(void* p);
 extern int32_t touchpad_test_app(void* p);
 extern int32_t touchpad_test_v2_app(void* p);
@@ -180,6 +181,13 @@ const FlipperInternalApplication FLIPPER_SERVICES[] = {
 const size_t FLIPPER_SERVICES_COUNT = COUNT_OF(FLIPPER_SERVICES);
 
 const FlipperInternalApplication FLIPPER_APPS[] = {
+    {
+        .app = flipbook_app,
+        .name = "Flipbook",
+        .appid = "flipbook",
+        .stack_size = 2048,
+        .flags = FlipperInternalApplicationFlagDefault,
+    },
     {
         .app = self_check_app,
         .name = "Self Check",

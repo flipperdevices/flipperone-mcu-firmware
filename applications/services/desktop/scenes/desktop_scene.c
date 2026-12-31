@@ -153,6 +153,7 @@ static const Clay_Color COLOR_VERSION = {0xAA, 0xAA, 0xAA, 0xFF};
 const DesktopHomeTab desktop_home_tab_help = {.index = 1, .label = "Help", .key = InputKey2};
 const DesktopHomeTab desktop_home_tab_power = {.index = 2, .label = "Power", .key = InputKeyPower};
 const DesktopHomeTab desktop_home_tab_settings = {.index = 3, .label = "Settings", .key = InputKey4};
+static const DesktopHomeTab desktop_home_tab_flipbook = {.index = 4, .label = "Flipbook", .key = InputKey5};
 
 // From the mock
 #define DESKTOP_AUTO_OFF_ICON_X (5 + HOME_SCENE_X)
@@ -361,6 +362,7 @@ static bool desktop_layout(void* _model) {
         elements_home_tab_element(desktop_home_tab_help.index, desktop_home_tab_help.label, false, false);
         elements_home_tab_element(desktop_home_tab_power.index, desktop_home_tab_power.label, false, false);
         elements_home_tab_element(desktop_home_tab_settings.index, desktop_home_tab_settings.label, false, false);
+        elements_home_tab_element(desktop_home_tab_flipbook.index, desktop_home_tab_flipbook.label, false, false);
     }
 
     return false;
@@ -378,6 +380,8 @@ static bool desktop_input(InputEvent* event, void* context) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeTogglePowerMenu, NULL);
         } else if(event->key == desktop_home_tab_settings.key) {
             desktop_send_scene_event(desktop, DesktopSceneEventTypeEnterSettingsMenu, context);
+        } else if(event->key == desktop_home_tab_flipbook.key) {
+            desktop_send_scene_event(desktop, DesktopSceneEventTypeStartFlipbook, NULL);
         } else {
             consumed = false;
         }
